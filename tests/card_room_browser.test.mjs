@@ -54,6 +54,8 @@ const HOST = {
   'settings, result of the check': [settings + castRows + checkResult, CARDS],
   'settings, account sync off': [settings + syncActions, CARDS],
   'settings, account sync on': [settings + syncActions + show('#remote-names-setting'), CARDS],
+  'settings, account shared': [settings + syncActions + show('#remote-names-setting', '#user-sync-everyone', '#account-share-setting'), CARDS],
+  'settings, deletion refused': [settings + syncActions + show('#remote-names-setting', '#user-sync-everyone', '#account-share-setting', '#user-sync-rejected') + `document.querySelector('#user-sync-rejected').textContent = t('userSync.eraseRejected');`, CARDS],
   'cast menu': [press('#presentation-settings-toggle'), '#presentation-settings-panel'],
   'cast menu, connected': [casting + press('#presentation-settings-toggle'), '#presentation-settings-panel'],
   'volume editor': [press('#volume-value'), '.volume-adjust-popover[open]', {inner: true}],

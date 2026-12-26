@@ -708,7 +708,9 @@ Choose a component by its role and reuse the shared definition. How to choose em
   History on the desktop. A tap on reading space never turns a page. Phones change the range by the segments
   only, the desktop also by a swipe over empty space.
 - With `capabilities.account_history` in its snapshot the Host, never a Remote, offers This account beside
-  This device there. What it shows when, and when a reply counts, is in
+  This device there. With `capabilities.stats_v2` both clients offer scoped statistics instead; the device
+  report stays as it is. What they show when, when a reply counts, and how the account records dialog treats
+  names and deletions is in
   [the UI decisions](docs/ui/design-decisions.md#statistics-of-the-account) and `docs/user-sync.md`.
 - Without a login QR code its place holds Get QR code, an ordinary square button. It and the login badge
   are busy together until the code arrives; Log out never waits for that. The desktop asks for a code when

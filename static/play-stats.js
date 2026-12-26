@@ -5,17 +5,19 @@ const fmt = n => Number(n).toLocaleString(document.documentElement.lang || "zh")
 const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const num = (n, cls = "n") => `<span class="sr-only">${fmt(n)}</span><b class="${cls}" aria-hidden="true" data-to="${Number(n)}">${fmt(n)}</b>`;
 let translate;
+let onSnapshot, onConnection, onConfirm, onDispose, onDeleting;
+const tr = (key, values) => translate("stats." + key, values);
 // English says 1 singer, not 1 singers; the other languages have one form.
 const unit = (key, n, values) => tr(n === 1 ? key + "One" : key, values);
-let onSnapshot, onDeleting, onDispose;
-const tr = (key, values) => translate("stats." + key, values);
 function dateText(seconds, d, options = {}) {
   const locale = document.documentElement.lang || "zh";
   try { return new Intl.DateTimeFormat(locale, {...options, timeZone:d.timezone}).format(seconds*1000); }
   catch { return new Intl.DateTimeFormat(locale, {...options, timeZone:"UTC"}).format((seconds+d.utc_offset_minutes*60)*1000); }
 }
 function periodText(d) {
-  if (!d || d.from == null) return "";
+  // Before the first sync there is no recorded period to name.
+  if (!d || d.from == null || (d.scoped && d.scope === "account" && d.sync?.as_of == null)) return "";
+  if (d.scope === "session") return dateText(d.from, d, {dateStyle:"medium"});
   const start = dateText(d.from, d);
   return d.range === "all" ? tr("since",{date:start}) : start + " – " + dateText(d.to,d);
 }
@@ -25,7 +27,8 @@ function cover(song) {
   return coverSVG(hue, "") + (/^https?:\/\//i.test(url) ? `<img alt="" referrerpolicy="no-referrer" src="${esc(url)}">` : "");
 }
 
-const sparkle = (x, y, s, d = 0) => `<svg aria-hidden="true" style="left:${x}%;top:${y}%;width:${s}px;height:${s}px" viewBox="0 0 24 24"><path class="twinkle" style="animation-delay:${d}ms" fill="currentColor" d="M12 0C13 8 16 11 24 12 16 13 13 16 12 24 11 16 8 13 0 12 8 11 11 8 12 0Z"/></svg>`;
+// Without a place of its own a star stands in the corner of its card.
+const sparkle = (x = 0, y = 0, s = 12, d = 0) => `<svg class="spark" aria-hidden="true" style="--x:${x}%;--y:${y}%;--s:${s}px" viewBox="0 0 24 24"><path class="twinkle" style="animation-delay:${d}ms" fill="currentColor" d="M12 0C13 8 16 11 24 12 16 13 13 16 12 24 11 16 8 13 0 12 8 11 11 8 12 0Z"/></svg>`;
 const rings = (x, y, s, op = .18) => `<svg aria-hidden="true" style="left:${x}%;top:${y}%;width:${s}px;height:${s}px;opacity:${op}" viewBox="0 0 200 200"><g class="spin-slow" fill="none" stroke="currentColor"><circle cx="100" cy="100" r="96" stroke-dasharray="2 6"/><circle cx="100" cy="100" r="76"/><circle cx="100" cy="100" r="56" stroke-dasharray="14 8"/><circle cx="100" cy="100" r="36"/></g></svg>`;
 function coverSVG(hue, label) {
   return `<svg viewBox="0 0 160 90" aria-hidden="true"><defs><linearGradient id="cg${hue}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="hsl(${hue} 70% 55%)"/><stop offset="1" stop-color="hsl(${(hue+50)%360} 65% 28%)"/></linearGradient></defs><rect width="160" height="90" fill="url(#cg${hue})"/><g fill="none" stroke="rgba(255,255,255,.35)" stroke-width="2">${[0,1,2,3,4,5,6,7,8,9,10,11].map(i=>`<line x1="${20+i*10}" x2="${20+i*10}" y1="${45-((i*37)%22)}" y2="${45+((i*37)%22)}"/>`).join("")}</g><text x="10" y="80" fill="#fff" font-size="10" font-weight="700" font-family="sans-serif" opacity=".9">${esc(label)}</text></svg>`;
@@ -40,17 +43,119 @@ const moon = `<svg aria-hidden="true" class="night-moon" viewBox="0 0 100 100"><
 const crown = `<svg class="crown pop" style="--i:0" viewBox="0 0 96 72" aria-hidden="true"><path d="M8 62 4 18l24 20L48 6l20 32 24-20-4 44Z" fill="#fff8e0" stroke="#7a4a05" stroke-width="3" stroke-linejoin="round"/><rect x="8" y="58" width="80" height="10" rx="3" fill="#7a4a05"/><circle cx="48" cy="40" r="6" fill="#d05a3f"/><circle cx="26" cy="46" r="4" fill="#3a7bd5"/><circle cx="70" cy="46" r="4" fill="#2b7b60"/></svg>`;
 const micArt = `<svg class="empty-art pop" style="--i:0" viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="56" fill="var(--accent-soft)"/><rect x="46" y="22" width="28" height="48" rx="14" fill="none" stroke="var(--accent)" stroke-width="5"/><path d="M36 58c0 14 10.7 24 24 24s24-10 24-24M60 82v16M46 98h28" fill="none" stroke="var(--accent)" stroke-width="5" stroke-linecap="round"/><path class="twinkle" fill="var(--accent)" d="M92 18c.6 5 2.6 7 7.6 7.6-5 .6-7 2.6-7.6 7.6-.6-5-2.6-7-7.6-7.6 5-.6 7-2.6 7.6-7.6Z"/></svg>`;
 
+// Scoped summaries (d.scoped) come from capabilities.stats_v2. A metric the Host
+// could not compute carries a reason in availability; it is never shown as zero.
+function emptyKind(d) {
+  if (d.legacy_delete_pending) return "hidden";
+  if (d.scope === "account" && d.sync?.as_of == null && !(d.legacy?.songs > 0)) return "waiting";
+  // Older details were dropped, so an empty selection is not "never sung".
+  if (d.coverage?.trimmed || d.coverage?.partial_30d || d.legacy?.capped) return "kept";
+  return d.range === "30d" && d.lifetime?.confirmed_plays > 0 ? "month" : "none";
+}
+function scopedTitle(type, d) {
+  if (!d.scoped) return "";
+  const month = d.range === "30d", session = d.scope === "session";
+  switch (type) {
+    case "intro": return tr(session ? "v2.introSession" : month ? "introMonth" : "introAll");
+    case "night": return tr(d.night_owl.night_minutes >= 1140 ? "nightT" : "v2.lastEnd");
+    case "board": return tr("v2.boardT");
+    case "summary": return tr(month ? "sumMonth" : "sumAll");
+    case "empty": return tr({waiting:"v2.waitT", kept:"v2.emptyKept", hidden:"v2.emptyHidden", month:"emptyMT", none:"v2.noPlays"}[emptyKind(d)]);
+    default: return "";
+  }
+}
+// What a displayed metric leaves out, next to the metric itself.
+function scopedChip(type, d) {
+  if (!d.scoped) return "";
+  const text = type === "tag" && d.tag_coverage < 1 ? tr("v2.tagCoverage", {percent:Math.floor(d.tag_coverage * 100)})
+    : type === "night" && d.availability?.night_owl === "partial" ? tr("v2.partialClock") : "";
+  return text && `<span class="chip-few rise" style="--i:6">${esc(text)}</span>`;
+}
+// Cards whose content differs from the device report. The rest share card().
+function scopedCard(type, d, {aria, few, head, R, title}) {
+  const {plays, distinct_singers:singers, distinct_songs:songs, sessions, unnamed_plays:unnamed} = d.totals;
+  const counted = (n, key) => fmt(n) + " " + unit(key, n);
+  // Old records name no session: with others the count is partial, alone there is none.
+  const noSessions = d.availability?.sessions === "unavailable";
+  const partly = text => d.availability?.sessions === "partial" ? tr("v2.partialCount", {text}) : text;
+  const unnamedText = unnamed ? R(3, `<span class="anon">${esc(unit("unnamedCount", unnamed, {count:fmt(unnamed)}))}</span>`) : "";
+  switch (type) {
+    case "intro": {
+      const facts = [counted(singers, "singers"), counted(songs, "unique")];
+      if (noSessions) facts.push(tr("account.noSessions"));
+      else if (sessions != null) facts.push(partly(counted(sessions, "sessions")));
+      return `<article class="sc sc--intro" ${aria}><div class="sc-deco" style="color:#fff">${rings(40, -20, 320)}${rings(-30, 55, 240, .12)}${sparkle()}</div>
+        <div class="sc-inner is-middle"><div>
+          ${head(tr("eb"), title, periodText(d))}
+          ${R(2, `<p class="sc-p">${esc(tr("introLead"))}</p>`)}
+          <div class="big rise" style="--i:2">${num(plays)}<span class="u">${esc(unit("reqUnit", plays))}</span></div>
+          ${R(3, `<p class="sc-p">${esc(facts.join(" · "))}</p>`)}
+          ${unnamedText}${few}
+        </div></div></article>`;
+    }
+    case "board": {
+      const row = (rank, name, count, meta) => `<li><span class="k">${esc(rank)}</span><span class="tt">${esc(name)}</span><span class="c">${esc(count)}</span>${meta.length ? `<span class="m">${esc(meta.join(" · "))}</span>` : ""}</li>`;
+      const list = (k, heading, rows) => rows.length ? `<section class="board rise" style="--i:${k}"><h4 class="board-h">${esc(heading)}</h4><ol class="board-list">${rows.join("")}</ol></section>` : "";
+      const topSongs = d.top_songs.slice(0, 5).map(s => row(s.rank, s.title, counted(s.count, "times"), [
+        tr("v2.lastSung", {date:dateText(s.last_played_at, d, {month:"short", day:"numeric"})}),
+        ...(s.top_singer ? [tr("topSinger", {name:s.top_singer})] : [])]));
+      const topSingers = d.karaoke_king.slice(0, 5).map(u => row(u.rank, u.singer, counted(u.count, "kingUnit"), [
+        counted(u.distinct_songs, "unique"),
+        ...(u.favorite_song ? [tr("kingFav", {song:u.favorite_song.title, count:fmt(u.favorite_song.count)})] : []),
+        tr("kingShare", {percent:Math.round(u.share * 100)})]));
+      return `<article class="sc sc--board" ${aria}><div class="sc-inner">
+          ${head(tr("v2.boardEb"), title)}
+          ${list(1, tr("songT"), topSongs)}
+          ${list(2, tr("kingT"), topSingers)}
+        </div></article>`;
+    }
+    case "summary": {
+      const song = d.top_songs[0], tag = d.tag_unavailable ? null : d.top_tags[0], owl = d.night_owl, king = d.karaoke_king[0];
+      const tile = (kind, label, value, meta) => `<div class="sum-tile ${kind}"><span class="l">${esc(label)}</span><span class="v">${esc(value)}</span><span class="m">${esc(meta)}</span></div>`;
+      const none = (label, reason) => reason ? tile("t-none", label, tr("v2.unavailable"), tr(reason)) : tile("t-none", label, tr("none"), "—");
+      const noTag = d.availability?.top_tags === "no_catalog" ? "v2.noCatalog" : d.tag_unavailable ? "v2.lowTagCoverage" : "";
+      const noClock = {missing_clock:"v2.missingClock", partial:"v2.partialClock"}[d.availability?.night_owl];
+      const metrics = [[plays, "stPlays"], [songs, "stSongs"], [singers, "stSingers"]].map(([n, key]) => [num(n, "metric"), tr(key)]);
+      if (noSessions) metrics.push([`<b class="none">${esc(tr("account.noCount"))}</b>`, tr("stSessions")]);
+      else if (sessions != null) metrics.push([num(sessions, "metric"), partly(tr("stSessions"))]);
+      return `<article class="sc sc--summary" ${aria}><div class="sc-inner">
+          ${head(tr("sumEb"), title)}
+          <div class="sum-grid rise" style="--i:1">
+            ${tile("t-song", tr("songT"), song.title, counted(song.count, "times"))}
+            ${tag ? tile("t-tag", tr("tagT"), "#" + tag.tag, Math.round(tag.count / plays * 100) + "%") : none(tr("tagT"), noTag)}
+            ${owl ? tile("t-night", scopedTitle("night", d), owl.singer, owl.latest_local_time) : none(tr("nightT"), noClock)}
+            ${king ? tile("t-king", tr("kingT"), king.singer, counted(king.count, "kingUnit")) : none(tr("kingT"))}
+          </div>
+          <div class="sum-stats rise" data-metrics="${metrics.length}" style="--i:2">${metrics.map(([value, label]) => `<div>${value}<span>${esc(label)}</span></div>`).join("")}</div>
+          ${unnamedText}${few}
+          <button type="button" class="btn44 rise" style="--i:3" data-act="replay">${esc(tr("replay"))}</button>
+        </div></article>`;
+    }
+    case "empty": {
+      const kind = emptyKind(d), month = kind === "month";
+      return `<article class="sc sc--empty" ${aria}><div class="sc-inner is-middle"><div>
+          ${micArt}
+          ${R(1, `<h3 class="sc-h">${esc(title)}</h3>`)}
+          ${R(2, `<p class="sc-p">${esc(tr({waiting:"v2.waitB", kept:"v2.window", hidden:"account.deleting", month:"emptyMB", none:"emptyB"}[kind]))}</p>`)}
+          ${month ? `<button type="button" class="btn44 primary rise" style="--i:3" data-act="to-all">${esc(tr("toAll"))}</button>` : ""}
+        </div></div></article>`;
+    }
+    default: return "";
+  }
+}
 function card(type, i, n, d, range, allHasPlays) {
   const monthlyEmpty = type === "empty" && range === "30d" && allHasPlays;
-  const titleFor = { intro: range === "all" ? tr("introAll") : tr("introMonth"), song: tr("songT"), tag: tr("tagT"), night: tr("nightT"), king: tr("kingT"), summary: range === "all" ? tr("sumAll") : tr("sumMonth"), empty: monthlyEmpty ? tr("emptyMT") : tr("emptyT") }[type];
+  const titleFor = scopedTitle(type, d) || { intro: range === "all" ? tr("introAll") : tr("introMonth"), song: tr("songT"), tag: tr("tagT"), night: tr("nightT"), king: tr("kingT"), summary: range === "all" ? tr("sumAll") : tr("sumMonth"), empty: monthlyEmpty ? tr("emptyMT") : tr("emptyT") }[type];
   const aria = `data-card="${type}" aria-roledescription="slide" role="group" aria-label="${esc(((i + 1) + " / " + n) + " · " + titleFor)}"`;
-  const few = d.totals.plays > 0 && d.totals.plays < 5 ? `<span class="chip-few rise" style="--i:6">${esc(tr("few"))}</span>` : "";
+  const few = d.totals.plays > 0 && d.totals.plays < 5 ? `<span class="chip-few rise" style="--i:6">${esc(tr("few"))}</span>${scopedChip(type, d)}` : scopedChip(type, d);
   const R = (k, html) => `<div class="rise" style="--i:${k}">${html}</div>`;
   const head = (eb, h, when = "") => `<div class="head-block rise" style="--i:0"><p class="sc-eb">${esc(eb)}${when ? ` · <span class="sc-when">${esc(when)}</span>` : ""}</p><h3 class="sc-h">${esc(h)}</h3></div>`;
+  const scoped = d.scoped && scopedCard(type, d, {aria, few, head, R, title:titleFor});
+  if (scoped) return scoped;
   switch (type) {
     case "intro": {
       const sub = periodText(d);
-      return `<article class="sc sc--intro" ${aria}><div class="sc-deco" style="color:#fff">${rings(40, -20, 320)}${rings(-30, 55, 240, .12)}${sparkle(80, 18, 22)}${sparkle(4, 90, 12, 400)}${sparkle(70, 70, 16, 800)}${sparkle(92, 84, 12, 1200)}</div>
+      return `<article class="sc sc--intro" ${aria}><div class="sc-deco" style="color:#fff">${rings(40, -20, 320)}${rings(-30, 55, 240, .12)}${sparkle()}</div>
         <div class="sc-inner" style="align-content:center;min-height:100%">
           ${head(tr("eb"), titleFor, sub)}
           ${R(2, `<p class="sc-p">${esc(tr("introLead"))}</p>`)}
@@ -62,7 +167,7 @@ function card(type, i, n, d, range, allHasPlays) {
     case "song": {
       const s = d.top_songs[0];
       const runners = d.top_songs.slice(1, 3);
-      return `<article class="sc sc--song" ${aria}><div class="sc-deco" style="color:#fff">${rings(55, -15, 260, .14)}${sparkle(86, 8, 18)}${sparkle(94, 46, 12, 600)}</div>
+      return `<article class="sc sc--song" ${aria}><div class="sc-deco" style="color:#fff">${rings(55, -15, 260, .14)}${sparkle()}</div>
         <div class="sc-inner">
           ${head(tr("songEb"), titleFor)}
           <div class="cover-wrap pop" style="--i:1"><div class="vinyl"></div><div class="cover">${cover(s)}</div><span class="rank-ribbon">No.1</span></div>
@@ -75,7 +180,7 @@ function card(type, i, n, d, range, allHasPlays) {
     }
     case "tag": {
       const top = d.top_tags[0], pct = Math.round(top.count / d.totals.plays * 100);
-      return `<article class="sc sc--tag" ${aria}><div class="sc-deco" style="color:#fff">${rings(50, 50, 300, .12)}${sparkle(84, 14, 20)}${sparkle(12, 78, 14, 500)}</div>
+      return `<article class="sc sc--tag" ${aria}><div class="sc-deco" style="color:#fff">${rings(50, 50, 300, .12)}${sparkle()}</div>
         <div class="sc-inner">
           ${head(tr("tagEb"), titleFor)}
           <div class="tag-hero pop" style="--i:1">${esc(top.tag)}</div>
@@ -88,20 +193,20 @@ function card(type, i, n, d, range, allHasPlays) {
     }
     case "night": {
       const n = d.night_owl, [h, m] = n.latest_local_time.split(":").map(Number), left = (5 * 60) - (h * 60 + m), deep = h < 5;
-      return `<article class="sc sc--night" ${aria}><div class="sc-deco" style="color:#ffe9a8">${moon}${sparkle(10, 10, 10)}${sparkle(24, 30, 6, 300)}${sparkle(70, 52, 8, 700)}${sparkle(40, 88, 7, 1100)}${sparkle(88, 80, 10, 1500)}${sparkle(55, 20, 6, 900)}</div>
-        <div class="sc-inner">
-          ${head(tr("nightEb"), deep ? titleFor : tr("nightLateT"))}
+      return `<article class="sc sc--night" ${aria}><div class="sc-inner">
+          ${head(tr("nightEb"), deep || d.scoped ? titleFor : tr("nightLateT"))}
+          <div class="night-sky" aria-hidden="true">${moon}${sparkle(4, 10, 10)}${sparkle(8, 82, 7, 700)}${sparkle(90, 84, 9, 1500)}</div>
           ${clockSVG(n.latest_local_time)}
           ${R(2, `<p class="night-user">${esc(n.singer)}</p>`)}
           <div class="big night-time rise" style="--i:3"><span class="n">${esc(n.latest_local_time)}</span></div>
-          ${R(4, `<p class="sc-p"><b style="color:#fff">${esc(deep ? tr("nightCap", {count:left}) : tr("nightLateCap"))}</b><br><span class="night-song">${esc(tr("nightSong", {date:dateText(n.latest_at, d, {month:"short", day:"numeric"}), song:n.song.title}))}${n.late_night_count > 0 ? "<br>" + esc(unit("nightCount", n.late_night_count, {count: fmt(n.late_night_count)})) : ""}</span></p>`)}
+          ${R(4, `<p class="sc-p"><b style="color:#fff">${esc(deep ? tr("nightCap", {count:left}) : tr(d.scoped ? "v2.lastEndCap" : "nightLateCap"))}</b><br><span class="night-song">${esc(tr("nightSong", {date:dateText(n.latest_at, d, {month:"short", day:"numeric"}), song:n.song.title}))}${n.late_night_count > 0 ? "<br>" + esc(unit("nightCount", n.late_night_count, {count: fmt(n.late_night_count)})) : ""}</span></p>`)}
           ${few}
         </div></article>`;
     }
     case "king": {
       const u = d.karaoke_king;
       const pod = [u[1], u[0], u[2]].map((x, k) => { const cls = ["p2", "p1", "p3"][k]; return x ? `<div class="${cls}"><span>${esc(x.singer)}</span><i style="--i:${k}">${["2", "1", "3"][k]}</i></div>` : `<div class="${cls}" aria-hidden="true"><span>&nbsp;</span><i style="--i:${k};opacity:.35"></i></div>`; }).join("");
-      return `<article class="sc sc--king" ${aria}><div class="sc-deco" style="color:#fff">${rings(-20, -20, 280, .35)}${sparkle(84, 10, 22)}${sparkle(10, 22, 14, 500)}${sparkle(78, 60, 12, 900)}</div>
+      return `<article class="sc sc--king" ${aria}><div class="sc-deco" style="color:#fff">${rings(-20, -20, 280, .35)}${sparkle()}</div>
         <div class="sc-inner">
           ${head(tr("kingEb"), titleFor)}
           ${crown}
@@ -146,18 +251,31 @@ function cardTypes(data) {
   if (!data.tag_unavailable && data.top_tags.length) types.push("tag");
   if (data.night_owl) types.push("night");
   if (data.karaoke_king.length) types.push("king");
+  // The posters show one winner each; the board lists both top fives.
+  if (data.scoped && (data.top_songs.length > 1 || data.karaoke_king.length > 1)) types.push("board");
   return [...types,"summary"];
 }
 
 // Every place of the cards that holds a song's name, alone or in a sentence.
-const NAMES = ".song-title,.runners .tt,.t-song .v,.king-fav,.night-song";
+const NAMES = ".song-title,.tt,.v,.board-list .m,.king-fav,.night-song";
 // The songs whose names the cards show, the one with the cover first.
-const shownSongs = d => [...d.top_songs.slice(0, 3), d.karaoke_king[0]?.favorite_song, d.night_owl?.song].filter(Boolean);
+const shownSongs = d => [...d.top_songs.slice(0, d.scoped ? 5 : 3), ...d.karaoke_king.slice(0, d.scoped ? 5 : 1).map(row => row.favorite_song), d.night_owl?.song].filter(Boolean);
+// While these are the account's status there is none to speak of. An expired
+// sign-in is not among them: it keeps its place and its reason.
+const NO_ACCOUNT = ["signedOut", "unconfigured"];
 
-// songDisplay(): Host only, asks for names and covers that a summary did not have.
+// access(): the caller's capabilities.stats_v2, or nothing while the Host has
+// not enabled scoped statistics; the device report then stays as it was.
+// history(): Host only, its capabilities.account_history. While scoped statistics
+// are off it adds the account's own records beside the device report; there is no
+// session scope, and access() always goes first.
 // refresh(): Host only, fetches its snapshot after a read that was a step behind.
-// bindInfo(region), closeInfo(): the Host's shared help button.
-function install({t, request, workspace, modal, songDisplay, bindInfo, closeInfo, refresh = async () => {}}) {
+// accountStatus(): Host only, its own account sync status.
+// recordsStatus(): Host only, what its account's scoped statistics wait for.
+// sendWait(): Host only, why new songs wait on this device: [text name, values], or null.
+// songDisplay(): Host only, asks for names and covers that a summary did not have.
+// bindInfo(region), closeInfo(): the client's shared help button.
+function install({t, request, songDisplay, bindInfo, closeInfo, workspace, modal, access = () => null, history = () => null, refresh = async () => {}, accountStatus = () => null, recordsStatus = () => null, sendWait = () => null}) {
   const entry = document.getElementById("history-stats-button");
   if (!entry) return;
   translate = t;
@@ -165,7 +283,7 @@ function install({t, request, workspace, modal, songDisplay, bindInfo, closeInfo
   panel.id = "play-stats";
   panel.setAttribute("aria-labelledby","stats-title");
   panel.innerHTML = `<header class="stats-head"><div class="stats-title-row selection-modal-head"><div class="t">
-    <div class="stats-title-line cache-contextual-info-region"><h2 class="stats-title" id="stats-title" data-key="title"></h2></div>
+    <div class="stats-title-line"><h2 class="stats-title" id="stats-title" data-key="title"></h2></div>
     <div class="stats-meta"><span class="scope-chip is-static"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg><span data-key="scopeDevice"></span></span><p class="stats-sub"></p></div></div>
     <button class="banner-close icon-close" type="button" data-act="close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
     <div class="seg" role="group"><button type="button" data-range="all" data-key="all"></button><button type="button" data-range="30d" data-key="month"></button></div>
@@ -176,21 +294,19 @@ function install({t, request, workspace, modal, songDisplay, bindInfo, closeInfo
   let active = "intro", range = "all", data = null, allHasPlays = false, pending = null;
   let observer, layoutObserver, rangeSwipe, frame, generation = 0;
   let phone = false, dirty = false, exitTimer = null;
-  // The Host's own account, from capabilities.account_history. Without it, and
-  // while nobody is signed in, the sheet stays the device report; signIn then says
-  // how to see an account. An expired sign-in is not signed out. status replaces
-  // the cards; fallback explains why the sheet shows this device instead.
-  let own = null, signIn = false, scope = "device", singer = "", profiles = [], status = "", fallback = false;
-  // seen: what the open sheet knows of the account. readTimer: the next read.
-  let seen = "", access = "", readTimer = null, retries = 0;
+  // Scoped statistics only. status replaces the cards; notice explains why an
+  // account view fell back. The Host falls back to its device report, which keeps
+  // its own request, cards and timing; a Remote has no device scope.
+  const base = workspace ? "device" : "session";
+  // kind names the capability behind the open sheet: "", "scoped" or "history".
+  let v2 = false, kind = "", scope = "session", singer = "", profiles = [], status = "", notice = "";
+  let seen = "", revision = "", denied = "", held = false, retryTimer, refreshTimer = null, retries = 0, restoring = true;
+  // The data revision that the last read asked for.
+  let read = null;
   // slow: the shown cards have waited about a second for their successors.
-  // deletions: this page's own requests that are deleting account records.
-  let slowTimer = null, slow = false, deletions = 0;
-  // follow: the sheet was opened before the account could be read, and the reader
-  // has not chosen, slid or scrolled anything since. The account then takes its
-  // place, once per opening. arrived: it has, and a screen reader is told.
-  // press: a pointer that is down on the cards.
-  let follow = false, arrived = false, press = null;
+  // refused: outdated account reads in a row. deletions: this page's own requests
+  // that are deleting account records.
+  let slowTimer = null, slow = false, refused = 0, deletions = 0;
   // naming: the running question for song names. told: songs that the Host has
   // answered for good, by a name or by none; not asked about again before the
   // sheet is reopened or its account leaves.
@@ -199,16 +315,33 @@ function install({t, request, workspace, modal, songDisplay, bindInfo, closeInfo
   // namesFor: the access mark that these and an end of the questions belong to.
   // askedAt: when the last question was sent, whoever it was for.
   let naming = null, told = new Set(), openNames = new Map(), refusedNames = new Set(), namesFor = null, namesOff = false, namesReread = false, askedAt = -Infinity;
+  // marked: this Host has marked its data before, so missing marks are no older
+  // Host. confirmed: a snapshot of the current connection has arrived.
+  let marked = false, confirmed = true;
+  // follow: the Host's sheet was opened before its account could be read, and the
+  // reader has not chosen, slid or scrolled anything since. The account then takes
+  // its place, once per opening. An account that the sheet had to leave while its
+  // records are deleted returns alike, but only to the sign-in it was left in:
+  // follow then names that one. signIn: the present one, by Host and generation.
+  // owner: the one whose account was last shown.
+  // arrived: the account has come by itself, and a screen reader is told.
+  // press: a pointer that is down on the cards.
+  let follow = false, signIn = "", owner = "", arrived = false, press = null, waitShown = "";
+  const counting = new Set();
   const rangeGroup = panel.querySelector(".seg");
-  let controls = null, notes = null, profileSelect = null, arrival = null, info = null;
+  let controls = null, notes = null, profileSelect = null, arrival = null, info = null, infoText = null;
   if (bindInfo) {
     const line = panel.querySelector(".stats-title-line");
+    const [region, wrap, button, bubble] = workspace ? ["cache-contextual-info-region", "cache-advanced-info", "cache-advanced-info-button", "cache-advanced-tooltip"]
+      : ["remote-contextual-info-region", "info-trigger-wrap", "remote-info-button", "remote-tooltip-bubble"];
     info = document.createElement("span");
-    info.className = "cache-advanced-info";
+    info.className = wrap;
     info.hidden = true;
-    info.innerHTML = `<button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="stats-info"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
-      <span id="stats-info" class="cache-advanced-tooltip" role="tooltip" popover="manual"></span>`;
+    info.innerHTML = `<button type="button" class="${button}" aria-expanded="false" aria-describedby="stats-info"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
+      <span id="stats-info" class="${bubble}" role="tooltip" popover="manual"></span>`;
+    line.classList.add(region);
     line.append(info);
+    infoText = info.lastElementChild;
     bindInfo(line);
   }
   let hintDismissed = false, hintTimer, drag, layoutTimer, lastDeckScroll = -Infinity;
@@ -235,36 +368,114 @@ function install({t, request, workspace, modal, songDisplay, bindInfo, closeInfo
   // Snapshot revisions also advance for playback controls. Only changes to the
   // played records or session affect the open report.
   onSnapshot = (previous, next) => {
-    const value = workspace && next.capabilities?.account_history;
-    signIn = value?.status === "signedOut";
-    own = typeof value?.access_revision === "string" && !signIn && value.status !== "unconfigured" ? value : null;
-    if (!panel.open || exitTimer !== null) return;
-    accountChanged();
-    if (!previous || scope !== "device") return;
-    const old = previous.session_played || [], rows = next.session_played || [];
-    const changed = previous.state_epoch !== next.state_epoch ||
+    marked = marked || [previous, next].some(value => mark(value?.capabilities?.stats_v2?.session_revision));
+    if (previous && previous.state_epoch !== next.state_epoch) namesFor = null;
+    signIn = JSON.stringify([next.state_epoch, next.user_sync?.generation]);
+    if (!panel.open) return;
+    const old = previous?.session_played || [], rows = next.session_played || [];
+    const changed = Boolean(previous) && (previous.state_epoch !== next.state_epoch ||
       previous.session_generation !== next.session_generation || old.length !== rows.length ||
-      rows.some((row, i) => row.item_id !== old[i].item_id || row.threshold_reached !== old[i].threshold_reached);
-    if (!changed) return;
-    if (pending) dirty = true;
-    else load(range, true);
+      rows.some((row, i) => row.item_id !== old[i].item_id || row.threshold_reached !== old[i].threshold_reached ||
+        // A scoped performance counts once it has ended.
+        (v2 && scope !== "device" && (row.ended_at ?? null) !== (old[i].ended_at ?? null))));
+    // Cards and replies of another Host or an earlier session are gone at once.
+    const replaced = Boolean(previous) && previous.state_epoch !== next.state_epoch;
+    const ended = v2 && changed && (replaced ||
+      (scope === "session" && previous.session_generation !== next.session_generation));
+    // The caller commits the snapshot after this returns.
+    if (v2) queueMicrotask(() => followSnapshot(ended, changed, replaced));
+    else {
+      queueMicrotask(accessChanged);
+      if (!changed || exitTimer !== null) return;
+      if (pending) dirty = true; else load(range, true);
+    }
   };
-  const readable = () => own?.account === true && typeof own.account_revision === "string" && own.account_revision !== "";
-  // Why the account cannot be read, as far as the Host has said: a sentence of
-  // its own, and a few words for the line on a phone. Syncing that somebody has
+  function followSnapshot(ended, changed, replaced) {
+    const current = generation;
+    if (waitText() !== waitShown && exitTimer === null) header();
+    if (replaced && v2 && panel.open) {
+      // Revisions of another Host are not comparable, even when they are equal.
+      if (exitTimer !== null) { finishClose(restoring); return; }
+      forgetAccount();
+      denied = "";
+    }
+    accessChanged();
+    // An access change in the same snapshot already reads again.
+    if (generation !== current || !v2 || !panel.open || exitTimer !== null) return;
+    if (ended) {
+      if (held) { data = null; status = "disconnected"; paint(); } else loadScoped(false, "changing");
+      return;
+    }
+    const now = dataRevision();
+    // Records that are being deleted leave at once. Other changes, such as a
+    // finished song, keep the cards until their successors have been read.
+    if (kind === "history" && scope === "account" && !held && now !== null && now !== read && (capability().status === "deleting" || capability().delete_pending === true)) {
+      forgetAccount();
+      loadScoped();
+      return;
+    }
+    if (!held && (now === null ? changed : now !== read)) refreshSoon();
+  }
+  // Opaque marks of what this view would show: only equality means anything. A
+  // Host without them is followed through its played rows instead.
+  function dataRevision() {
+    const value = capability();
+    if (scope === "device") return null;
+    return mark(scope === "account" ? value?.account_revision : value?.session_revision);
+  }
+  // Changed marks close together share one read; a change during a read follows
+  // it. Reads that keep coming too late wait longer each time.
+  function refreshSoon() {
+    if (pending) { dirty = true; return; }
+    if (refreshTimer) return;
+    refreshTimer = setTimeout(() => {
+      refreshTimer = null;
+      if (v2 && panel.open && exitTimer === null && !held) loadScoped(true, status);
+    }, dataRevision() === null ? 0 : Math.min(8000, 200 * 2 ** retries));
+  }
+  function capability() {
+    const value = access(), own = workspace && history();
+    if (value?.session === true && typeof value.access_revision === "string") return value;
+    return own && own.session !== true && typeof own.access_revision === "string" && !NO_ACCOUNT.includes(own.status) ? own : null;
+  }
+  // Host only: what it says of the sign-in, whichever statistics it offers.
+  // The account sync calls an expired one signed out.
+  const signStatus = () => kindNow() !== "scoped" ? history()?.status : recordsStatus() === "expired" ? "expired" : accountStatus();
+  // A grant goes before the word on the sign-in.
+  const noAccount = () => Boolean(workspace) && NO_ACCOUNT.includes(signStatus()) && !accountGranted(capability());
+  const kindNow = () => { const value = capability(); return !value ? "" : value.session === true ? "scoped" : "history"; };
+  const mark = value => typeof value === "string" && value ? value : null;
+  // A Host that marks its data grants no account without both marks; one that
+  // is present but malformed counts as missing.
+  const accountGranted = value => value?.account === true
+    && (marked || value.session !== true || "session_revision" in value || "account_revision" in value
+      ? Boolean(mark(value.account_revision) && (value.session !== true || mark(value.session_revision))) : true);
+  const accountVisible = () => !held && confirmed && accountGranted(capability()) && denied !== capability().access_revision;
+  const waitText = () => { const wait = sendWait(); return wait ? tr("v2." + wait[0], wait[1]) : ""; };
+  // Why the Host's account cannot be read, as far as the Host has said: a sentence
+  // of its own, and a few words for the line on a phone. Syncing that somebody has
   // turned off is no trouble and has no such line.
   function reason() {
-    const part = own?.delete_pending === true;
-    switch (own?.status) {
-      case "disabled": return [tr("account.whyOff")];
-      case "pending": return [tr("account.whyRestoring"), tr("account.restoring")];
-      case "conflict": return [tr("account.whyConflict"), tr("account.conflict")];
-      case "expired": return [tr("account.whyExpired"), tr("account.expired")];
-      case "retry": return [tr("account.whyOffline"), tr("account.cannotSync")];
-      case "deleting": return [tr(part ? "account.whyDeleting" : "account.whyClearing"), tr(part ? "account.deleting" : "account.deletingAll")];
-      default: return [tr("account.unavailable")];
-    }
+    const own = kindNow() === "history", part = own && capability().delete_pending === true;
+    const sync = signStatus(), records = own ? "" : recordsStatus();
+    if (sync === "expired") return [tr("account.whyExpired"), tr("account.expired")];
+    if (sync === "disabled") return [tr("account.whyOff")];
+    if (sync === "conflict") return [tr("account.whyConflict"), tr("account.conflict")];
+    if (records === "blocked") return [tr("v2.deleteBlocked", {section:t("userSync.title"), action:t("userSync.restore")}), tr("v2.blocked")];
+    // The deletion that hides the account may have to wait until tomorrow.
+    if (records === "deleting" && (sendWait() || [])[0] === "pausedDeleting") return [waitText(), waitText()];
+    // Records of one person or of the whole account: scoped statistics do not say.
+    if (sync === "deleting" || records === "deleting") return [tr(part ? "account.whyDeleting" : "account.whyClearing"), tr(part ? "account.deleting" : "account.deletingAll")];
+    if (sync === "pending") return [tr("account.whyRestoring"), tr("account.restoring")];
+    // An upgraded library at an address that is not known to take its records: they wait here.
+    if (own && sync === "unsupported") return [t("userSync.unsupported"), tr("account.unsupported")];
+    if (own && sync === "retry") return [tr("account.whyOffline"), tr("account.cannotSync")];
+    return [tr("account.unavailable")];
   }
+  // A Remote learns no reason. Without a sign-in nothing fell back.
+  const fellBack = () => noAccount() ? "" : "fallback";
+  // Data revisions are not part of it: they never change what may be shown.
+  const signature = () => JSON.stringify([kindNow(), capability()?.access_revision, accountGranted(capability()), confirmed, workspace ? [noAccount(), reason()] : ""]);
   function settled() { clearTimeout(slowTimer); slowTimer = null; slow = false; }
   function forgetAccount() {
     settled(); stopNaming(); told.clear();
@@ -272,39 +483,45 @@ function install({t, request, workspace, modal, songDisplay, bindInfo, closeInfo
     if (profileSelect) { profileSelect.textContent = ""; delete profileSelect.dataset.options; }
     if (scope !== "account") return;
     data = null;
-    // An unfinished swipe and queued frames hold the old cards.
+    // An unfinished or suppressed swipe and queued frames hold the old cards.
     rangeSwipe?.cancel();
     cancelAnimationFrame(frame);
     clearTimeout(hintTimer);
+    for (const id of counting) cancelAnimationFrame(id);
+    counting.clear();
   }
-  function resetAccount() {
+  function resetScoped() {
     forgetAccount();
-    scope = "device"; status = ""; fallback = arrived = namesOff = namesReread = false; retries = 0;
+    settled();
+    namesOff = namesReread = false;
+    scope = base; status = notice = revision = denied = ""; retries = refused = 0; arrived = false;
+    clearTimeout(retryTimer);
     if (notes) notes.textContent = "";
   }
-  function mountAccount() {
-    if (Boolean(own) === Boolean(controls)) return;
+  function mountScoped(on) {
+    if (on === Boolean(controls)) return;
     const owner = document.activeElement;
-    swapControls();
+    swapControls(on);
     // A period button moves with its focus. Another control that left hands it on.
     if (rangeGroup.contains(owner)) owner.focus({preventScroll:true});
     else if (owner && !owner.isConnected) panel.querySelector(".icon-close").focus({preventScroll:true});
   }
-  function swapControls() {
-    panel.toggleAttribute("data-scoped", Boolean(own));
-    panel.querySelector(".scope-chip").hidden = Boolean(own);
-    if (!own) {
+  function swapControls(on) {
+    panel.toggleAttribute("data-scoped", on);
+    const chip = panel.querySelector(".scope-chip");
+    if (!on) {
       controls.replaceWith(rangeGroup); notes.remove(); arrival.remove();
       controls = notes = profileSelect = arrival = null;
-      rangeGroup.hidden = false;
+      rangeGroup.hidden = chip.hidden = false;
+      panel.removeAttribute("data-choice");
       for (const btn of rangeGroup.children) btn.removeAttribute("aria-disabled");
+      chip.querySelector("[data-key]").dataset.key = "scopeDevice";
       return;
     }
     controls = document.createElement("div");
     controls.className = "stats-controls";
     rangeGroup.replaceWith(controls);
-    controls.innerHTML = `<div class="seg" role="group" data-scopes>
-      <button type="button" data-scope="account" data-key="account.scope"></button><button type="button" data-scope="device" data-key="scopeDevice"></button></div>`;
+    controls.innerHTML = `<div class="seg" role="group" data-scopes>${(workspace ? ["account", "session", "device"] : ["session", "account"]).map(id => `<button type="button" data-scope="${id}"></button>`).join("")}</div>`;
     profileSelect = document.createElement("select");
     profileSelect.className = "stats-profile";
     profileSelect.addEventListener("change", () => choose({singer:profileSelect.value}));
@@ -319,100 +536,264 @@ function install({t, request, workspace, modal, songDisplay, bindInfo, closeInfo
     arrival.setAttribute("role","status");
     arrival.toggleAttribute("data-arrival",true);
     controls.after(notes, arrival);
+    chip.querySelector("[data-key]").dataset.key = "v2.session";
+    chip.removeAttribute("title");
   }
-  // The sheet opens on the account, or else on this device with the reason.
   function openView() {
     const inside = panel.contains(document.activeElement);
+    marked = marked || Boolean(mark(capability()?.session_revision));
     cancelPendingLoad();
-    resetAccount();
-    mountAccount();
-    access = own?.access_revision; seen = mark(); range = "all";
-    if (own && readable()) { scope = "account"; follow = false; }
-    else fallback = Boolean(own);
-    show();
+    kind = kindNow(); v2 = Boolean(kind);
+    seen = signature();
+    resetScoped();
+    mountScoped(v2);
+    if (!v2) load("all"); else openScoped();
     if (inside && !panel.contains(document.activeElement)) panel.querySelector(".icon-close").focus({preventScroll:true});
   }
-  function show(state = "") {
-    if (scope === "account") loadAccount(false, state); else load(range);
-  }
-  // What the sheet may show. A changed account_revision alone only reads again.
-  const mark = () => JSON.stringify([own?.access_revision, readable(), own?.status, own?.delete_pending]);
-  // Records of another sign-in and records that are being deleted leave at once.
-  // Other changes, such as a finished song, keep the cards until their
-  // successors have been read.
-  function accountChanged() {
-    if (Boolean(own) !== Boolean(controls)) {
-      if (scope === "account") { openView(); return; }
-      // The device report goes on under the controls that come or go.
-      mountAccount();
-      fallback = false; seen = "";
-      if (!own) { access = undefined; header(); return; }
+  function openScoped() {
+    revision = capability().access_revision;
+    range = "all";
+    // The Host opens on its account, or else on its device report; a Remote
+    // always opens on this session.
+    if (workspace) {
+      if (accountVisible()) { scope = "account"; follow = false; }
+      else notice = fellBack();
     }
-    if (!own) { signHelp(); return; }
-    const now = mark(), same = now === seen, moved = own.access_revision !== access;
-    seen = now; access = own.access_revision;
-    if (scope !== "account") {
-      if (same || followAccount()) return;
-      fallback = !readable();
-      header();
-    } else if (status === "reason") {
-      if (!same) loadAccount();
-    } else if (!readable()) {
-      forgetAccount();
-      scope = "device"; range = "all"; active = "intro"; fallback = true; arrived = false; status = "";
-      load(range);
-    } else if (moved || (own.status === "deleting" && own.account_revision !== read)) {
-      forgetAccount();
-      retries = 0;
-      loadAccount(false, moved ? "changing" : "");
-    } else if (own.account_revision !== read) readSoon();
+    loadScoped();
+  }
+  function leaveAccount() {
+    forgetAccount();
+    scope = base; range = "all"; active = "intro"; notice = fellBack(); retries = 0; arrived = false;
+    loadScoped();
   }
   // Never under a finger, and not while this page deletes from the account.
   function followAccount() {
-    if (!follow || !readable()) return false;
+    // Another sign-in, or none, ends the wait for good. Revisions do not tell:
+    // a deletion changes them too.
+    if (typeof follow === "string" && (follow !== signIn || ["signedOut", "conflict"].includes(accountStatus()))) follow = false;
+    if (!follow || !accountVisible()) return false;
     if (press) follow = false;
     if (!follow || deletions) return false;
     choose({scope:"account"}, true);
     return true;
   }
-  function choose(next, itself = false) {
-    follow = false; arrived = itself;
-    const moved = next.scope !== undefined && next.scope !== scope;
-    const same = !moved && (next.range ?? range) === range && (next.singer ?? singer) === singer;
-    if (exitTimer !== null || (same && (pending || data))) return;
-    if (moved) {
-      active = "intro";
-      // Leaving the account drops its cards, singers and filter.
-      forgetAccount();
-      scope = next.scope; range = "all";
+  // Access follows committed snapshots. Anything of the previous account goes
+  // before the next read starts, including a sheet that is still closing.
+  function accessChanged() {
+    const mark = signature();
+    if (mark === seen || !panel.open) return;
+    seen = mark;
+    if (exitTimer !== null) { if (v2) finishClose(restoring); return; }
+    const now = capability();
+    if (kindNow() !== kind) {
+      // The device report goes on under the controls that come with a sign-in and
+      // leave with it.
+      if (scope !== "device" || !data || kind === "scoped" || kindNow() === "scoped") { openView(); return; }
+      kind = kindNow(); v2 = Boolean(kind); notice = "";
+      mountScoped(v2);
     }
-    range = next.range ?? range; singer = next.singer ?? singer;
-    fallback = false; status = ""; retries = 0;
-    settled();
-    show();
+    if (!now) { header(); return; }
+    const revised = now.access_revision !== revision;
+    revision = now.access_revision;
+    if (scope === "account") {
+      if (noAccount()) { leaveAccount(); return; }
+      // The reader asked for the account by name: the reason stays in its place.
+      if (status === "reason") { retries = 0; loadScoped(); return; }
+      if (!accountVisible()) {
+        follow = Boolean(workspace) && ["deleting", "blocked"].includes(recordsStatus()) && owner === signIn && owner;
+        leaveAccount(); return;
+      }
+      if (!revised) { header(); return; }
+      // After an outdated read the account's own history goes on without a word.
+      const silent = refused === 1 && !status;
+      forgetAccount();
+      retries = 0;
+      loadScoped(false, silent ? "" : "changing");
+      return;
+    }
+    if (followAccount()) return;
+    if (accountVisible()) notice = "";
+    else if (workspace) notice = fellBack();
+    if (status) loadScoped(); else header();
   }
-  // Changes close together share one read, and one during a read follows it.
-  // Reads that keep coming too late wait longer each time.
-  function readSoon(delay = Math.min(8000, 200 * 2 ** retries)) {
-    if (pending) { dirty = true; return; }
-    if (readTimer !== null) return;
-    readTimer = setTimeout(() => { readTimer = null; loadAccount(true, status); }, delay);
-  }
-  // The revision of the records that the last read asked for.
-  let read = null;
-  async function loadAccount(refresh = false, state = "") {
+  onConnection = connected => {
+    if (held === !connected) return;
+    held = !connected;
+    if (held) confirmed = false;
+    seen = signature();
+    if (!v2 || !panel.open) return;
+    if (exitTimer !== null) { finishClose(restoring); return; }
+    if (connected) { loadScoped(Boolean(data)); return; }
     cancelPendingLoad();
+    const account = scope === "account";
+    forgetAccount();
+    notice = "";
+    if (account) { scope = base; range = "all"; active = "intro"; arrived = false; }
+    if (!data) status = "disconnected";
+    if (data) header(); else paint();
+  };
+  // A new connection may first repeat what the old one knew. The account waits
+  // for the Host's own word; everything else follows the connection.
+  onConfirm = fresh => {
+    if (confirmed === fresh) return;
+    confirmed = fresh;
+    if (v2) accessChanged();
+  };
+  onDispose = () => { if (v2 && panel.open) finishClose(false); };
+  const scopeName = id => tr({account:"account.scope", session:"v2.session", device:"scopeDevice"}[id]);
+  // lines stand above the cards, help behind the title's button. The desktop has
+  // the room to say everything; a phone keeps only what the reader must know.
+  function noteLines() {
+    const now = [], facts = [], limits = [], help = [];
+    const [long, short] = notice && scope === "device" ? reason() : [], why = long ? tr("account.fallback") + " · " + long : "";
+    if (slow && data) now.push(tr("loading"));
+    if (held && data) now.push(tr("v2.disconnectedNote"));
+    if (notice && scope === "session") now.push(tr("v2.fallback"));
+    const {coverage = {}, sync = {}, legacy = {}} = scope !== "device" && data || {}, account = scope === "account" && data;
+    let offline = "", deleting = "";
+    if (scope === "session" && coverage.partial_since_upgrade) limits.push(tr("v2.partialSession"));
+    if (account) {
+      const scoped = data.scoped, month = data.range === "30d";
+      if (sync.as_of != null) facts.push(tr("account.asOf", {time:dateText(sync.as_of, data, {dateStyle:"medium", timeStyle:"short"})}));
+      else if (scoped) facts.push(tr("v2.neverSynced"));
+      // Old records may not have been sent, so a total with them is not "synced".
+      if (scoped && (sync.as_of != null || legacy.songs > 0) && data.lifetime?.confirmed_plays != null) {
+        facts.push(tr(legacy.songs > 0 ? "v2.total" : "v2.confirmed", {n:fmt(data.lifetime.confirmed_plays)}));
+      }
+      if (sync.pending > 0) facts.push(tr("account.pending", {n:fmt(sync.pending)}));
+      // Its own history and old records also hold plays that are still to be sent.
+      if (sync.offline) offline = tr(!phone && scoped && sync.as_of != null && !(legacy.songs > 0) ? "v2.offline" : "account.cannotSync");
+      if (data.legacy_delete_pending) deleting = tr("account.deleting");
+      if (!scoped) { if (legacy.capped) limits.push(tr("account.capped")); }
+      else {
+        if (coverage.partial_since_upgrade) limits.push(tr("v2.partialAccount"));
+        // Host only; both numbers are plays and already part of the totals.
+        const old = month ? legacy.songs_in_range : legacy.songs;
+        const older = [old > 0 && tr(month ? "v2.legacyMonth" : "v2.legacy", {n:fmt(old)}), legacy.capped && tr("v2.legacyCapped")].filter(Boolean);
+        if (older.length) limits.push(older.join(" · "));
+        if (month && coverage.partial_30d) limits.push(tr("v2.incomplete") + " · " + tr("v2.window"));
+        else if (!month && coverage.trimmed) limits.push(tr("v2.window"));
+      }
+    }
+    if (noAccount() && signStatus() === "signedOut") help.push(["", tr("account.signIn")]);
+    // Beside the account, or while a deletion hides it, unless the reason says it.
+    waitShown = waitText();
+    const waits = waitShown !== long && (scope === "account" || (long && recordsStatus() === "deleting")) ? waitShown : "";
+    const states = [offline, waits, deleting].filter(Boolean);
+    if (!phone || !info) return {help, lines:[...now, ...(why ? [why] : []), ...(account ? [[tr("account.only"), ...facts].join(" · ")] : []), offline, waits, ...limits, deleting].filter(Boolean)};
+    const about = {account:"account.only", session:"v2.sessionOnly", device:"scopeStaticTip"};
+    const names = controls.hidden ? [] : [...controls.querySelectorAll("[data-scope]:not([hidden])")].map(btn => [scopeName(btn.dataset.scope), tr(about[btn.dataset.scope])]);
+    return {lines:[...now, ...(short ? [short] : []), ...states], help:[...names, ...[...facts, ...limits, why].filter(Boolean).map(text => ["", text]), ...help]};
+  }
+  // Scopes are named in bold; everything else is a sentence of its own.
+  function setHelp(rows) {
+    if (!info) return;
+    const colon = document.documentElement.lang === "en" ? ": " : "：", key = JSON.stringify(rows);
+    info.hidden = !rows.length;
+    info.querySelector("button").setAttribute("aria-label",t("common.moreInfo"));
+    if (info.dataset.rows === key) return;
+    info.dataset.rows = key;
+    infoText.replaceChildren(...rows.map(([name, text]) => {
+      const item = Object.assign(document.createElement("span"), {className:"help-item"});
+      if (name) item.append(Object.assign(document.createElement("strong"), {textContent:name + colon.trimEnd()}), colon.slice(1));
+      item.append(text);
+      return item;
+    }));
+  }
+  function scopedHeader() {
+    // The Host keeps an account that cannot be read, to say why. A Remote has one
+    // only while it is shared.
+    const own = kind === "history", offered = workspace ? !noAccount() : accountVisible();
+    const choice = (workspace || offered) && status !== "upgrade", account = choice && scope === "account" && status !== "reason";
+    const scopes = controls.querySelector("[data-scopes]"), when = rangeGroup.parentElement;
+    scopes.setAttribute("aria-label",tr("account.scopeLabel"));
+    rangeGroup.setAttribute("aria-label",tr("account.rangeLabel"));
+    profileSelect.setAttribute("aria-label",tr("account.profileLabel"));
+    for (const btn of scopes.children) btn.hidden = btn.dataset.scope === "account" ? !offered : own && btn.dataset.scope === "session";
+    // Three scopes share a phone's width, so their names are short.
+    const three = scopes.querySelectorAll("[data-scope]:not([hidden])").length > 2;
+    for (const btn of scopes.children) btn.textContent = three ? tr({account:"v2.scopeAccount", session:"v2.scopeSession", device:"v2.scopeDevice"}[btn.dataset.scope]) : scopeName(btn.dataset.scope);
+    rangeGroup.hidden = !choice || scope === "session" || status === "reason";
+    profileSelect.hidden = profileSelect.parentElement.hidden = !account || !profiles.length;
+    when.hidden = rangeGroup.hidden && profileSelect.hidden;
+    controls.hidden = !choice;
+    panel.toggleAttribute("data-choice", choice);
+    panel.querySelector(".scope-chip").hidden = choice || status === "upgrade";
+    if (!profileSelect.hidden) {
+      const options = [["", tr("account.profiles")], ...profiles.map(p => [p.handle, p.label])], mark = JSON.stringify(options);
+      if (profileSelect.dataset.options !== mark) {
+        profileSelect.replaceChildren(...options.map(([value, label]) => new Option(label, value)));
+        profileSelect.dataset.options = mark;
+      }
+      profileSelect.value = singer;
+    }
+    // aria-disabled keeps keyboard focus on the activated segment while it loads.
+    for (const btn of controls.querySelectorAll("button")) {
+      const selected = btn.dataset.scope ? btn.dataset.scope === scope : btn.dataset.range === range;
+      btn.disabled = false;
+      btn.setAttribute("aria-pressed",String(selected));
+      if (selected && pending) { btn.setAttribute("aria-busy","true"); btn.setAttribute("aria-disabled","true"); }
+      else { btn.removeAttribute("aria-busy"); btn.removeAttribute("aria-disabled"); }
+    }
+    const said = arrived ? tr(three ? "v2.arrived" : "account.arrived") : "", {lines, help} = noteLines();
+    setHelp(help);
+    if (arrival.textContent !== said) arrival.textContent = said;
+    if (lines.join("\n") !== [...notes.children].map(p => p.textContent).join("\n")) {
+      notes.replaceChildren(...lines.map(text => Object.assign(document.createElement("p"), {className:"stats-note", textContent:text})));
+    }
+  }
+  // Every state without cards names itself; none of them shows a number.
+  function scopedBlank() {
+    const loading = !status || status === "changing", failed = status === "failed";
+    const text = {changing:"account.changing", accountUnavailable:"account.unavailable", reason:"account.unavailable", unavailable:"v2.statsUnavailable",
+      forbidden:"v2.forbidden", changed:"account.changed", invalid:"v2.invalidQuery", upgrade:"v2.upgrade", disconnected:"v2.disconnected"}[status];
+    if (loading) body.setAttribute("aria-busy","true"); else body.removeAttribute("aria-busy");
+    body.className = "stats-body " + (loading ? "stats-skeleton" : "stats-error") + " stats-state";
+    body.innerHTML = `<p ${loading && !text ? 'class="sr-only" ' : ""}role="${failed ? "alert" : "status"}">${esc(failed ? t("error.requestFailed") : status === "reason" && workspace ? reason()[0] : tr(text || "loading"))}</p>`
+      + (loading || status === "reason" || status === "upgrade" || status === "disconnected" ? "" : `<button type="button" class="btn44" data-act="retry">${esc(tr("retry"))}</button>`);
+  }
+  // A control that leaves with its view hands keyboard focus on inside the sheet.
+  // Focus on the sheet itself stays: WebKit gives a pressed button none.
+  function keepFocus(draw) {
+    const owner = document.activeElement, inside = v2 && owner !== panel && panel.contains(owner), deck = inside && owner.matches(".deck");
+    draw();
+    const now = document.activeElement;
+    if (!inside || exitTimer !== null || (now !== panel && panel.contains(now) && now.getClientRects().length)) return;
+    const next = deck && body.querySelector(".deck") || [...controls.querySelectorAll('[aria-pressed="true"]')].find(el => el.getClientRects().length);
+    (next || panel.querySelector(".icon-close")).focus({preventScroll:true});
+  }
+  function retryScoped(refresh, base, limit) {
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(() => {
+      if (v2 && panel.open && exitTimer === null && !pending) loadScoped(refresh, status);
+    }, Math.min(limit, base * 2 ** retries++));
+  }
+  async function loadScoped(refresh = false, state = "") {
+    cancelPendingLoad();
+    // Nothing is asked of a Host that is away; reconnecting reads again.
+    if (held) {
+      if (!refresh) data = null;
+      status = data ? "" : "disconnected";
+      if (data) header(); else paint();
+      return;
+    }
     // Nothing of an account is shown while this page deletes from it.
-    if (deletions || !readable()) { data = null; status = deletions ? "changing" : "reason"; paint(); return; }
+    if (scope === "account" && accountVisible()) owner = signIn;
+    if (deletions && scope === "account") { data = null; status = "changing"; paint(); return; }
+    if (scope === "account" && !accountVisible()) { data = null; status = "reason"; paint(); return; }
     const id = generation, controller = new AbortController(); pending = controller;
-    const filtered = Boolean(singer), again = refresh && Boolean(data);
-    read = own.account_revision;
-    if (!again) data = null;
-    status = again ? "" : state;
-    if (again) header(); else paint();
-    if (again && slowTimer === null && !slow) slowTimer = setTimeout(() => { slowTimer = null; slow = true; header(); }, 1000);
-    const query = new URLSearchParams({scope, range, access_revision:own.access_revision});
-    if (singer) query.set("singer",singer);
+    const account = scope === "account", device = scope === "device", want = {scope, range:scope === "session" ? null : range, singer};
+    read = dataRevision();
+    if (!refresh || !data) data = null;
+    status = data ? "" : state;
+    if (data) header(); else paint();
+    if (data && !device && slowTimer === null && !slow) slowTimer = setTimeout(() => {
+      slowTimer = null;
+      if (data && v2 && panel.open && exitTimer === null) { slow = true; header(); }
+    }, 1000);
+    const query = new URLSearchParams(device ? {range} : account ? {scope, range} : {scope});
+    if (account && kind === "history") query.set("access_revision",capability().access_revision);
+    if (account && singer) query.set("singer",singer);
     let response = null, reply = null;
     try {
       response = await request("/api/stats/summary?" + query, controller.signal);
@@ -420,33 +801,47 @@ function install({t, request, workspace, modal, songDisplay, bindInfo, closeInfo
     } catch { /* handled below without a guess about the cause */ }
     if (id !== generation) return;
     pending = null;
-    const next = reply?.data;
-    if (!response?.ok || !reply?.ok || next?.scope !== scope || next.range !== range || !Number.isFinite(next.totals?.plays)) {
-      refuse(response?.status, reply?.code, filtered);
+    const next = reply?.data, now = capability();
+    const valid = response?.ok && reply?.ok && (device || next?.schema === 2) && next?.scope === want.scope && next.range === want.range
+      && Number.isFinite(next.totals?.plays);
+    // The capability may have changed without its snapshot task having run yet.
+    if (account && !accountVisible()) { leaveAccount(); return; }
+    if (!valid || (account && next.access_revision !== now.access_revision)) {
+      refuse(valid ? 409 : response?.status, valid ? "access_changed" : reply?.code, want);
       return;
     }
-    if (next.access_revision !== own.access_revision) { refuse(409, "access_changed"); return; }
-    // Answered for other records than the snapshot names: a deleted singer may
-    // still be in it. After several in a row the old cards go too.
-    if (next.account_revision !== own.account_revision) {
-      if (++retries >= 5) { forgetAccount(); status = "changed"; paint(); }
+    // Answered for data that has changed since: a withdrawn profile may still be
+    // in it. After several in a row the old cards go too and the reader is told;
+    // reads grow rarer.
+    if (account && (dataRevision() !== read || (kind === "history" && next.account_revision !== read))) {
+      retries++;
+      if (retries >= 5) { forgetAccount(); status = "changed"; paint(); }
       else if (!data) { status = "changing"; paint(); }
       else header();
-      readSoon();
+      refreshSoon();
       return;
     }
-    // Sync keeps no titles. A song without a known one is named by its BV id.
-    for (const song of [...next.top_songs, ...next.karaoke_king.map(row => row.favorite_song), next.night_owl?.song]) {
+    // The Host adds what it knows about a song; without a title its BV id names it.
+    for (const song of [...(next.top_songs || []), ...(next.karaoke_king || []).map(row => row.favorite_song), next.night_owl?.song]) {
+      if (!song) continue;
+      for (const key of ["title", "owner_name", "cover_url"]) if (typeof song[key] !== "string") song[key] = "";
       // A title may itself read like a BV id: what is missing is marked, not guessed.
-      if (song && !song.title) { song.title = song.bvid; song.unnamed = true; }
+      if (!song.title) { song.title = song.bvid; song.unnamed = true; }
     }
+    const again = Boolean(data);
+    data = next; status = ""; retries = refused = 0;
     settled();
-    data = next; status = ""; retries = 0; read = next.account_revision; dirty = false;
-    allHasPlays = next.records?.plays > 0;
-    profiles = next.profiles || [];
-    // The chosen singer was deleted: the filter goes too.
-    if (singer && !profiles.some(p => p.handle === singer)) { forgetAccount(); loadAccount(); return; }
+    if (!device && kind === "scoped") data.scoped = true;
+    if (device && range === "all") allHasPlays = data.totals.plays > 0;
+    if (account && kind === "history") allHasPlays = data.legacy?.songs > 0;
+    if (account) {
+      notice = "";
+      profiles = (next.profiles || []).filter(p => typeof p?.handle === "string" && p.handle && typeof p.label === "string");
+      // The chosen profile was deleted: its filter goes with it.
+      if (kind === "history" && singer && !profiles.some(p => p.handle === singer)) { forgetAccount(); loadScoped(); return; }
+    }
     paint({again});
+    if (dirty) refreshSoon();
     nameSongs();
   }
   function stopNaming() {
@@ -458,40 +853,42 @@ function install({t, request, workspace, modal, songDisplay, bindInfo, closeInfo
   // question at a time, and the Host says what is still open and when to ask.
   function nameSongs() {
     stopNaming();
-    const {access_revision, account_revision} = own;
+    if (!songDisplay || !workspace || scope !== "account" || !data) return;
+    const account_revision = mark(read), access_revision = mark(capability().access_revision);
+    // An older Host marks no account data and knows no such question.
+    if (!account_revision || !access_revision) return;
     if (namesFor !== access_revision) { namesFor = access_revision; namesOff = namesReread = false; told.clear(); openNames.clear(); refusedNames.clear(); }
     if (namesOff) return;
-    const question = naming = {controller:new AbortController(), timer:null}, shown = data;
+    const own = naming = {controller:new AbortController(), timer:null}, shown = data;
     // Every answer, a refusal too, counts only for the marks it was asked with.
-    const current = () => naming === question && data === shown && panel.open && exitTimer === null && readable()
-      && own.access_revision === access_revision && own.account_revision === account_revision;
+    const current = () => naming === own && data === shown && panel.open && exitTimer === null && !held && accountVisible() && capability().access_revision === access_revision && dataRevision() === account_revision;
     const ask = async () => {
       if (!current()) return;
       const left = [...new Set(shownSongs(shown).filter(s => s.unnamed && !told.has(s.bvid)).map(s => s.bvid))];
       if (!left.length) return;
       const now = performance.now(), bvids = left.filter(id => !(openNames.get(id) > now));
-      const list = JSON.stringify([account_revision, range, singer, [...bvids].sort()]);
+      const list = JSON.stringify([access_revision, account_revision, range, singer, [...bvids].sort()]);
       if (refusedNames.has(list)) return;
       // Nobody reads a hidden page, and no two questions are less than a second apart.
       const wait = document.hidden ? 1000 : Math.max(askedAt + 1000, bvids.length ? 0 : Math.min(...left.map(id => openNames.get(id)))) - now;
-      if (wait > 0) { question.timer = setTimeout(ask, Math.ceil(wait)); return; }
+      if (wait > 0) { own.timer = setTimeout(ask, Math.ceil(wait)); return; }
       askedAt = now;
       let response = null, reply = null;
       try {
-        response = await songDisplay({access_revision, account_revision, range, ...(singer ? {singer} : {}), bvids}, question.controller.signal);
+        response = await songDisplay({access_revision, account_revision, range, ...(singer ? {singer} : {}), bvids}, own.controller.signal);
         reply = await response.json();
       } catch { /* the BV ids stay */ }
       if (!current()) return;
       const next = reply?.data;
       if (!response?.ok || !reply?.ok || !Array.isArray(next?.songs) || !Array.isArray(next.pending)) {
         if (response?.status === 409) refresh().catch(() => {});
-        else if (reply?.code === "account_unavailable") { namesOff = true; refuse(response.status, reply.code); }
+        else if (reply?.code === "account_unavailable") { namesOff = true; refuse(response.status, reply.code, {scope, range, singer}); }
         else if (response?.status === 400) {
           // A song can leave the last 30 days without a new mark: read once more
           // and ask only if the ranking has changed. A second refusal ends it.
           refusedNames.add(list);
           if (namesReread) namesOff = true;
-          else { namesReread = true; loadAccount(true); }
+          else { namesReread = true; loadScoped(true); }
         }
         return;
       }
@@ -521,7 +918,7 @@ function install({t, request, workspace, modal, songDisplay, bindInfo, closeInfo
     const el = body.querySelector(`.sc[data-card="${active}"]`), track = phone ? el?.querySelector(".sc-inner") : body;
     const edge = track?.getBoundingClientRect().top;
     // The first thing below the edge, in the next card if this one is nearly past.
-    const anchor = track?.scrollTop > 0 && [...track.querySelectorAll(".sc,h3,p,li,.big,.cover-wrap,.sum-tile,button")].find(n => n.getBoundingClientRect().top >= edge);
+    const anchor = track?.scrollTop > 0 && [...track.querySelectorAll(".sc,h3,h4,p,li,.big,.cover-wrap,.sum-tile,button")].find(n => n.getBoundingClientRect().top >= edge);
     const before = anchor && anchor.getBoundingClientRect().top;
     const old = body.querySelectorAll(NAMES), now = cards.content.querySelectorAll(NAMES);
     if (old.length !== now.length) { paint({again:true}); return; }
@@ -533,151 +930,103 @@ function install({t, request, workspace, modal, songDisplay, bindInfo, closeInfo
     if (anchor) track.scrollTop += anchor.getBoundingClientRect().top - before;
   }
   // Only the Host's own codes choose a state; anything else is a failed request.
-  function refuse(http, code, filtered = false) {
-    const late = dirty;
-    forgetAccount();
-    if (http === 400 && filtered) { loadAccount(); return; }
-    if (code === "access_changed") {
-      status = "changing"; paint();
-      if (late) { readSoon(); return; }
-      // The snapshot is a step behind. A newer one starts the next read itself;
-      // an outdated mark is never sent again by itself.
-      const id = generation, done = () => {
-        if (id === generation && readTimer === null && panel.open && exitTimer === null) { status = "changed"; paint(); }
+  function refuse(http, code, want) {
+    const account = want.scope === "account", again = !account && Boolean(data);
+    if (code === "access_changed" && workspace && account) {
+      // The snapshot is a step behind. A newer one starts the next read itself and
+      // ends this generation; an outdated mark is never sent again by itself.
+      const id = generation, same = current => {
+        if (id !== generation || !panel.open || exitTimer !== null) return;
+        // Scoped statistics also refuse for a change that no mark shows. Marks that
+        // the Host has just confirmed are read again, a few times and ever later.
+        if (current && kind === "scoped" && retries < 6) { retryScoped(false, 250, 8000); return; }
+        status = "changed"; paint();
       };
-      refresh().then(done, done);
+      forgetAccount();
+      status = refused++ ? "changing" : "";
+      refresh().then(() => same(true), () => same(false));
+    } else if (code === "access_changed" && retries < 6) {
+      if (account) forgetAccount();
+      if (!again) status = "changing";
+      retryScoped(again, 250, 8000);
+    } else if (code === "stats_forbidden" && account) {
+      denied = capability()?.access_revision || "";
+      leaveAccount();
       return;
+    } else if ((code === "invalid_stats_query" || (kind === "history" && http === 400)) && want.singer) {
+      // The filter named a profile that no longer exists.
+      forgetAccount();
+      loadScoped();
+      return;
+    } else {
+      forgetAccount();
+      data = null;
+      status = code === "stats_upgrade_required" || http === 426 ? "upgrade"
+        : code === "stats_forbidden" ? "forbidden"
+        : code === "account_unavailable" ? "accountUnavailable"
+        : code === "stats_unavailable" ? "unavailable"
+        : code === "access_changed" ? "changed"
+        : code === "invalid_stats_query" ? "invalid"
+        : held ? "disconnected" : "failed";
+      if (status === "accountUnavailable" || status === "unavailable") retryScoped(false, 2000, 30000);
     }
-    status = code === "account_unavailable" ? "unavailable" : "failed";
-    paint();
-    if (status === "unavailable") readSoon(Math.min(30000, 2000 * 2 ** retries++));
-    else if (late) readSoon();
+    if (data) header(); else paint();
+    if (dirty) refreshSoon();
+  }
+  function choose(next, itself = false) {
+    follow = false; arrived = itself;
+    next = {scope, ...next};
+    if (exitTimer !== null || (next.scope === "account" && (workspace ? noAccount() : !accountVisible()))) return;
+    const same = next.scope === scope && (next.range ?? range) === range && (next.singer ?? singer) === singer;
+    if (same && (pending || data)) return;
+    if (next.scope !== scope) {
+      active = "intro";
+      // Leaving the account drops its cards, profile names and filter.
+      if (scope === "account") forgetAccount();
+      scope = next.scope; range = "all";
+    }
+    range = next.range ?? range; singer = next.singer ?? singer; notice = ""; retries = refused = 0;
+    settled();
+    loadScoped();
   }
   // A quick deletion may never be seen in a snapshot, so the page that sends it
   // says when it starts and when it ends, whatever the result.
   onDeleting = active => {
     deletions += active ? 1 : -1;
-    if (!panel.open || exitTimer !== null) return;
-    if (scope !== "account") { if (!deletions) followAccount(); return; }
-    if (active) { forgetAccount(); loadAccount(); return; }
+    if (!v2 || !panel.open || exitTimer !== null || (scope !== "account" && (active || !follow))) return;
+    if (active) { forgetAccount(); loadScoped(); return; }
     if (deletions) return;
+    // The sheet has left the account meanwhile, and the snapshot that would
+    // bring it back may already have come.
+    if (scope !== "account") {
+      const back = () => { if (v2 && panel.open && exitTimer === null && scope !== "account") followAccount(); };
+      refresh().then(back, back);
+      return;
+    }
     // A newer snapshot starts the next read itself and ends this generation.
     const id = generation, next = () => {
-      if (id === generation && panel.open && exitTimer === null && scope === "account") loadAccount(false, "changing");
+      if (id === generation && panel.open && exitTimer === null && scope === "account") loadScoped(false, "changing");
     };
     refresh().then(next, next);
   };
-  // Account statistics close with the page.
-  onDispose = () => { if (controls && panel.open) finishClose(false); };
-  // lines stand above the cards, help behind the title's button. The desktop has
-  // the room to say everything; a phone keeps only what the reader must know.
-  function noteLines() {
-    const [long, short] = fallback ? reason() : [], why = long ? tr("account.fallback") + " · " + long : "";
-    const {sync = {}, records = {}} = scope === "account" && data || {};
-    const facts = [
-      sync.as_of != null && tr("account.asOf", {time:dateText(sync.as_of, data, {dateStyle:"medium", timeStyle:"short"})}),
-      sync.pending > 0 && tr("account.pending", {n:fmt(sync.pending)})].filter(Boolean);
-    const loading = slow && scope === "account" && data ? [tr("loading")] : [], states = [];
-    if (sync.offline) states.push(tr("account.cannotSync"));
-    if (records.capped && !phone) states.push(tr("account.capped"));
-    if (records.delete_pending) states.push(tr("account.deleting"));
-    if (!phone) {
-      if (scope === "device") return {lines:why ? [why] : [], help:[]};
-      return {lines:data ? [...loading, [tr("account.only"), ...facts].join(" · "), ...states] : [], help:[]};
-    }
-    return {lines:short ? [short] : [...loading, ...states],
-      help:[[tr("account.scope"), tr("account.only")], [tr("scopeDevice"), tr("scopeStaticTip")],
-        ...[...facts, records.capped && tr("account.capped"), why].filter(Boolean).map(text => ["", text])]};
-  }
-  // Two scopes are named in bold; everything else is a sentence of its own.
-  function setHelp(rows) {
-    if (!info) return;
-    const colon = document.documentElement.lang === "en" ? ": " : "：", key = JSON.stringify(rows);
-    info.hidden = !rows.length;
-    info.querySelector("button").setAttribute("aria-label",t("common.moreInfo"));
-    if (info.dataset.rows === key) return;
-    info.dataset.rows = key;
-    info.querySelector(".cache-advanced-tooltip").replaceChildren(...rows.map(([name, text]) => {
-      const item = Object.assign(document.createElement("span"), {className:"help-item"});
-      if (name) item.append(Object.assign(document.createElement("strong"), {textContent:name + colon.trimEnd()}), colon.slice(1));
-      item.append(text);
-      return item;
-    }));
-  }
-  const signHelp = () => setHelp(signIn ? [["", tr("account.signIn")]] : []);
-  function accountHeader() {
-    const account = scope === "account" && status !== "reason";
-    controls.querySelector("[data-scopes]").setAttribute("aria-label",tr("account.scopeLabel"));
-    rangeGroup.setAttribute("aria-label",tr("account.rangeLabel"));
-    profileSelect.setAttribute("aria-label",tr("account.profileLabel"));
-    rangeGroup.hidden = status === "reason";
-    profileSelect.hidden = profileSelect.parentElement.hidden = !account || !profiles.length;
-    rangeGroup.parentElement.hidden = rangeGroup.hidden && profileSelect.hidden;
-    if (!profileSelect.hidden) {
-      const options = [["", tr("account.profiles")], ...profiles.map(p => [p.handle, p.label])], shown = JSON.stringify(options);
-      if (profileSelect.dataset.options !== shown) {
-        profileSelect.replaceChildren(...options.map(([value, label]) => new Option(label, value)));
-        profileSelect.dataset.options = shown;
-      }
-      profileSelect.value = singer;
-    }
-    // aria-disabled keeps keyboard focus on the activated segment while it loads.
-    for (const btn of controls.querySelectorAll("button")) {
-      const selected = btn.dataset.scope ? btn.dataset.scope === scope : btn.dataset.range === range;
-      btn.disabled = false;
-      btn.setAttribute("aria-pressed",String(selected));
-      if (selected && pending) { btn.setAttribute("aria-busy","true"); btn.setAttribute("aria-disabled","true"); }
-      else { btn.removeAttribute("aria-busy"); btn.removeAttribute("aria-disabled"); }
-    }
-    const said = arrived ? tr("account.arrived") : "", {lines, help} = noteLines();
-    setHelp(help);
-    if (arrival.textContent !== said) arrival.textContent = said;
-    if (lines.join("\n") !== [...notes.children].map(p => p.textContent).join("\n")) {
-      notes.replaceChildren(...lines.map(text => Object.assign(document.createElement("p"), {className:"stats-note", textContent:text})));
-    }
-  }
-  // Every state without cards names itself; none of them shows a number.
-  function accountBlank() {
-    const loading = !status || status === "changing";
-    const text = status === "reason" ? reason()[0] : status === "failed" ? t("error.requestFailed") : tr(status ? "account." + status : "loading");
-    if (loading) body.setAttribute("aria-busy","true"); else body.removeAttribute("aria-busy");
-    body.className = "stats-body " + (loading ? "stats-skeleton" : "stats-error") + " stats-state";
-    body.innerHTML = `<p ${status ? "" : 'class="sr-only" '}role="${status === "failed" ? "alert" : "status"}">${esc(text)}</p>`
-      + (loading || status === "reason" ? "" : `<button type="button" class="btn44" data-act="retry">${esc(tr("retry"))}</button>`);
-  }
-  // A control that leaves with its view hands keyboard focus on inside the sheet.
-  // Focus on the sheet itself stays: WebKit gives a pressed button none.
-  function keepFocus(draw) {
-    const owner = document.activeElement, inside = controls && owner !== panel && panel.contains(owner), deck = inside && owner.matches(".deck");
-    draw();
-    const now = document.activeElement;
-    if (!inside || exitTimer !== null || (now !== panel && panel.contains(now) && now.getClientRects().length)) return;
-    const next = deck && body.querySelector(".deck") || controls?.querySelector('[data-scope][aria-pressed="true"]');
-    (next || panel.querySelector(".icon-close")).focus({preventScroll:true});
-  }
-  // Where the reader is in the shown card. The same view read again stays there.
-  function place() {
-    const el = body.querySelector(`.sc[data-card="${active}"]`), focus = document.activeElement;
-    if (!el) return () => {};
-    const card = active, top = el.querySelector(".sc-inner").scrollTop, at = card => card.offsetTop - body.firstElementChild.offsetTop, from = phone ? 0 : body.scrollTop - at(el);
-    const control = !body.contains(focus) ? "" : focus.matches(".deck") ? ".deck"
-      : focus.dataset.go !== undefined ? `[data-go="${focus.dataset.go}"]` : focus.dataset.act ? `[data-act="${focus.dataset.act}"]` : "";
-    return () => {
-      const next = body.querySelector(`.sc[data-card="${card}"]`);
-      if (!next || active !== card) return;
-      next.querySelector(".sc-inner").scrollTop = top;
-      if (!phone) body.scrollTop = at(next) + from;
-      if (control) body.querySelector(control)?.focus({preventScroll:true});
-    };
+  function scopedClick(btn) {
+    if (btn.dataset.scope) choose({scope:btn.dataset.scope});
+    else if (btn.dataset.range) choose({range:btn.dataset.range});
+    else if (btn.dataset.act === "to-all") choose({range:"all"});
+    else if (btn.dataset.act === "retry") { retries = 0; loadScoped(); }
+    else return false;
+    return true;
   }
   function header() {
     panel.querySelectorAll("[data-key]").forEach(el => {el.textContent = tr(el.dataset.key);});
-    panel.querySelector(".seg").setAttribute("aria-label",tr("title"));
-    panel.querySelector(".scope-chip").title = tr("scopeStaticTip");
+    if (!v2) {
+      rangeGroup.setAttribute("aria-label",tr("title"));
+      panel.querySelector(".scope-chip").title = tr("scopeStaticTip");
+    }
     panel.querySelector(".icon-close").setAttribute("aria-label",tr("close"));
     panel.querySelector(".stats-sub").textContent = periodText(data);
-    if (controls) { accountHeader(); return; }
-    signHelp();
+    if (v2) { scopedHeader(); return; }
+    setHelp(signStatus() === "signedOut" && workspace ? [["", tr("account.signIn")]] : []);
     for (const btn of panel.querySelectorAll("[data-range]")) {
       btn.setAttribute("aria-pressed", String(btn.dataset.range === range));
       btn.disabled = !!pending && btn.dataset.range === range;
@@ -700,8 +1049,9 @@ function install({t, request, workspace, modal, songDisplay, bindInfo, closeInfo
   }
   function cancelPendingLoad() {
     dirty = false;
-    clearTimeout(readTimer);
-    readTimer = null;
+    clearTimeout(retryTimer);
+    clearTimeout(refreshTimer);
+    refreshTimer = null;
     stopNaming();
     ++generation;
     pending?.abort();
@@ -721,6 +1071,7 @@ function install({t, request, workspace, modal, songDisplay, bindInfo, closeInfo
   }
   function close(restoreFocus = true) {
     if (!panel.open || exitTimer !== null) return;
+    restoring = restoreFocus;
     detach();
     if (reduced()) finishClose(restoreFocus);
     else {
@@ -738,7 +1089,7 @@ function install({t, request, workspace, modal, songDisplay, bindInfo, closeInfo
     panel.close(); panel.remove();
     body.textContent = "";
     data = null;
-    if (controls) { resetAccount(); panel.querySelector(".stats-sub").textContent = ""; }
+    if (v2) { resetScoped(); panel.querySelector(".stats-sub").textContent = ""; }
     document.documentElement.classList.remove("stats-modal-open");
     workspace?.classList.remove("stats-workspace-open");
     if (!workspace) entry.closest(".queue-panel").classList.remove("stats-remote-open");
@@ -754,7 +1105,10 @@ function install({t, request, workspace, modal, songDisplay, bindInfo, closeInfo
     const start = performance.now() + 140;
     const numbers = Array.from(el.querySelectorAll("[data-to]"));
     if (!numbers.length) return;
+    let id;
+    const next = () => { id = requestAnimationFrame(tick); counting.add(id); };
     function tick(now) {
+      counting.delete(id);
       if (!panel.open || exitTimer !== null || !el.isConnected) return;
       let complete = true;
       for (const number of numbers) {
@@ -763,9 +1117,9 @@ function install({t, request, workspace, modal, songDisplay, bindInfo, closeInfo
         number.textContent = fmt(Math.round(target*(1-(1-fraction)**3)));
         complete = complete && fraction === 1;
       }
-      if (!complete) requestAnimationFrame(tick);
+      if (!complete) next();
     }
-    requestAnimationFrame(tick);
+    next();
   }
   function go(index, smooth) {
     const track = phone ? body.querySelector(".deck") : body;
@@ -779,6 +1133,21 @@ function install({t, request, workspace, modal, songDisplay, bindInfo, closeInfo
     }
     else track.scrollTo({top:el.offsetTop-track.firstElementChild.offsetTop,behavior});
   }
+  // Where the reader is in the shown card. The same view read again stays there.
+  function place() {
+    const el = body.querySelector(`.sc[data-card="${active}"]`), focus = document.activeElement;
+    if (!el) return () => {};
+    const card = active, top = el.querySelector(".sc-inner").scrollTop, at = card => card.offsetTop - body.firstElementChild.offsetTop, from = phone ? 0 : body.scrollTop - at(el);
+    const control = !body.contains(focus) ? "" : focus.matches(".deck") ? ".deck"
+      : focus.dataset.go !== undefined ? `[data-go="${focus.dataset.go}"]` : focus.dataset.act ? `[data-act="${focus.dataset.act}"]` : "";
+    return () => {
+      const next = body.querySelector(`.sc[data-card="${card}"]`);
+      if (!next || active !== card) return;
+      next.querySelector(".sc-inner").scrollTop = top;
+      if (!phone) body.scrollTop = at(next) + from;
+      if (control) body.querySelector(control)?.focus({preventScroll:true});
+    };
+  }
   function paint({again = false, ...options} = {}) {
     keepFocus(() => {
       const back = again ? place() : null;
@@ -791,7 +1160,7 @@ function install({t, request, workspace, modal, songDisplay, bindInfo, closeInfo
     hideHint();
     drag = null;
     header();
-    if (!data && scope === "account") { accountBlank(); return; }
+    if (!data && v2) { scopedBlank(); return; }
     if (!data) {
       body.className = "stats-body stats-skeleton"; body.setAttribute("aria-busy","true");
       body.innerHTML = `<span class="sr-only" role="status">${esc(tr("loading"))}</span>`; return;
@@ -871,8 +1240,8 @@ function install({t, request, workspace, modal, songDisplay, bindInfo, closeInfo
     }
   }
   async function load(period, refresh = false) {
-    cancelPendingLoad();
-    const id = generation;
+    const id = ++generation;
+    pending?.abort();
     const controller = new AbortController(); pending=controller;
     range=period;
     if (!refresh) { data=null; paint(); }
@@ -912,7 +1281,7 @@ function install({t, request, workspace, modal, songDisplay, bindInfo, closeInfo
       if (panel.open) { close(); return; }
       overlay(true);
     }
-    active="intro"; allHasPlays=false; hintDismissed=false; follow=true; press=null; entry.setAttribute("aria-expanded","true");
+    active="intro"; allHasPlays=false; hintDismissed=false; follow=Boolean(workspace); press=null; entry.setAttribute("aria-expanded","true");
     panel.querySelector(".icon-close").focus({preventScroll:true});
     layoutObserver = new MutationObserver(records=>{
       layout();
@@ -925,16 +1294,18 @@ function install({t, request, workspace, modal, songDisplay, bindInfo, closeInfo
     rangeSwipe = window.BilikaraSubTabSwipe?.bind(body, {
       scope: () => "play-stats",
       tree: () => {
-        const periods = [{id: "all"}, {id: "30d"}];
-        return controls ? [{id: "account", hidden: !readable(), children: periods}, {id: "device", children: periods}] : periods;
+        const periods = [{id: "all"}, {id: "30d"}], account = {id: "account", hidden: !accountVisible(), children: periods};
+        return !v2 ? periods : workspace ? [account, {id: "session", hidden: kind === "history"}, {id: "device", children: periods}] : [{id: "session"}, account];
       },
-      current: () => controls ? scope + "." + range : range,
-      commit: ([first, inner]) => { if (controls) choose({scope: first, range: inner}); else { follow = false; void load(first); } },
+      current: () => !v2 ? range : scope === "session" ? scope : scope + "." + range,
+      commit: ([period, inner]) => { if (v2) choose({scope: period, range: inner}); else { follow = false; void load(period); } },
       allowed: () => !phone && panel.open && exitTimer === null && !pending && Boolean(data),
     });
     openView();
   });
   window.addEventListener("resize",layout);
+  // WebKit may send resize while the query still has its old answer.
+  remotePhone?.addEventListener?.("change", layout);
   // Whoever moves the cards is reading them. Painting leaves them at their start.
   body.addEventListener("scroll", e => { if (e.target.scrollTop > 0 || e.target.scrollLeft > 0) follow = false; }, {capture:true, passive:true});
   body.addEventListener("touchmove", () => { follow = false; }, {passive:true});
@@ -972,7 +1343,7 @@ function install({t, request, workspace, modal, songDisplay, bindInfo, closeInfo
   // keydown listener below stays the owner of the inline desk panel and Host.
   modal?.register("playStats", {
     rank: 13, native: true, isOpen: () => panel.open && phone, closing: () => exitTimer !== null,
-    root: () => panel, initialFocus: () => panel.querySelector(".icon-close"), escape: () => close(),
+    root: () => panel, initialFocus: () => panel.querySelector(".icon-close"), escape: () => { if (!helpClosed()) close(); },
   });
   // An open help bubble takes the first Escape or Back.
   const helpClosed = () => Boolean(info?.classList.contains("is-visible") && closeInfo?.());
@@ -990,8 +1361,7 @@ function install({t, request, workspace, modal, songDisplay, bindInfo, closeInfo
   panel.addEventListener("click",e=>{
     if (exitTimer !== null) return;
     const btn=e.target.closest("button"); if(!btn) return;
-    if(controls && (btn.dataset.scope || btn.dataset.range || btn.dataset.act==="to-all")) return choose(btn.dataset.scope ? {scope:btn.dataset.scope} : {range:btn.dataset.range || "all"});
-    if(btn.dataset.act==="retry" && scope==="account") { retries=0; return loadAccount(); }
+    if(v2 && scopedClick(btn)) return;
     if(btn.dataset.range || btn.dataset.act==="to-all") follow=false;
     if(btn.dataset.range && btn.dataset.range!==range) return void load(btn.dataset.range);
     const action=btn.dataset.act;
@@ -1007,6 +1377,8 @@ function install({t, request, workspace, modal, songDisplay, bindInfo, closeInfo
   });
 }
 window.BilikaraPlayStats = {install, sync:(previous,next)=>onSnapshot?.(previous,next),
+  // Account statistics close with the page and, on a Remote, with the connection.
+  connection:connected=>onConnection?.(connected), confirm:fresh=>onConfirm?.(fresh),
   // Host only: this page starts or has ended deleting account records.
   deleting:active=>onDeleting?.(active), dispose:()=>onDispose?.()};
 })();

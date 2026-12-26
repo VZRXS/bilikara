@@ -189,32 +189,116 @@ unavailable look until it settles.
 
 ## Statistics of the account
 
-`static/play-stats.js` owns the two scopes of the Host's statistics, This account and This device. They
-overlap and are never added together.
+- While scoped statistics (`capabilities.stats_v2`) are off, a Host whose snapshot carries
+  `capabilities.account_history` offers This account beside This device in the statistics sheet; a Remote
+  never does and keeps the device report. `static/play-stats.js` owns both. The sheet opens on the account
+  when it can be read, or else on this device with the reason; This account stays selectable and then shows
+  only that reason, without a request and never a zero. Signed out, the sheet is the plain device report and
+  only the help behind its title says how to see an account; an expired sign-in is not signed out and keeps
+  the choice with its reason.
+- An account that could not be read when the sheet opened takes its place by itself once it can be, with a
+  word to screen readers: once per opening, and never after the reader has chosen a scope or range or slid or
+  scrolled the cards. An account that scoped statistics had to leave because its records are being deleted
+  returns in the same way, once every deletion has ended and only to the same Host and sign-in; signing out, a
+  conflict or another account ends that wait.
+- Its note says that only plays recorded after signing in are included, when it last synced and what is still
+  to be sent, never that the records are in the cloud, and names the 10,000-play limit and unfinished
+  deletions. The two scopes overlap and are never added together.
+- A reply is shown only while both of its revisions equal the snapshot's; a changed `access_revision` removes
+  cards, names and the filter at once, a changed `account_revision` reads again and does the same first while
+  records are being deleted. Other changes keep the cards and their place while the successors are read; a
+  read that takes more than a second says so in the note, and after five replies in a row for other records
+  the cards give way to a word and a retry. The sheet keeps reading by itself behind that word, at growing
+  intervals of at most eight seconds, until a reply fits or the sheet closes. A deletion or clearing sent by
+  this page hides the account at once, before any snapshot tells of it. `access_changed` clears, fetches the
+  Host's snapshot once and reads again only with a new mark. Sessions cannot be counted and say so.
+- A song without a name shows its BV id at once; the Host's own sheet then asks `/api/stats/song-display` for
+  the names on its cards, one question at a time, never two within a second and no sooner than the Host says,
+  and repeats only what the Host still calls pending, each song at its own time, which reading the summary
+  again does not shorten. Names, uploader and cover change in place: the cards, focus and scroll position
+  stay. A refused list (400) is never sent again: the summary is read once more per opening, only another
+  ranking is asked about, and a second refusal ends the questions. A reply for another account, filter, mark
+  or a closed sheet is dropped, and a cover that does not load gives way to the drawn one.
+- `unsupported` is an upgraded library at a sync address that is not on the Host's list. It is no failure and
+  not the state before a service opens: a library that is not upgraded syncs as before. The words say that the
+  songs are still recorded here and upload once the statistics can be used, in Settings and in the sheet, and
+  in one short line on a phone. They blame no server and promise no date.
+- A press or Escape in a dialog above the inline statistics sheet belongs to that dialog alone and leaves the
+  sheet open.
+- The device scope stays the device report, with its own requests and timing.
 
-- **Which one opens.** The account when it can be read, or else this device with the reason. This account
-  stays selectable then and shows only that reason, without a request and never a zero. Signed out, the
-  sheet is the plain device report, and only the help behind its title says how to see an account. An
-  expired sign-in is not signed out: the choice stays, with its reason.
-- **Taking its place later.** An account that could not be read when the sheet opened takes its place by
-  itself once it can be, with a word to screen readers: once per opening, and never after the reader has
-  chosen a scope or range or has slid or scrolled the cards.
-- **What the note says.** Only plays after signing in are included, when the account last synced, what is
-  still to be sent, the limit of 10,000 plays and unfinished deletions. Sessions cannot be counted for an
-  account. On a phone the note is the help behind the title, and the sheet keeps one short line only while
-  records are restored or deleted, the identity is in conflict or sync fails. There the scope takes one
-  row, the period and the singer pill another, so that the five cards need no scrolling at 360×740.
-- **Which reply counts.** Only one whose two revisions equal the snapshot's. A changed `access_revision`
-  removes cards, names and the filter at once; a changed `account_revision` reads again, and does the same
-  first while records are being deleted. Other changes keep the cards, the place and focus until the new
-  ones are read; a read of more than a second says so. A deletion sent by this page hides the account
-  before any snapshot tells of it. A refused read clears the cards, fetches the snapshot once and is never
-  repeated with an outdated mark.
-- **Names.** A song without a known name shows its BV id. The sheet asks `/api/stats/song-display` for the
-  names on its cards, one question at a time, never two within a second and no sooner than the Host says,
-  and repeats only what is still pending. Names, uploader and cover change in place. A refused list is not
-  sent again: the records are read once more, only another ranking is asked about, and a second refusal
-  ends it. A cover that does not load gives way to the drawn one.
+### Scoped statistics
+
+- Scoped statistics (this session, or the shared account with a period and a profile) appear only while the
+  snapshot carries `capabilities.stats_v2`; otherwise the statistics sheet and its requests stay the device
+  report. `static/play-stats.js` owns this for Host, LAN and public Remote. The Host offers its account, this
+  session and this device, and opens on its account or, without a readable one, on this device with the
+  reason; an account that cannot be read stays selectable and shows that reason in its place, and a Host
+  without a sign-in offers this session and this device alone, with the same help. The top-five board belongs
+  to scoped statistics alone; the device scope keeps the device report's request, cards and refresh timing. A
+  Remote offers this session and a shared account, never the device, and opens on this session.
+- Whatever the statistics, the controls, notes and help keep one layout. On a phone the scope takes one row,
+  the period and the singer pill another; what the scopes hold and the facts of the account are the help
+  behind the title, and the sheet itself keeps only short lines for what is wrong now. The desktop writes all
+  of it under the controls. A first Escape closes that help, the second one the sheet.
+- Loading, changed records, disconnection, missing permission and unavailability each have a named state
+  chosen only from the Host's own error codes. A metric that could not be computed says so and never shows
+  zero. Old account records are counted and marked on the Host only: with them the total is cumulative, not
+  synced; a capped or partly hidden set never reads as none.
+- Revocation, an account switch or a lost connection removes account cards, profile names and the filter
+  before the next read, also from a sheet that is still closing; a late reply never returns them.
+- Only the Host names why its account is unavailable: sync turned off or an identity in conflict first, then
+  `user_sync.stats_v2_status`. The grant in the capability goes before any of these words. `deleting` does not
+  tell one person's records from the whole account, so the words fit both; `blocked` points to Restore from
+  cloud, which checks again.
+- `stats_v2_paused_until` ahead of now means that the day's writes are used up: one plain line in Settings,
+  the records dialog and beside the account, never a failure, with that time on this device's clock; it leaves
+  by itself then. While a deletion hides the account, the line says instead that the deletion was taken, by
+  when it goes on and that the account returns after it; in the statistics it is the reason itself, said once.
+  `stats_v2_storage_full`, a service without room for new songs, takes the same line and comes first, except
+  before a deletion that waits; it asks nobody to delete, and names and deletions go on. None of them redraws
+  a workspace.
+- After a refused outdated read (409) the Host's sheet drops the cards, fetches its snapshot and reads with
+  the new mark. Marks that the snapshot confirms unchanged are read again a few times, ever later, because the
+  Host also refuses for changes no mark shows; without a snapshot nothing is sent again. A Remote waits for
+  the pushed snapshot and reads again at the same growing intervals.
+- `session_revision` and `account_revision` are opaque marks of the shown data, compared for equality only: an
+  open sheet reads again when its own mark changes, close changes share one read, and a closed sheet never
+  reads. Once a Host has sent them, an account without both valid marks is not readable and clears at once;
+  another `state_epoch` clears it too. An account reply older than the current mark is discarded and read
+  again at growing intervals.
+- After a disconnection a Remote's account returns only with a snapshot of the new connection, never with the
+  state the public transport repeats; the queue and playback keep showing that state. A sheet opened while
+  disconnected says so and reads once on return.
+- Both clients leave `stats_v2` out of their render comparison, so it never redraws a workspace. A song
+  without a title shows its BV id.
+- The Rust Host owns `POST /api/stats/song-display` for visible account rankings and its disposable public
+  metadata cache `cache/.stats-song-display.json`. Only Host pages request missing titles, and update cards in
+  place.
+- No star or moon of a poster lies on its text: a star stands in the corner of the padding, the night sky in
+  the cell of the clock, and what has no such place is hidden.
+
+### Account records
+
+- With `capabilities.stats_v2` the account records dialog (`static/user-sync.js`) lists every singer once:
+  those of the merged account through `stats_rename` and `stats_erase`, and whoever is only in the older
+  records through the v1 actions. A deletion there is one thing for the reader: its older half has no words of
+  its own.
+- Several deletions wait for each other: the list keeps everybody, marks who is being deleted or waits, and
+  lets others be deleted while renaming pauses; only clearing replaces the list with a word. An open question
+  stays when the list changes and sends the handle of its own list. Namesakes who share older songs show only
+  their own number, and what they share in a line of its own and in the question.
+- What became of deletions is told once, after the last one and from a readable list of the same Host run and
+  account: who is still in it, by `profiles[].ref` and never by name, was not deleted, and everyone of them is
+  named; who is gone was deleted only if the Host had taken that deletion on, by its answer or a mark in the
+  list, because a new singer can also become one with a namesake. The Host gives the reason of one refusal
+  alone; none is made up for the others. Without that list or mark the page only says that it cannot tell.
+- A lost answer is looked up, not called a failure. A refusal names whose deletion it was, and an unknown
+  number of songs is left out, never zero. Never promise that a deletion succeeds; say that new performances
+  are recorded again.
+- Settings then also carries the switch that lets Remotes read the account, which only shows what the Host
+  says and is off after a restart, another sign-in or a deletion; a note that sync records every singer; and a
+  refused deletion until the Host takes it back. Without the capability the dialog and Settings are unchanged.
 
 ## Exceptions and open questions
 

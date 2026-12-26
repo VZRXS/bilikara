@@ -174,6 +174,22 @@ test('desktop and Android share private sync settings, singer selection and mana
         assert.equal(pill.height, 32);
         assert.notEqual(pill.fill, 'rgba(0, 0, 0, 0)');
       }
+      // An upgraded library at a service without the new statistics. The page
+      // must not say that everything is synced, nor hide a stronger reason.
+      const shown = await page.evaluate(() => {
+        const meta = state.data.user_sync, before = {...meta}, texts = {};
+        for (const status of ['ready','pending','retry','disabled','conflict']) {
+          Object.assign(meta,{status,stats_v2_status:'unsupported'});
+          BilikaraUserSync.sync();
+          texts[status] = [document.querySelector('#user-sync-status').textContent, t('userSync.' + status)];
+        }
+        const expected = t('userSync.unsupported');
+        state.data.user_sync = before;
+        BilikaraUserSync.sync();
+        return {texts,expected};
+      });
+      for (const [status,[text,own]] of Object.entries(shown.texts))
+        assert.equal(text,['ready','pending','retry'].includes(status) ? shown.expected : own,status);
       if(evidence && !phone)await page.screenshot({path:path.join(evidence,'desktop-user-sync.png')});
       await page.locator('#user-sync-manage').click();
       const dialog=page.locator('#user-sync-dialog');
@@ -314,7 +330,7 @@ const CODES = {
 const failure = (code, seconds, number) => ({status:(CODES[code] || [503])[0], json:{ok:false, code, error:'RAW HOST TEXT', ...(seconds ? {retry_after_seconds:seconds} : {}), ...(number ? {delete_id:number} : {})}});
 
 for (const [engine, type, platform, width, height] of [[chromium, 'desktop', 1280, 800], [chromium, 'android', 320, 700], [webkit, 'desktop', 1280, 800], [webkit, 'android', 320, 700]]
-  .map(row => [row[0] === chromium ? 'Chromium' : 'WebKit', ...row])) for (const part of ['failed and waiting', 'unknown and outdated', 'crossing and same-named', 'checked by the Host', 'credited to the right deletion', 'told beside another deletion', 'refused or outdated', 'turning sync off', 'set out in rows']) test(`${part} sync results read as what they are in ${engine} ${platform}`, {timeout:120000}, async t => {
+  .map(row => [row[0] === chromium ? 'Chromium' : 'WebKit', ...row])) for (const part of ['failed and waiting', 'unknown and outdated', 'crossing and same-named', 'checked by the Host', 'credited to the right deletion', 'told beside another deletion', 'refused or outdated', 'turning sync off', 'set out in rows', 'kept in the merged account']) test(`${part} sync results read as what they are in ${engine} ${platform}`, {timeout:120000}, async t => {
   const {languages} = JSON.parse(await readFile(path.join(root, 'static/i18n.json'), 'utf8'));
   const say = (language, key, values = {}) => Object.entries(values).reduce((text, [name, value]) => text.split(`{${name}}`).join(value), languages[language]['userSync.' + key]);
   const zh = (key, values) => say('zh', key, values);
@@ -336,13 +352,13 @@ for (const [engine, type, platform, width, height] of [[chromium, 'desktop', 128
   });
   const page = await context.newPage(), requests = [], replies = [];
   page.setDefaultTimeout(8000);
-  let generation = 1, singers, songs;
+  let generation = 1, singers, songs, merged = null;
   const seed = () => {
     singers = [profile(1,'tester',used(12,24)), profile(2,'tester',used(12,3)), profile(3,'小梅',used(11,2))];
     songs = [1,2,3].map(i => ({event_id:'event-'+i, singer_id:singers[i < 3 ? 0 : 1].singer_id, bvid:'BV1xx411c7mD', page:i, ended_at:used(12,1)}));
   };
   seed();
-  const view = () => ({enabled:true, generation, status:'ready', bindings:{}, past_names:singers, view:{singers, songs, favlists:[], sources:[]}});
+  const view = () => ({enabled:true, generation, status:'ready', bindings:{}, past_names:singers, view:{singers, songs, favlists:[], sources:[]}, ...(merged ? merged.settings() : {})});
   const remove = id => { singers = singers.filter(row => row.singer_id !== id); songs = songs.filter(row => row.singer_id !== id); };
   await page.route('**/api/user-sync', async route => {
     const body = route.request().method() === 'POST' ? route.request().postDataJSON() : null;
@@ -390,8 +406,11 @@ for (const [engine, type, platform, width, height] of [[chromium, 'desktop', 128
   const ask = async (index = 0) => { await rows.nth(index).locator('[data-i18n="userSync.remove"]').click(); await confirm().waitFor(); };
   const shot = async name => { if (evidence && type === chromium) { await page.evaluate(() => { window.focusedBefore = document.activeElement; focusedBefore?.blur(); }); await page.screenshot({path:path.join(evidence, `${platform}-${name}.png`)}); await page.evaluate(() => focusedBefore?.focus({preventScroll:true})); } };
   // Every language and theme shows the same notice in place, readable and inside the panel.
+  // A list that was read again has new rows: a row that left the page is looked up once more.
   const inspect = async (node, expected) => {
-    const seen = await node.evaluate(async el => {
+    let seen = null;
+    for (let turn = 0; !seen && turn < 5; turn++) seen = await node.evaluate(el => {
+      if (!el.isConnected) return null;
       const rgb = text => text.match(/[\d.]+/g).slice(0, 3).map(Number);
       const light = color => rgb(color).map(v => v / 255).map(v => v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4).reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0);
       const result = [], root = document.documentElement;
@@ -410,6 +429,7 @@ for (const [engine, type, platform, width, height] of [[chromium, 'desktop', 128
       root.dataset.theme = 'light';
       return result;
     });
+    assert.ok(seen, `${label}: the notice never stayed on the page`);
     for (const {language, theme, text, type, contrast, inside, edges} of seen) {
       const where = `${label} ${language} ${theme}: ${text}`;
       assert.ok(inside, `${where} ${edges}`);
@@ -419,6 +439,696 @@ for (const [engine, type, platform, width, height] of [[chromium, 'desktop', 128
       assert.doesNotMatch(text, /RAW|HTTP|\b\d{3}\b|user_sync|backoff|退避|错误码|\{/i, where);
     }
   };
+
+  if (part === 'kept in the merged account') {
+    // The Host keeps the singers of the scoped statistics here and the older
+    // records in v1. Handles change with every access revision, `ref` with the Host's run.
+    // Deletions wait for each other: `going` has the people in this order.
+    let access, account, status, people, flags, going, run;
+    const handle = person => `handle-${access}-${person.id}`;
+    merged = {settings:() => ({access_revision:String(access), ...(flags.past ? {past_names:flags.past()} : {}), stats_v2:{ready:status === 'ready', status, rev:String(account),
+      erase_rejected:Boolean(flags.rejected), rejected:flags.rejected || null, rename_conflict:Boolean(flags.conflict),
+      deletion:busy() ? {status:'running', removed:null, waiting:Math.max(0, going.length - 1), clear:flags.clear || null} : null,
+      profiles:status === 'ready' || busy() ? people.map(({id, ...person}) => ({handle:handle({id}), ...(flags.bare ? {} : {ref:`ref-${run}-${id}`}), profile_rev:'rev-' + id, legacy_rename:null, ...person,
+        deletion:going.includes(id) ? going[0] === id ? 'running' : 'waiting' : null, ...(flags.unread ? {plays:null} : {})})) : []}, stats_v2_full:Boolean(flags.full)})};
+    const busy = () => status === 'deleting' || status === 'blocked';
+    const publish = (change = {}) => page.evaluate(([capability, change]) => {
+      state.data.capabilities = {...state.data.capabilities, stats_v2:capability};
+      Object.assign(syncMeta, change);
+      state.data.user_sync = {...syncMeta};
+      // A state that redraws nothing reaches the page this way alone.
+      BilikaraUserSync.followStats();
+    }, [{session:true, account:status === 'ready', access_revision:String(access), session_revision:'s', ...(status === 'ready' ? {account_revision:'a' + account} : {})}, {stats_v2_status:status, ...change}]);
+    const reset = async () => {
+      if (await dialog.isVisible()) await close();
+      access = 1; account = 1; run = 1; status = 'ready'; flags = {}; going = []; seed(); generation++; requests.length = 0; replies.length = 0;
+      singers.push(profile(4, '旧名', used(10,1)), profile(5, '小梅', used(10,2)));
+      people = [{id:1, label:'阿杰', plays:4, legacy_plays:0, last_used_at:used(12,20), legacy_rename:{old_name:'旧名', renamed:false}},
+        {id:2, label:'tester', plays:7, legacy_plays:3, last_used_at:used(12,25)}];
+      await page.evaluate(() => { statsCalls.length = 0; });
+      await publish({generation, delete_id:0, delete_state:undefined});
+      await page.evaluate(() => BilikaraUserSync.sync());
+    };
+    const hold = answer => {
+      let release, arrive;
+      const arrived = new Promise(resolve => { arrive = resolve; }), open = new Promise(resolve => { release = resolve; });
+      replies.push(async () => { arrive(); await open; return answer(); });
+      return {arrived, release};
+    };
+    const names = () => rows.locator('span > span:first-child').allTextContents();
+    const text = () => dialog.locator('#user-sync-list').innerText();
+    const facts = () => rows.locator('.user-sync-meta').allTextContents();
+    const marks = () => rows.evaluateAll(list => list.map(row => row.querySelector('.user-sync-mark')?.textContent || null));
+    // The Host takes a deletion on: the person of that handle, or everybody.
+    const erased = change => { const reply = body => { access++; status = 'deleting'; if (body.key) going.push(Number(body.key.split('-')[2])); else flags.clear = going.length ? 'waiting' : 'running'; change?.(body); return {json:{ok:true, data:view()}}; }; replies.push(reply); };
+    const step = (name, run) => t.test(name, async () => { await reset(); await run(); });
+
+    await step('everybody is listed once, with the songs of both records', async () => {
+      await publish({singer_capacity_reached:true});
+      await page.evaluate(() => BilikaraUserSync.sync());
+      assert.equal(await page.locator('#user-sync-roster-capacity').evaluate(el => el.hidden), true, 'the limit of the older records');
+      await open();
+      assert.deepEqual(await names(), ['tester', '阿杰', '小梅', '小梅', '旧名']);
+      const facts = await rows.locator('.user-sync-meta').allTextContents();
+      assert.ok(facts[0].startsWith(zh('performances', {count:10})) && facts[1].startsWith(zh('performances', {count:4})), String(facts));
+      assert.equal(facts[2], zh('oldNameKept', {name:'旧名'}));
+      assert.equal(await dialog.locator('#user-sync-limit').isVisible(), false);
+      assert.equal(await dialog.locator('#user-sync-standing').isVisible(), false);
+      await inspect(rows.nth(1).locator('.user-sync-meta').nth(1), language => say(language, 'oldNameKept', {name:'旧名'}));
+      await page.locator('#user-sync-category').selectOption('songs');
+      assert.equal(await page.locator('#user-sync-category option:checked').textContent(), zh('songsOld'));
+      await page.evaluate(() => setLanguage('ja'));
+      assert.equal(await page.locator('#user-sync-category option:checked').textContent(), say('ja', 'songsOld'));
+      await page.evaluate(() => setLanguage('zh'));
+      await page.locator('#user-sync-category').selectOption('singers');
+      await shot('merged-list');
+    });
+
+    await step('deleting a singer is told as one thing, from the question to the end', async () => {
+      await open(); await ask(0);
+      const question = await rows.nth(0).innerText();
+      assert.ok(question.includes(zh('deleteSongs', {count:10})) && question.includes(zh('recordsReturn')), question);
+      assert.ok(question.includes(zh('deleteOldNames')), 'two older singers have this name');
+      assert.ok(!question.includes(zh('deleteReturns')));
+      for (const line of await rows.nth(0).locator('.user-sync-delete-detail').all()) await inspect(line, () => '');
+      await shot('merged-delete');
+      const old = handle({id:2});
+      // From the keyboard: WebKit gives a clicked button no focus to return.
+      erased(); await confirm().focus(); await page.keyboard.press('Enter'); await idle();
+      assert.deepEqual(requests, [{action:'stats_erase', confirmed:true, generation, expected_access_revision:'1', kind:'profile', key:old}]);
+      assert.deepEqual(await page.evaluate(() => statsCalls), [true, false]);
+      // Everybody stays in the list, and only this one is marked.
+      assert.deepEqual([await names(), await marks()], [['tester', '阿杰', '小梅', '小梅', '旧名'], [zh('rowDeleting'), null, null, null, null]]);
+      assert.equal(await rows.nth(0).locator('button').count(), 0);
+      const waiting = page.locator('#user-sync-waiting');
+      assert.equal(await waiting.textContent(), zh('renameLater'));
+      assert.deepEqual(await rows.nth(1).locator('button').evaluateAll(list => list.map(el => [el.dataset.i18n, el.disabled])), [['userSync.rename', true], ['userSync.remove', false]]);
+      assert.equal(await page.locator('#user-sync-clear').isEnabled(), true);
+      assert.equal(await page.evaluate(() => document.activeElement.id), 'user-sync-close');
+      const heights = await rows.evaluateAll(list => list.map(row => row.getBoundingClientRect().height));
+      assert.ok(Math.abs(heights[0] - heights[2]) <= 1, `a marked row is as high as the others: ${heights}`);
+      await inspect(waiting, language => say(language, 'renameLater'));
+      await inspect(rows.nth(0).locator('.user-sync-mark'), language => say(language, 'rowDeleting'));
+      await shot('merged-deleting');
+      // The older half has a number of its own, and no words.
+      await publish(); await publish({delete_id:1, delete_state:'pending'}); await page.evaluate(() => BilikaraUserSync.sync());
+      assert.equal(await feedback.textContent(), '');
+      await page.locator('#user-sync-category').selectOption('songs');
+      assert.equal(await text(), zh('deleting'));
+      assert.equal(await waiting.isVisible(), false);
+      await page.locator('#user-sync-category').selectOption('singers');
+      // The person is gone before the older records of that name are.
+      people.pop(); going = []; access++; await publish();
+      await page.waitForFunction(() => document.querySelectorAll('#user-sync-list .user-sync-row').length === 4);
+      assert.deepEqual([await names(), await feedback.textContent()], [['阿杰', '小梅', '小梅', '旧名'], '']);
+      status = 'ready'; account++; singers = singers.filter(row => row.display_name !== 'tester');
+      await publish({delete_state:'removed'}); await page.evaluate(() => BilikaraUserSync.sync());
+      await page.waitForFunction(() => document.querySelector('#user-sync-feedback').textContent);
+      assert.deepEqual(await names(), ['阿杰', '小梅', '小梅', '旧名']);
+      assert.equal(await feedback.textContent(), zh('checkedGone', {name:'tester'}));
+      assert.deepEqual([await waiting.isVisible(), await rows.nth(0).locator('[data-i18n="userSync.rename"]').isEnabled()], [false, true]);
+      assert.equal(requests.length, 1);
+    });
+
+    await step('singers of one name say apart which older songs they share', async () => {
+      const shared = zh('sharedOlder', {count:4}), all = async () => (await rows.locator('> span').evaluateAll(list => list.map(el => [...el.children].map(line => line.textContent)))).filter(row => row[0] === 'tester').map(row => row.slice(1));
+      const namesake = (id, plays, legacy_plays, hour, more = {}) => ({id, label:'tester', plays, legacy_plays, last_used_at:used(12, hour), ...more});
+      const show = async list => { people = list; account++; await publish(); if (await dialog.isVisible()) await close(); await open(); };
+      const lines = (count, person, ...more) => [[zh('performances', {count}), zh('lastUsed', {time:person})].join(' · '), ...more];
+      const time = () => page.evaluate(list => list.map(at => new Date(at).toLocaleString('zh-CN', {year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit'})), people.map(row => row.last_used_at));
+      await show([namesake(2, 2, 4, 25), namesake(6, 3, 4, 24), namesake(7, 5, 6, 23, {legacy_rename:{old_name:'更早', renamed:false}}), namesake(8, 1, 0, 22)]);
+      const at = await time();
+      // The third also has two songs of the name before; the last has no older ones.
+      assert.deepEqual(await all(), [lines(2, at[0], shared), lines(3, at[1], shared), lines(7, at[2], shared, zh('oldNameKept', {name:'更早'})), lines(1, at[3])]);
+      await inspect(rows.nth(0).locator('.user-sync-meta').nth(1), language => say(language, 'sharedOlder', {count:4}));
+      await shot('merged-namesakes');
+      await ask(0);
+      const effect = rows.nth(0).locator('#user-sync-effect');
+      assert.equal(await effect.textContent(), zh('deleteSongs', {count:2}) + zh('deleteSharedOlder', {count:4}) + zh('recordsReturn'));
+      await inspect(effect, language => say(language, 'deleteSharedOlder', {count:4}));
+      await shot('merged-namesakes-delete');
+      // Nothing of their own: only what they share is named.
+      await show([namesake(2, 0, 4, 25), namesake(6, null, 4, 24)]);
+      assert.deepEqual((await all())[1], [zh('lastUsed', {time:(await time())[1]}), shared]);
+      await ask(0); assert.equal(await effect.textContent(), zh('deleteSharedOlder', {count:4}) + zh('recordsReturn'));
+      await ask(1); assert.equal(await rows.nth(1).locator('#user-sync-effect').textContent(), zh('deleteSongsAny') + zh('deleteSharedOlder', {count:4}) + zh('recordsReturn'));
+      // One of them alone has older songs: they are that one's own, as before.
+      await show([namesake(2, 2, 4, 25), namesake(6, 3, 0, 24)]);
+      const own = await time(); assert.deepEqual(await all(), [lines(6, own[0]), lines(3, own[1])]);
+      await ask(0); assert.equal(await effect.textContent(), zh('deleteSongs', {count:6}) + zh('deleteOldNames') + zh('recordsReturn'));
+    });
+
+    await step('several deletions wait for each other, and a question survives them', async () => {
+      people.push({id:3, label:'小夏', plays:2, legacy_plays:0, last_used_at:used(9,1)}); await publish(); await open();
+      await ask(0); erased(); await confirm().click(); await idle(); await publish();
+      await ask(1); erased(); await confirm().click(); await idle(); await publish();
+      await page.waitForFunction(() => document.querySelectorAll('.user-sync-mark').length === 2);
+      assert.deepEqual((await marks()).slice(0, 2), [zh('rowDeleting'), zh('rowWaiting')]);
+      await inspect(rows.nth(1).locator('.user-sync-mark'), language => say(language, 'rowWaiting'));
+      await shot('merged-queue');
+      // A question is open while the first one ends and everybody gets a new handle.
+      const last = await rows.count() - 1, before = String(access);
+      await ask(last);
+      going.shift(); people = people.filter(person => person.id !== 2); singers = singers.filter(row => row.display_name !== 'tester'); access++; flags.unread = true; await publish();
+      await page.waitForFunction(() => document.querySelectorAll('.user-sync-mark').length === 1);
+      assert.ok((await rows.nth(last - 1).innerText()).includes(zh('confirmDelete')), await text());
+      assert.equal(await feedback.textContent(), '', 'the end of all of them tells');
+      erased(); await confirm().click(); await idle();
+      assert.deepEqual(requests.map(row => [row.expected_access_revision, row.key]), [['1', 'handle-1-2'], ['2', 'handle-2-1'], [before, `handle-${before}-3`]], 'a handle goes with its own list');
+      // Nobody knows the songs until the account is read again: no zero.
+      assert.ok((await facts()).filter((_, index) => index === 0).every(line => !/演唱/.test(line)), String(await facts()));
+      assert.deepEqual(await marks(), [zh('rowDeleting'), null, null, null, zh('rowWaiting')]);
+      going = []; people = []; status = 'ready'; flags.unread = false; account++; await publish();
+      await page.waitForFunction(name => document.querySelector('#user-sync-feedback').textContent.includes(name), '小夏');
+      assert.equal(await feedback.textContent(), ['tester', '阿杰', '小夏'].map(name => zh('checkedGone', {name})).join(''));
+    });
+
+    // Asks for these people, one after the other, then the Host does what `end` says.
+    const batch = async (ids, end, closed) => {
+      await open();
+      for (const id of ids) {
+        const at = await rows.evaluateAll((list, ref) => list.findIndex(row => row.syncKey.includes(ref)), `ref-${run}-${id}\n`);
+        await ask(at); erased(); await confirm().click(); await idle(); await publish();
+      }
+      if (closed) await close();
+      const out = closed ? message : feedback;
+      assert.equal(await out.textContent(), '');
+      going = []; status = 'ready'; access++; account++; end(); await publish();
+      await page.waitForFunction(id => document.querySelector(id).textContent, closed ? '#user-sync-message' : '#user-sync-feedback');
+      return out.textContent();
+    };
+    // The older records of a name go along, unless somebody else has it.
+    const drop = id => { const {label} = people.find(row => row.id === id); people = people.filter(row => row.id !== id); if (!people.some(row => row.label === label)) singers = singers.filter(row => row.display_name !== label); };
+    const refuse = (label, reason = 'renamed') => { flags.rejected = {kind:'profile', label, reason}; };
+    const standing = page.locator('#user-sync-standing');
+
+    await step('who was not deleted is told by the list, also when only the end was seen', async () => {
+      // Two refusals: the Host names the last one alone.
+      const kept = zh('checkedKept', {name:zh('keptRenamed', {name:'tester', now:'别名'})});
+      const renamed = () => { people.find(row => row.id === 2).label = '别名'; people.find(row => row.id === 1).label = '阿杰二'; refuse('阿杰'); };
+      assert.equal(await batch([2, 1], renamed), kept);
+      assert.equal(await standing.textContent(), zh('eraseRejectedRenamed', {name:'阿杰'}));
+      await inspect(feedback, language => say(language, 'keptRenamed', {name:'tester', now:'别名'}));
+      await shot('merged-kept');
+      await reset();
+      assert.equal(await batch([2, 1], renamed, true), zh('eraseRejectedRenamed', {name:'阿杰'}) + kept);
+      await inspect(message, language => say(language, 'keptRenamed', {name:'tester', now:'别名'}));
+      // The next one is told by itself, and the refusal stays until that singer goes.
+      await page.locator('#user-sync-manage').scrollIntoViewIfNeeded();
+      people.push({id:5, label:'小夏', plays:0, legacy_plays:0, last_used_at:used(9,1)}); access++; await publish();
+      assert.equal(await batch([5], () => drop(5)), zh('checkedGone', {name:'小夏'}));
+      assert.equal(await standing.textContent(), zh('eraseRejectedRenamed', {name:'阿杰'}));
+    });
+
+    await step('of several deletions each has its own result', async () => {
+      const more = () => people.push({id:3, label:'tester', plays:0, legacy_plays:0, last_used_at:0}, {id:4, label:'tester', plays:1, legacy_plays:0, last_used_at:1000}, {id:5, label:'W'.repeat(24), plays:2, legacy_plays:0, last_used_at:used(9,1)}, {id:6, label:'小夏', plays:2, legacy_plays:0, last_used_at:used(9,2)});
+      more(); access++;
+      const said = await batch([2, 3, 5, 6, 1], () => { drop(2); drop(3); refuse('阿杰', 'revision_changed'); });
+      assert.equal(said, zh('deletedSome', {name:'tester', number:2, count:1}) + zh('keptSeveral', {name:`“${'W'.repeat(24)}”、“小夏”`}));
+      assert.equal(await standing.textContent(), zh('eraseRejectedOne', {name:'阿杰'}));
+      await inspect(feedback, language => say(language, 'deletedSome', {name:'tester', number:2, count:1}));
+      refuse('W'.repeat(24)); access++; await publish();
+      await page.waitForFunction(() => /W{24}/.test(document.querySelector('#user-sync-standing').textContent));
+      await inspect(standing, language => say(language, 'eraseRejectedRenamed', {name:'W'.repeat(24)}));
+      await shot('merged-kept-several');
+      // Of two namesakes the one that is still there is the one that was kept.
+      await reset(); more(); access++;
+      assert.match(await batch([2, 4], () => { drop(2); }, true), /^已删除其中一个“tester”，还有 2 个同名。“tester · [^”]*1 首”没删成/);
+      // Both were kept: the one reason that the Host has may be of either.
+      await reset(); more(); access++;
+      assert.match(await batch([2, 4], () => refuse('tester')), /^没删成：“tester · [^”]*10 首[^”]*”、“tester · [^”]*1 首”。/);
+    });
+
+    await step('a new singer of the same name does not hide a deletion', async () => {
+      const said = await batch([2], () => { drop(2); people.push({id:7, label:'tester', plays:1, legacy_plays:0, last_used_at:used(12,26)}); });
+      assert.equal(said, zh('deletedOne', {name:'tester', count:1}));
+    });
+
+    await step('clearing is judged by who is still there', async () => {
+      const clear = async end => {
+        await open(); await page.locator('#user-sync-clear').click(); erased(); await confirm().click(); await idle(); await publish(); await close();
+        status = 'ready'; flags.clear = null; access++; account++; end(); await publish();
+        await page.waitForFunction(() => document.querySelector('#user-sync-message').textContent);
+        return message.textContent();
+      };
+      assert.equal(await clear(() => drop(1)), zh('eraseRejectedClear'), 'one of them is still there');
+      await reset();
+      assert.equal(await clear(() => { people = []; flags.rejected = {kind:'account', label:null, reason:'epoch_changed'}; }), zh('eraseRejectedClear'));
+      await reset();
+      assert.equal(await clear(() => { people = [{id:9, label:'阿杰', plays:1, legacy_plays:0, last_used_at:used(12,26)}]; singers = []; songs = []; }), zh('checkedGoneClear'), 'only somebody new');
+      // Nobody was listed and the answer got lost: that tells nothing.
+      await reset(); people = []; access++; await publish(); await open(); await page.locator('#user-sync-clear').click();
+      replies.push({abort:true}); await confirm().click();
+      await page.waitForFunction(text => document.querySelector('#user-sync-feedback').textContent === text, zh('eraseUnknown'));
+    });
+
+    await step('without a list of the same Host run nothing is said to be deleted', async () => {
+      const settled = () => page.evaluate(() => new Promise(done => setTimeout(done, 150)));
+      const start = async () => { await reset(); await open(); await ask(0); erased(); await confirm().click(); await idle(); await publish(); await close(); going = []; };
+      const unknown = async () => { await page.waitForFunction(() => document.querySelector('#user-sync-message').textContent); assert.equal(await message.textContent(), zh('eraseUnknown')); };
+      // The account is not read yet: an empty list tells nothing.
+      await start(); status = 'unavailable'; access++; await publish(); await settled();
+      status = 'expired'; access++; await publish(); await settled();
+      assert.equal(await message.textContent(), '');
+      drop(2); status = 'ready'; account++; access++; await publish();
+      await page.waitForFunction(() => document.querySelector('#user-sync-message').textContent);
+      assert.equal(await message.textContent(), zh('checkedGone', {name:'tester'}));
+      // A restarted Host answers before its first snapshot: other marks for the same people.
+      await start(); await publish(); await settled(); status = 'ready'; access = 900; run = 2;
+      await page.evaluate(() => { state.data.user_sync = {...syncMeta, stats_v2_status:'ready'}; BilikaraUserSync.followStats(); }); await settled();
+      assert.equal(await message.textContent(), '');
+      await publish(); await page.evaluate(() => { state.data.state_epoch = 'another'; BilikaraUserSync.sync(); });
+      await unknown();
+      await inspect(message, language => say(language, 'eraseUnknown'));
+      // Another account.
+      await start(); status = 'ready'; access++; account++; generation++; people = [];
+      await publish({generation}); await page.evaluate(() => BilikaraUserSync.sync());
+      await unknown();
+      // A list without the mark.
+      await start(); status = 'ready'; access++; account++; flags.bare = true; people = [];
+      people.push({id:1, label:'阿杰', plays:4, legacy_plays:0, last_used_at:used(12,20)}); await publish();
+      await unknown();
+    });
+
+    await step('a deletion whose answer got lost is looked up', async () => {
+      const lose = async (at, taken) => { await ask(at); replies.push(body => { if (taken) { access++; status = 'deleting'; going.push(Number(body.key.split('-')[2])); } return {abort:true}; }); await confirm().click(); await idle(); };
+      await open(); await lose(0, true);
+      // The Host has it: the row says so, and nothing failed.
+      await publish(); await page.waitForFunction(() => document.querySelector('.user-sync-mark') && !document.querySelector('#user-sync-feedback').textContent);
+      assert.deepEqual([(await marks())[0], await feedback.textContent()], [zh('rowDeleting'), '']);
+      going = []; status = 'ready'; access++; account++; drop(2); await publish();
+      await page.waitForFunction(() => document.querySelector('#user-sync-feedback').textContent);
+      assert.equal(await feedback.textContent(), zh('checkedGone', {name:'tester'}));
+      // Somebody with that name is there, but nobody saw the Host take the deletion on.
+      const merged = async () => { drop(2); people.push({id:7, label:'tester', plays:9, legacy_plays:0, last_used_at:used(12,26)}); access++; account++; };
+      await reset(); await open(); await ask(0); replies.push(async () => { await merged(); return {abort:true}; }); await confirm().click();
+      await publish(); await page.waitForFunction(() => /名单已经变了/.test(document.querySelector('#user-sync-feedback').textContent));
+      assert.equal(await feedback.textContent(), zh('eraseUnconfirmed', {name:'tester'}));
+      await inspect(feedback, language => say(language, 'eraseUnconfirmed', {name:'tester'}));
+      // Another deletion that is under way is no sign that this one was taken on: nothing is said before it ends, and then only that this one was not confirmed.
+      await reset(); await open(); await ask(1); erased(); await confirm().click(); await idle(); await publish();
+      assert.equal((await marks())[1], zh('rowDeleting'));
+      await ask(0); replies.push(async () => { await merged(); return {abort:true}; }); await confirm().click(); await idle(); await publish();
+      await page.waitForFunction(() => [...document.querySelectorAll('#user-sync-list .user-sync-row')].some(row => /演唱 9 首/.test(row.innerText)));
+      await page.evaluate(() => new Promise(done => setTimeout(done, 150)));
+      assert.equal(await feedback.textContent(), zh('checking', {name:'tester'}));
+      going = []; status = 'ready'; access++; account++; drop(1); await publish();
+      await page.waitForFunction(() => /阿杰/.test(document.querySelector('#user-sync-feedback').textContent));
+      assert.equal(await feedback.textContent(), zh('checkedGone', {name:'阿杰'}) + zh('eraseUnconfirmed', {name:'tester'}));
+      // Before it was confirmed the singer became one with that namesake: refused, and nothing is deleted.
+      await reset(); await open(); await ask(0); replies.push(async () => { await merged(); return {status:409, json:{ok:false, code:'access_changed', error:'RAW HOST TEXT'}}; });
+      await confirm().click(); await idle(); await publish(); await page.waitForFunction(() => !document.querySelector('#user-sync-question'));
+      assert.equal(await feedback.textContent(), zh('errorOutdated') + zh('chooseAgain'));
+      await inspect(feedback, language => say(language, 'chooseAgain'));
+      await page.evaluate(() => new Promise(done => setTimeout(done, 150)));
+      assert.doesNotMatch(await feedback.textContent(), /已删除|已经删掉/);
+      // It never arrived.
+      await reset(); await open(); await lose(1, false);
+      await page.waitForFunction(text => document.querySelector('#user-sync-feedback').textContent === text, zh('checkedKept', {name:'阿杰'}));
+      // The Host still has the reason of an earlier refusal: the line above stays, and this request ends with its own word.
+      const above = page.locator('#user-sync-standing');
+      await reset(); flags.rejected = {kind:'profile', label:'阿杰', reason:'batch_conflict'}; access++; await publish(); await open();
+      assert.equal(await above.innerText(), zh('eraseRejectedOne', {name:'阿杰'}));
+      await lose(1, false);
+      await page.waitForFunction(text => document.querySelector('#user-sync-feedback').textContent === text, zh('checkedKept', {name:'阿杰'}));
+      assert.equal(await above.innerText(), zh('eraseRejectedOne', {name:'阿杰'}));
+      await reset(); flags.rejected = {kind:'account', label:null, reason:'epoch_changed'}; access++; await publish(); await open();
+      await page.locator('#user-sync-clear').click(); replies.push({abort:true}); await confirm().click(); await idle();
+      await page.waitForFunction(text => document.querySelector('#user-sync-feedback').textContent === text, zh('eraseRejectedClear'));
+      // Nobody knows yet, and the page asks again by itself.
+      await reset(); await open(); await ask(1);
+      const cut = route => route.abort(); await page.route('**/api/user-sync', cut);
+      await confirm().click(); await idle();
+      assert.equal(await feedback.textContent(), zh('checking', {name:'阿杰'}));
+      assert.equal(await feedback.evaluate(el => el.classList.contains('is-error')), false);
+      await page.unroute('**/api/user-sync', cut);
+      await page.waitForFunction(text => document.querySelector('#user-sync-feedback').textContent === text, zh('checkedKept', {name:'阿杰'}));
+    });
+
+    await step('a question about somebody who changed elsewhere says why it goes', async () => {
+      const word = zh('singerChanged'), gone = () => page.waitForFunction(() => !document.querySelector('#user-sync-question'));
+      await open(); await ask(0);
+      people[1].label = '别名'; access++; await publish(); await gone();
+      assert.equal(await feedback.textContent(), word);
+      await inspect(feedback, language => say(language, 'singerChanged'));
+      // The question stays with its own singer when a namesake is deleted elsewhere.
+      await reset(); people.push({id:3, label:'tester', plays:1, legacy_plays:0, last_used_at:used(12,24)}); access++; await publish(); await open(); await ask(1);
+      drop(2); access++; await publish(); await page.waitForFunction(() => document.querySelectorAll('#user-sync-list .user-sync-row').length === 5);
+      assert.match(await rows.nth(0).innerText(), /演唱 1 首/); assert.equal(await page.locator('#user-sync-question').count(), 1);
+      drop(3); access++; await publish(); await gone();
+      assert.equal(await feedback.textContent(), word);
+      // The first of the two is deleted: the question goes, not over to the other one.
+      await reset(); people.push({id:3, label:'tester', plays:1, legacy_plays:0, last_used_at:used(12,24)}); access++; await publish(); await open(); await ask(0);
+      drop(2); access++; await publish(); await gone();
+      assert.equal(await feedback.textContent(), word);
+      assert.equal(requests.length, 0);
+    });
+
+    await step('somebody without songs is shown as that and can be deleted', async () => {
+      people = [{id:8, label:'新来的', plays:0, legacy_plays:0, last_used_at:1000}]; singers = []; access++; await publish();
+      await open();
+      assert.deepEqual(await facts(), [zh('performances', {count:0})], 'and a time from before the app is left out');
+      await ask(0); assert.ok((await text()).includes(zh('deleteNoSongs')), await text());
+      erased(); await confirm().click(); await idle(); assert.equal(requests.length, 1);
+    });
+
+    await step('the list stays while the Host reads the account again after a deletion', async () => {
+      await open(); await ask(0); erased(); await confirm().click(); await idle(); await publish();
+      const during = [await names(), await marks()], refresh = async () => { const seen = page.waitForResponse(reply => reply.url().endsWith('/api/user-sync')); await publish(); await seen; await page.evaluate(() => new Promise(done => setTimeout(done, 50))); };
+      assert.equal(during[1][0], zh('rowDeleting'));
+      const ended = () => { going = []; people = people.filter(person => person.id !== 2); singers = singers.filter(row => row.display_name !== 'tester'); };
+      ended(); status = 'unavailable'; await refresh();
+      assert.deepEqual([await names(), await marks(), await feedback.textContent()], [...during, ''], 'nothing changes yet');
+      status = 'ready'; account++; await refresh();
+      assert.deepEqual([await names(), await feedback.textContent()], [['阿杰', '小梅', '小梅', '旧名'], zh('checkedGone', {name:'tester'})]);
+      // An account that stays unreadable is not hidden behind an old list.
+      await ask(0); erased(); await confirm().click(); await idle(); await publish();
+      going = []; people = people.filter(person => person.id !== 1); status = 'unavailable'; await refresh();
+      assert.equal(await rows.count(), 4);
+      await page.waitForFunction(text => document.querySelector('#user-sync-list').innerText === text, zh('listUnavailable'), {timeout:15000});
+    });
+
+    await step('what the Host refuses while deletions run has its own words', async () => {
+      await open();
+      for (const [code, key] of [['deletion_pending', 'errorDeletionPending'], ['account_not_read', 'errorUnavailable'], ['use_account_stats', 'errorOutdated']]) {
+        await ask(2); replies.push({status:409, json:{ok:false, code, error:'RAW HOST TEXT'}});
+        await confirm().click(); await idle();
+        assert.equal(await feedback.textContent(), zh(key) + zh('later'), code);
+        await inspect(feedback, language => say(language, key));
+        await rows.nth(2).locator('[data-i18n="userSync.cancel"]').click();
+      }
+    });
+
+    await step('a deletion that ends while the window is closed is told outside', async () => {
+      await open(); await ask(1); erased(); await confirm().click(); await idle(); await publish(); await close();
+      assert.equal(await message.textContent(), '');
+      status = 'ready'; account++; people.shift(); going = [];
+      await publish();
+      await page.waitForFunction(() => document.querySelector('#user-sync-message').textContent);
+      assert.equal(await message.textContent(), zh('checkedGone', {name:'阿杰'}));
+      assert.equal(await message.evaluate(el => el.classList.contains('is-error')), false);
+      await open();
+      assert.deepEqual(await names(), ['tester', '小梅', '小梅', '旧名']);
+    });
+
+    await step('a refused deletion keeps the singer and says so until another one', async () => {
+      await open(); await ask(1); erased(); await confirm().click(); await idle(); await publish();
+      status = 'ready'; access++; going = []; flags.rejected = {kind:'profile', label:'阿杰', reason:'epoch_changed'};
+      await publish(); await page.locator('#user-sync-standing').waitFor();
+      const note = page.locator('#user-sync-standing');
+      assert.deepEqual([await note.textContent(), await feedback.textContent()], [zh('eraseRejectedOne', {name:'阿杰'}), '']);
+      assert.equal(await rows.count(), 5);
+      assert.deepEqual(await marks(), [null, null, null, null, null]);
+      await inspect(note, language => say(language, 'eraseRejectedOne', {name:'阿杰'}));
+      await shot('merged-refused');
+      await close(); await open();
+      assert.equal(await note.isVisible(), true);
+      // Another device renamed them in the meantime: that is why nothing was deleted.
+      flags.rejected = {kind:'profile', label:'阿杰', reason:'renamed'}; access++; await publish();
+      await page.waitForFunction(text => document.querySelector('#user-sync-standing').textContent === text, zh('eraseRejectedRenamed', {name:'阿杰'}));
+      await inspect(note, language => say(language, 'eraseRejectedRenamed', {name:'阿杰'}));
+      flags.rejected = {kind:'account', label:null, reason:'epoch_changed'}; access++; await publish();
+      await page.waitForFunction(text => document.querySelector('#user-sync-standing').textContent === text, zh('eraseRejectedClear'));
+      await inspect(note, language => say(language, 'eraseRejectedClear'));
+      flags.rejected = {kind:'event', label:null, reason:'epoch_changed'}; access++; await publish();
+      await page.waitForFunction(text => document.querySelector('#user-sync-standing').textContent === text, zh('eraseRejected'));
+      // One that needs help names the way out, and nobody is being deleted now.
+      flags.rejected = null; going = [1]; status = 'blocked'; await publish();
+      await page.waitForFunction(() => document.querySelector('.user-sync-mark'));
+      assert.deepEqual([(await marks())[1], await page.locator('#user-sync-waiting').isVisible()], [zh('rowWaiting'), false]);
+      assert.ok((await note.textContent()).includes(zh('restore')) && (await note.textContent()).includes(zh('title')), await note.textContent());
+      await inspect(note, language => say(language, 'restore'));
+    });
+
+    await step('somebody who is only in the older records is changed there', async () => {
+      await open(); await ask(2);
+      const question = await rows.nth(2).innerText();
+      assert.ok(question.includes(zh('recordsReturn')) && !question.includes(zh('deleteOldNames')), question);
+      await confirm().click(); await idle();
+      assert.deepEqual([requests[0].action, requests[0].singer_id], ['delete', profile(3).singer_id]);
+      assert.deepEqual(await names(), ['tester', '阿杰', '小梅', '旧名']);
+      assert.equal(await feedback.textContent(), zh('deletedOne', {name:'小梅', count:1}));
+      await rows.nth(3).locator('[data-i18n="userSync.rename"]').click();
+      await dialog.locator('#user-sync-list input').fill('阿杰');
+      replies.push(() => { singers.find(row => row.display_name === '旧名').display_name = '阿杰'; return {json:{ok:true, data:view()}}; });
+      await confirm().click(); await idle();
+      assert.equal(requests[1].action, 'rename');
+      assert.deepEqual(await names(), ['tester', '阿杰', '小梅'], 'one name, one row');
+    });
+
+    await step('a name that only the statistics have can be chosen for the room', async () => {
+      const members = (...list) => page.evaluate(list => {
+        state.data.session_user_entries = list.map(([id, name]) => ({id, name})); state.data.session_users = list.map(([, name]) => name); state.data.session_users_version = 'v' + list.length;
+      }, list);
+      const chosen = () => page.locator('#requester-select').evaluate(el => [el.value, el.selectedOptions[0].dataset.userId]);
+      const pick = async () => { await page.locator('#user-sync-roster').dispatchEvent('click'); await dialog.waitFor(); await idle(); };
+      const use = index => rows.nth(index).locator('[data-i18n="userSync.use"]').click();
+      let past = [{display_name:'阿杰', last_used_at:used(12,20), member:null}, {...profile(3,'小梅',used(11,2)), member:'m3'}, {display_name:'老周', last_used_at:used(10,1), member:'m4'}];
+      flags.past = () => past;
+      await members(['m2', '客人'], ['m3', '梅'], ['m4', '老周']);
+      await pick();
+      assert.deepEqual(await names(), ['阿杰', '小梅', '老周']);
+      assert.deepEqual(await dialog.locator('#user-sync-member option').allTextContents(), [zh('profileName'), '客人'], 'whoever has a name is not offered another');
+      // Nobody has it yet: the Host adds a member, whom its answer names.
+      replies.push(async () => { past = [{...past[0], member:'m5'}, ...past.slice(1)]; await members(['m2', '客人'], ['m3', '梅'], ['m4', '老周'], ['m5', '阿杰']); return {json:{ok:true, data:view()}}; });
+      await use(0); await dialog.waitFor({state:'hidden'});
+      assert.deepEqual(requests.at(-1), {action:'bind', generation, name:'阿杰', version:'v3'});
+      assert.deepEqual(await chosen(), ['阿杰', 'm5']);
+      // Whoever has the name already is taken without a question, in both records.
+      await pick(); await use(2); await dialog.waitFor({state:'hidden'});
+      assert.deepEqual(requests.at(-1), {action:'bind', generation, name:'老周', member:'m4', version:'v4'});
+      assert.deepEqual(await chosen(), ['老周', 'm4']);
+      await pick(); await use(1); await dialog.waitFor({state:'hidden'});
+      assert.deepEqual(requests.at(-1), {action:'bind', generation, singer_id:profile(3).singer_id, member:'m3', version:'v4'});
+      assert.deepEqual(await chosen(), ['梅', 'm3']);
+      // A member of the same name who has not sung is asked about first.
+      past = [{...past[0], member:null}, ...past.slice(1)];
+      await pick(); await use(0);
+      assert.ok((await rows.nth(0).innerText()).includes(zh('bind')));
+      replies.push({status:409, json:{ok:false, error:'成员已绑定其他档案', code:'already_bound'}});
+      await confirm().click(); await idle();
+      assert.deepEqual(requests.at(-1), {action:'bind', generation, name:'阿杰', member:'m5', version:'v4'});
+      await inspect(feedback, language => say(language, 'errorBound'));
+      assert.equal(await feedback.textContent(), zh('errorBound'), 'waiting would not help');
+      // Somebody joined a moment ago. The account is fine; choosing again helps.
+      replies.push({status:409, json:{ok:false, error:'请刷新本场用户', code:'session_users_changed'}});
+      await use(1); await idle();
+      await inspect(feedback, language => say(language, 'errorUsers'));
+    });
+
+    await step('a new name appears when the account has taken it', async () => {
+      const rename = async name => {
+        await rows.nth(0).locator('[data-i18n="userSync.rename"]').click();
+        await dialog.locator('#user-sync-list input').fill(name);
+        await confirm().click(); await idle();
+      };
+      await open();
+      replies.push(() => ({json:{ok:true, data:view()}}));
+      await rename('新名字');
+      assert.deepEqual(requests, [{action:'stats_rename', confirmed:true, generation, expected_access_revision:'1', profile:handle({id:2}), display_name:'新名字', expected_profile_rev:'rev-2'}]);
+      assert.deepEqual([(await names())[0], await feedback.textContent()], ['tester', zh('renameSent')]);
+      await inspect(feedback, language => say(language, 'renameSent'));
+      people[1].label = '新名字'; account++; await publish();
+      await dialog.getByText('新名字', {exact:true}).waitFor();
+      assert.equal(await feedback.textContent(), '');
+      // Another Host was first.
+      replies.push(() => ({json:{ok:true, data:view()}}));
+      await rename('第三个');
+      flags.conflict = true; people[1].label = '别处的名字'; account++; await publish();
+      await dialog.getByText('别处的名字', {exact:true}).waitFor();
+      assert.deepEqual([await page.locator('#user-sync-standing').textContent(), await feedback.textContent()], [zh('renameConflict'), '']);
+      // A name that nobody has to confirm is there at once, without a word.
+      flags.conflict = false;
+      replies.push(() => { people[1].label = '第四个'; return {json:{ok:true, data:view()}}; });
+      await rename('第四个');
+      assert.deepEqual([(await names())[0], await feedback.textContent()], ['第四个', '']);
+    });
+
+    await step('older records of the same name are named whenever there are any', async () => {
+      people[0].legacy_plays = 1; account++; await publish();
+      await open(); await ask(1);
+      assert.ok((await rows.nth(1).innerText()).includes(zh('deleteOldNames')), 'one singer of the name');
+      await inspect(rows.nth(1).locator('#user-sync-effect'), language => say(language, 'deleteOldName', {name:'旧名'}));
+      people[0].legacy_rename = {old_name:'旧名', renamed:true};
+      people[0].legacy_plays = 0; account++; await publish();
+      await dialog.locator('#user-sync-close').click(); await open(); await ask(1);
+      assert.ok(!(await rows.nth(1).innerText()).includes(zh('deleteOldNames')), 'nothing older to delete');
+      assert.ok(!(await rows.nth(1).innerText()).includes('旧名'), 'the old name has followed');
+    });
+
+    await step('a list from before the statistics never changes the older half alone', async () => {
+      const {settings} = merged;
+      const renaming = async () => { await rows.nth(0).locator('[data-i18n="userSync.rename"]').click(); await dialog.locator('#user-sync-list input').fill('新'); };
+      for (const start of [() => ask(0), () => page.locator('#user-sync-clear').click(), renaming]) {
+        merged.settings = () => ({}); await publish(); await open();
+        merged.settings = settings;
+        // The Host has them now, but its snapshot has not reached the list yet.
+        await page.evaluate(() => { state.data.capabilities = {...state.data.capabilities, stats_v2:undefined}; });
+        await start();
+        await confirm().waitFor();
+        // In one go: with a moment in between the list is already read again.
+        await confirm().evaluate((el, access) => { state.data.capabilities = {...state.data.capabilities, stats_v2:{session:true, account:true, access_revision:access}}; el.click(); }, String(access));
+        await idle();
+        assert.deepEqual(requests, [], 'nothing was sent');
+        assert.ok((await feedback.textContent()).includes(zh('errorOutdated')));
+        await dialog.locator('.user-sync-meta').filter({hasText:zh('performances', {count:10})}).first().waitFor();
+        await close();
+      }
+      // A snapshot that brings the statistics brings their list.
+      merged.settings = () => ({}); await page.evaluate(() => { state.data.capabilities = {...state.data.capabilities, stats_v2:undefined}; BilikaraUserSync.followStats(); });
+      await open(); assert.ok(!(await names()).includes('阿杰'));
+      merged.settings = settings; await publish();
+      await rows.filter({hasText:'阿杰'}).waitFor();
+    });
+
+    await step('clearing names what goes along, and is not promised', async () => {
+      await open(); await page.locator('#user-sync-clear').click();
+      assert.ok((await text()).includes(zh('clearAlso') + zh('recordsReturn')), await text());
+      await inspect(dialog.locator('#user-sync-effect'), language => say(language, 'clearAlso'));
+      await shot('merged-clear');
+      erased(); await confirm().click(); await idle();
+      assert.deepEqual(requests, [{action:'stats_erase', confirmed:true, generation, expected_access_revision:'1', kind:'account', confirm_clear:true}]);
+      assert.equal(await text(), zh('clearing'));
+      assert.equal(await page.locator('#user-sync-clear').isDisabled(), true);
+      await inspect(dialog.locator('#user-sync-list p'), language => say(language, 'clearing'));
+      status = 'ready'; flags.clear = null; account++; people = []; singers = []; songs = [];
+      await publish(); await page.waitForFunction(() => document.querySelector('#user-sync-feedback').textContent);
+      assert.deepEqual([await text(), await feedback.textContent()], [zh('empty'), zh('checkedGoneClear')]);
+    });
+
+    await step('a refusal reads the list again, so that the next try is up to date', async () => {
+      await open(); await ask(0);
+      replies.push(() => { access++; return {status:409, json:{ok:false, code:'access_changed', error:'RAW HOST TEXT'}}; });
+      await confirm().click(); await idle();
+      await page.waitForFunction(() => document.querySelectorAll('#user-sync-list .user-sync-row').length === 5 && !document.querySelector('[data-i18n="userSync.confirm"]'));
+      assert.equal(await feedback.textContent(), zh('errorOutdated') + zh('chooseAgain'));
+      await inspect(feedback, language => say(language, 'errorOutdated'));
+      await ask(0); erased(); await confirm().click(); await idle(); going = [];
+      assert.deepEqual([requests[1].expected_access_revision, requests[1].key], ['2', 'handle-2-2']);
+      await publish(); status = 'ready'; await publish(); await page.waitForFunction(() => !document.querySelector('.user-sync-mark')); await idle();
+      await ask(1);
+      replies.push({status:503, json:{ok:false, code:'account_unavailable', error:'RAW HOST TEXT'}});
+      await confirm().click(); await idle();
+      assert.equal(await feedback.textContent(), zh('errorUnavailable') + zh('later'));
+    });
+
+    await step('writes that are used up for today are a pause, not a failure', async () => {
+      const outside = page.locator('#user-sync-paused'), inside = page.locator('#user-sync-list-paused');
+      const both = async () => [await outside.textContent(), await inside.textContent()];
+      // This device's clock, up to the next minute, and the day unless it is today.
+      const locales = {zh:'zh-CN', en:'en-US', ja:'ja-JP'}, clock = (at, language = 'zh', day = false) => page.evaluate(([at, locale, day]) => new Date(Math.ceil(at / 60000) * 60000).toLocaleString(locale, {hour:'2-digit', minute:'2-digit', ...(day ? {month:'short', day:'numeric'} : {})}), [at, locales[language], day]);
+      const [soon, morning] = await page.evaluate(() => { const at = new Date(); at.setDate(at.getDate() + 1); at.setHours(9, 6, 20, 0); return [Math.min(Date.now() + 3600000, new Date().setHours(23, 58, 30, 0)), at.getTime()]; });
+      const word = zh('paused', {time:await clock(soon)}), waits = {};
+      for (const language of ['zh', 'en', 'ja']) waits[language] = say(language, 'pausedDeleting', {time:await clock(morning, language, true)});
+      assert.match(waits.zh, /月\d+日 09:07/);
+      await publish({stats_v2_paused_until:Date.now() - 1000}); await open();
+      assert.deepEqual(await both(), ['', ''], 'a time that has passed');
+      await publish({stats_v2_paused_until:soon});
+      assert.deepEqual([await both(), await inside.isVisible(), await rows.count()], [[word, word], true, 5]);
+      // Deleting goes on being possible; it says that it was taken, and until when it waits.
+      await ask(1); erased(); await confirm().click(); await idle(); await publish({stats_v2_paused_until:morning});
+      await inspect(inside, language => waits[language]);
+      // That matters more than new songs that find no room.
+      await publish({stats_v2_storage_full:true}); assert.deepEqual(await both(), [waits.zh, waits.zh]); await publish({stats_v2_storage_full:false});
+      assert.deepEqual([await inside.textContent(), await page.locator('#user-sync-standing').isVisible(), await feedback.textContent()], [waits.zh, false, '']);
+      await shot('merged-paused'); await close();
+      assert.deepEqual([await outside.isVisible(), await outside.evaluate(el => el.classList.contains('is-error')), await message.textContent()], [true, false, '']);
+      // It leaves by itself at that time, without a snapshot.
+      status = 'unavailable'; going = []; await publish({stats_v2_paused_until:soon});
+      assert.equal(await outside.textContent(), word, 'the line stays while the account is read again');
+      status = 'ready'; await publish({stats_v2_paused_until:Date.now() + 700});
+      assert.equal(await outside.isVisible(), true);
+      await outside.waitFor({state:'hidden', timeout:3000});
+      await publish({stats_v2_paused_until:soon, enabled:false});
+      assert.equal(await outside.isVisible(), false);
+      // A full service has no known end, so it is the one that is named.
+      await publish({enabled:true, stats_v2_storage_full:true}); await open();
+      assert.deepEqual(await both(), [zh('storageFull'), zh('storageFull')]);
+      await inspect(inside, language => say(language, 'storageFull'));
+      assert.deepEqual([await rows.nth(1).locator('button:enabled').count(), await inside.evaluate(el => el.classList.contains('is-error'))], [2, false], 'names and deletions go on');
+      await publish({stats_v2_storage_full:false});
+      assert.deepEqual(await both(), [word, word]);
+      await publish({stats_v2_paused_until:null});
+      assert.equal(await outside.isVisible(), false);
+    });
+
+    await step('sharing with Remotes is off until the Host says otherwise', async () => {
+      const row = page.locator('#account-share-setting'), toggle = page.locator('#account-share-toggle'), everyone = page.locator('#user-sync-everyone'), refused = page.locator('#user-sync-rejected');
+      const press = () => row.locator('.cache-preview-field').click(), settled = () => page.waitForFunction(() => !document.querySelector('#account-share-toggle').hasAttribute('aria-busy'));
+      await publish({allow_remote_account_records:false});
+      assert.deepEqual([await row.isVisible(), await toggle.isChecked(), await toggle.isEnabled(), await refused.isVisible()], [true, false, true, false]);
+      assert.equal(await everyone.textContent(), zh('everyone'));
+      // The help stands behind the name and never covers the switch.
+      const place = await row.evaluate(el => ['#account-share-label', 'button', '.cache-preview-switch, input[switch]'].map(at => { const box = el.querySelector(at).getBoundingClientRect(); return [box.left, box.right]; }));
+      assert.ok(place[0][1] < place[1][0] && place[1][1] <= place[2][0] + .5, JSON.stringify(place));
+      const held = hold(() => ({json:{ok:true, data:view()}}));
+      await press(); await held.arrived;
+      assert.deepEqual([await toggle.isDisabled(), await toggle.getAttribute('aria-busy'), requests.length], [true, 'true', 1]);
+      assert.deepEqual(requests[0], {action:'remote_account_records', generation, enabled:true, expected_access_revision:'1'});
+      access++; await publish({allow_remote_account_records:true}); held.release(); await settled();
+      assert.deepEqual([await toggle.isChecked(), await message.textContent()], [true, '']);
+      if (evidence) await row.scrollIntoViewIfNeeded();
+      for (const language of ['en', 'ja', 'zh']) {
+        await page.evaluate(language => setLanguage(language), language);
+        const fits = await row.evaluate(el => { const box = el.getBoundingClientRect(), card = el.parentElement.getBoundingClientRect(); return el.scrollWidth <= el.clientWidth && box.right <= card.right && [...el.querySelectorAll('#account-share-label, .cache-preview-field')].every(part => part.getBoundingClientRect().right <= box.right + .5); });
+        assert.ok(fits, language);
+        const off = await row.evaluate(el => { const text = document.createRange(); text.selectNodeContents(el.querySelector('#account-share-label')); const line = text.getClientRects()[0], icon = el.querySelector('.contextual-info-glyph').getBoundingClientRect(); return (line.top + line.bottom - icon.top - icon.bottom) / 2; });
+        assert.ok(Math.abs(off) <= 1.5, `${language}: the help is ${off}px from the first line`);
+        await shot('merged-share-' + language);
+      }
+      // Restart, another account and deletions turn it off without this page.
+      await publish({allow_remote_account_records:false});
+      assert.equal(await toggle.isChecked(), false);
+      // A refused change goes back to what the Host has, and says so.
+      replies.push({status:409, json:{ok:false, code:'access_changed', error:'RAW HOST TEXT'}});
+      await press(); await settled();
+      assert.deepEqual([await toggle.isChecked(), await message.textContent()], [false, zh('errorOutdated') + zh('later')]);
+      await inspect(message, language => language === 'zh' ? zh('errorOutdated') : '');
+      // An account that cannot be read cannot be shared, and an old share can still end.
+      status = 'deleting'; await publish();
+      assert.equal(await toggle.isDisabled(), true);
+      await publish({allow_remote_account_records:true});
+      assert.equal(await toggle.isEnabled(), true);
+      // The refused deletion is said here too, until the Host takes it back.
+      status = 'ready'; await publish({allow_remote_account_records:false, erase_rejected:true});
+      assert.equal(await refused.textContent(), zh('eraseRejected'));
+      await page.evaluate(() => BilikaraUserSync.sync());
+      await inspect(refused, () => '');
+      await publish({erase_rejected:false});
+      assert.equal(await refused.isVisible(), false);
+      // Nothing of it without the capability, or with sync off.
+      await publish({enabled:false}); await page.evaluate(() => BilikaraUserSync.sync());
+      assert.equal(await row.isVisible(), false);
+      await publish({enabled:true}); await page.evaluate(() => { delete state.data.capabilities.stats_v2; BilikaraUserSync.sync(); });
+      assert.deepEqual([await row.isVisible(), await everyone.isVisible(), await refused.isVisible()], [false, false, false]);
+    });
+
+    await step('a full account and one that cannot be read say what they are', async () => {
+      const places = page.locator('#user-sync-roster-capacity, #user-sync-pick-capacity');
+      const shown = () => places.evaluateAll(list => list.map(el => el.hidden ? null : el.textContent));
+      assert.deepEqual(await shown(), [null, null]);
+      // The Host says it, whatever the older limit is.
+      await publish({stats_v2_full:true}); assert.deepEqual(await shown(), [zh('capacityStats'), zh('capacityStats')]);
+      await page.evaluate(() => setLanguage('ja')); assert.deepEqual(await shown(), [say('ja', 'capacityStats'), say('ja', 'capacityStats')]); await page.evaluate(() => setLanguage('zh'));
+      await publish({stats_v2_full:false}); assert.deepEqual(await shown(), [null, null]);
+      flags.full = true; await open();
+      const limit = page.locator('#user-sync-limit');
+      assert.equal(await limit.textContent(), zh('capacityStats'));
+      await page.evaluate(() => setLanguage('en'));
+      assert.equal(await limit.textContent(), say('en', 'capacityStats'));
+      await page.evaluate(() => setLanguage('zh'));
+      await page.locator('#user-sync-category').selectOption('songs');
+      assert.equal(await limit.isVisible(), false);
+      await page.locator('#user-sync-category').selectOption('singers');
+      status = 'unavailable'; await publish();
+      await page.waitForFunction(() => !document.querySelector('#user-sync-list .user-sync-row'));
+      assert.equal(await text(), zh('listUnavailable'));
+      status = 'ready'; await publish(); await rows.first().waitFor();
+      assert.equal(await rows.count(), 5);
+    });
+    await context.close();
+    return;
+  }
 
   if (part === 'set out in rows') {
     // Rename and Delete stay together, at one place in every row, beside the text or below it.

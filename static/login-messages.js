@@ -61,15 +61,26 @@
     const words = loginMessage(message);
     return /Bilibili|哔哩哔哩|B ?站/.test(words) ? words : `Bilibili ${words}`;
   }
-  // At its start the Host may report a refused Cookie, repaired song sources or
-  // both in one text. Anything else stays whole.
+  // At its start the Host may report a refused Cookie, repaired song sources and
+  // statistics that kept their old format in one text. Anything else stays whole.
   const startupCookie = "环境变量 Cookie 未通过登录验证，已保留原登录状态；可在软件中重新登录";
   const startupSources = "曲库来源配置损坏，已备份原文件并恢复默认来源";
+  const startupUpgrade = /^K 歌统计这次没有升级成功(?:（([^（）]+)）)?，已照旧使用原来的格式，记录没有改动，下次启动会再试$/;
+  const upgradeReasons = {"磁盘空间不足": "Full", "没有写入权限": "Denied", "文件被其他程序占用": "Busy"};
   function startupMessage(message) {
-    const text = String(message || "").trim(), sources = () => t("startup.sourcesRestored");
-    if (text === startupSources) return sources();
-    if (text === `${startupCookie} ${startupSources}`) return `${loginMessage(startupCookie)} ${sources()}`;
-    return text === startupCookie ? loginMessage(text) : text;
+    const text = String(message || "").trim(), words = [];
+    let rest = text;
+    const take = (part, say) => {
+      if (rest !== part && !rest.startsWith(`${part} `)) return;
+      rest = rest.slice(part.length).trim();
+      words.push(say());
+    };
+    take(startupCookie, () => loginMessage(startupCookie));
+    take(startupSources, () => t("startup.sourcesRestored"));
+    const upgrade = rest.match(startupUpgrade), reason = upgrade?.[1];
+    if (upgrade && (!reason || Object.hasOwn(upgradeReasons, reason)))
+      take(rest, () => t("startup.statsUpgrade", {reason: reason ? t(`startup.statsUpgrade${upgradeReasons[reason]}`) : ""}));
+    return rest ? text : words.join(" ");
   }
 
   window.BilikaraLoginMessages = Object.freeze({loginMessage, loginTitle, startupMessage});

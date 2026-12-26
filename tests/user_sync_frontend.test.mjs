@@ -18,7 +18,7 @@ test('account management belongs to the shared Host settings and all three local
 test('every documented management error has its own plain sentence', () => {
   const guide = readFileSync(new URL('../docs/user-sync.md', import.meta.url), 'utf8');
   const codes = [...guide.matchAll(/^\| \d{3} \| `(\w+)` \|/gm)].map(match => match[1]);
-  assert.equal(codes.length, 10);
+  assert.equal(codes.length, 11);
   const script = read('user-sync.js');
   const {languages} = JSON.parse(read('i18n.json'));
   for (const code of codes) {

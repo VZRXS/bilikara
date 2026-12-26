@@ -61,6 +61,19 @@ test('every login sentence of the Host is worded in the language of the page', (
     if (language === 'ja') assert.match(sources, /[\u3040-\u309f]/);
     for (const text of ['新的启动警告', '登录已过期，请重新扫码', '新的启动警告' + appended[0], STARTUP_COOKIE + '。' + appended[0], STARTUP_COOKIE + appended[0] + ' 还有别的']) assert.equal(startupMessage(text), text);
     assert.equal(startupMessage(''), '');
+    // Statistics that kept their old format, alone or after the others.
+    const upgrades = [...readFileSync(new URL('../rust-runtime/src/app_state/native_persistence.rs', import.meta.url), 'utf8').matchAll(/"(K 歌统计这次没有升级成功[^"]+)"/g)].map(match => match[1]);
+    assert.equal(upgrades.length, 4);
+    const worded = upgrades.map(text => startupMessage(' ' + text));
+    assert.equal(new Set(worded).size, 4);
+    upgrades.forEach((text, i) => {
+      assert.doesNotMatch(worded[i], /[{}]|startup\./);
+      if (language === 'en') assert.doesNotMatch(worded[i], /[\u3000-\u9fff]/);
+      if (language === 'ja') assert.match(worded[i], /[\u3040-\u309f]/);
+      assert.equal(startupMessage(`${STARTUP_COOKIE}${appended[0]} ${text}`), `${cookie} ${sources} ${worded[i]}`);
+      assert.equal(startupMessage(`${appended[0]} ${text}`), `${sources} ${worded[i]}`);
+      for (const other of [text + ' 还有别的', text.replace('下次', '以后'), text.replace(/成功(（.*?）)?/, '成功（别的原因）')]) assert.equal(startupMessage(other), other);
+    });
     assert.equal(loginTitle('Bilibili 已登录（设备私有存储）'), 'Bilibili ' + words['login.savedOnDevice']);
     for (const text of ['Bilibili 已登录', 'BBDown 已登录', '未登录', '登录已过期，请重新扫码', 'Bilibili 已登录（新的说明）', 'B 站登录请求失败，请检查网络后重试'])
       assert.equal(loginTitle(text).match(/Bilibili|哔哩哔哩|B ?站/g).length, 1, `${language}: ${loginTitle(text)}`);

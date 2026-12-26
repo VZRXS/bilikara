@@ -25,8 +25,15 @@
    that spare height is part of the card's inset; a row that follows the pills
    keeps its distance. */
 #user-sync-actions { margin-bottom:-6px; }
-#remote-names-setting, #user-sync-actions:not([hidden]) + #remote-names-setting[hidden] + #user-sync-message { margin-top:6px; }
-@media (hover: none), (pointer: coarse) { #remote-names-setting { margin-bottom:-7px; } }
+#remote-names-setting, #user-sync-actions:not([hidden]) + #remote-names-setting[hidden] ~ #user-sync-message { margin-top:6px; }
+/* Like the switch above it, this one stands behind its name. Its row is always 44px. */
+#account-share-setting { justify-content:flex-start; gap:7px; margin-bottom:-7px; line-height:var(--text-caption-line); }
+/* A name of two lines keeps its help level with the first one. */
+#account-share-setting .settings-switch-name { align-items:flex-start; }
+#account-share-label { padding-block:calc((var(--info-target) - var(--text-caption-line)) / 2); }
+@media (hover: none), (pointer: coarse) {
+  #remote-names-setting { margin-bottom:-7px; }
+}
 #user-sync-settings .user-sync-tools > button:disabled { opacity:.55; cursor:not-allowed; }
 #user-sync-settings .user-sync-tools > button:not(:disabled):active > span { background:var(--cache-retry-hover-bg); }
 @media (hover: hover) and (pointer: fine) {
@@ -58,6 +65,7 @@
 #user-sync-pager:not([hidden]) ~ :is(#user-sync-feedback, #user-sync-clear),
 #user-sync-feedback:not(:empty) ~ #user-sync-clear { margin-top:12px; }
 #user-sync-message:empty, #user-sync-feedback:empty { display:none; }
+#user-sync-message { overflow-wrap:anywhere; }
 #user-sync-dialog [hidden], #user-sync-settings [hidden] {display:none;}
 #user-sync-settings .user-sync-tools > button[hidden] { display:none; }
 /* Routine capacity status below a "previously used names" action. */
@@ -66,8 +74,13 @@
 }
 /* Which profile a row is, what deleting it takes along, and how a command ended. */
 .user-sync-meta { display:block; color:var(--muted); font-size:var(--text-help); line-height:var(--text-help-line); }
-.user-sync-row > .user-sync-delete-detail { flex:1 0 100%; margin:0; color:var(--muted); font-size:var(--text-help); line-height:var(--text-help-line); overflow-wrap:anywhere; }
+.user-sync-row > .user-sync-delete-detail, #user-sync-list > .user-sync-delete-detail { flex:1 0 100%; margin:0; color:var(--muted); font-size:var(--text-help); line-height:var(--text-help-line); overflow-wrap:anywhere; }
 .user-sync-row > .user-sync-delete-detail + .user-sync-delete-detail { margin-bottom:8px; }
+/* In the place of the two actions, so that a marked row is as high as the others. */
+.user-sync-row .user-sync-mark { flex:none; display:flex; align-items:center; min-height:32px; color:var(--muted); font-size:var(--text-help); line-height:var(--text-help-line); }
+.user-sync-absent { margin:8px 0; color:var(--muted); font-size:var(--text-help); line-height:var(--text-help-line); }
+#user-sync-list > .user-sync-delete-detail { margin-top:8px; }
+#user-sync-standing { margin:12px 0 0; color:var(--danger-btn-color, var(--red)); font-size:var(--text-help); line-height:var(--text-help-line); overflow-wrap:anywhere; }
 #user-sync-songs-note { margin:12px 0 0; color:var(--muted); font-size:var(--text-help); line-height:var(--text-help-line); }
 #user-sync-feedback { margin:12px 0 0; color:var(--ink); font-size:var(--text-help); line-height:var(--text-help-line); overflow-wrap:anywhere; }
 #user-sync-feedback.is-error { color:var(--danger-btn-color, var(--red)); }

@@ -1508,6 +1508,7 @@ function setRemoteConnectionPhase(phase) {
   }
   state.remoteConnectionPhase = nextPhase;
   setRemoteEarMonitorConnected(nextPhase === "connected");
+  globalThis.BilikaraPlayStats?.connection(nextPhase === "connected");
   renderRemoteConnectionStatus();
   return true;
 }
@@ -3575,10 +3576,14 @@ function stableSnapshotForRenderSignature(snapshot) {
     state_revision: _stateRevision,
     revision: _revision,
     updated_at: _updatedAt,
+    capabilities,
     ...renderedData
   } = snapshot;
+  // Only the statistics sheet follows stats_v2, through its own sync.
+  const { stats_v2: _statsV2, ...renderedCapabilities } = capabilities || {};
   return {
     ...renderedData,
+    capabilities: renderedCapabilities,
     current_item: stableItemForRenderSignature(renderedData.current_item),
     playlist: Array.isArray(renderedData.playlist)
       ? renderedData.playlist.map(stableItemForRenderSignature)
@@ -3915,6 +3920,8 @@ function connectStateStream() {
       if (typeof setRemoteConnectionPhase === "function") {
         setRemoteConnectionPhase("connected");
       }
+      // Account statistics alone wait for a snapshot of this connection.
+      if (!event.replayed) globalThis.BilikaraPlayStats?.confirm(true);
     } catch {
       reportNativeRemoteConnection("invalid_state");
       // Ignore malformed events and wait for the next valid snapshot.
@@ -10473,6 +10480,7 @@ if (window.BilikaraRemoteTransport?.leaveBrowserRoom && leaveRoomButton) {
     if (leaveRoomButton.disabled) return;
     leaveRoomButton.disabled = true;
     leaveRoomButton.setAttribute("aria-busy", "true");
+    window.BilikaraPlayStats?.dispose();
     try {
       await window.BilikaraRemoteTransport.leaveBrowserRoom();
     } finally {
@@ -11531,6 +11539,9 @@ elements.currentCacheState?.addEventListener("click", async (event) => {
 });
 
 window.BilikaraPlayStats?.install({ t, request: (url, signal) => fetch(url, { headers: clientHeaders(), signal }),
+  access: () => state.data?.capabilities?.stats_v2,
+  bindInfo: region => bindRemoteContextualInfo(region),
+  closeInfo: () => closeRemoteContextualInfo(),
   modal: { register: registerRemoteModal, opened: remoteModalOpened, closed: remoteModalClosed } });
 
 window.BilikaraExportGuard.bindBackdropDismiss(elements.duplicateDialog, () => true);
@@ -11728,6 +11739,7 @@ window.addEventListener("pagehide", blurActiveEditableElement);
 window.addEventListener("pagehide", clearViewportScaleResetTimers);
 window.addEventListener("pagehide", event => {
   window.BilikaraKtvRemote?.suspendPage(event?.persisted !== false);
+  window.BilikaraPlayStats?.dispose();
   if(event?.persisted){
     flushClientPendingRatings();
     clearStateFallbackTimer();
