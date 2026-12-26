@@ -1806,6 +1806,10 @@ impl AppState {
         };
         if host && (session.cast.visible() || !self.cast_preferences()?.is_empty()) {
             value["cast"] = session.cast.snapshot(self.cast_preferences()?);
+        } else if !host && let Some(gap) = session.cast.song_gap() {
+            // All a Remote learns from the cast session. It names a song of
+            // the shared queue, never the receiver.
+            value["cast"] = json!({"song_gap": gap});
         }
         if session.cast.owns_playback {
             value["player_status"] = snapshot

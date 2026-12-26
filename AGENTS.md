@@ -163,12 +163,14 @@ commands. Read it before changing casting.
 - **Files beside `host-state.json`, never in the checkpoint:** `cast-devices.json`
   (preferences per device), `cast-profiles.json` (test findings and picture choices per
   receiver, and this machine's measured compositing speed), `cast-download-pacing.json`,
-  `cast-session-ends.json` (typed, diagnostics only), `host-network.json` and
+  `cast-early-switch.json` (devices with the early song change), `cast-session-ends.json` (typed,
+  diagnostics only), `host-network.json` and
   `catalog-upload.json` (Host upload preference and notice receipt). A missing upload file
   defaults to on. An unreadable or malformed file turns uploads off. None is written before
   native startup is Ready, a corrupt one never blocks startup, and the desktop import tool
   neither converts nor validates them. Versions without a new field refuse the whole
-  `cast-devices.json`: put new choices into `cast-profiles.json`. No names or addresses in
+  `cast-devices.json`, and older ones are as strict with `cast-profiles.json`: the early song change
+  therefore has a file of its own, replaced unless a later version saved it. No names or addresses in
   any of them. The IO of `cast-session-ends.json` runs on a single writer thread, never under
   the AppState lock or on the cast handback path; its export is inserted after redaction
   instead of exempting its key from the sensitive-key rule.
@@ -183,6 +185,10 @@ commands. Read it before changing casting.
   judged by what its system says about the encoder, and a measured run can only count against
   it. The chip's name is shown, not used to decide. Live is preferred whenever it works. A
   refused picture starts with pure media (`receiver_tested`) without changing the saved choice.
+- **The early song change** is off by default and works only for output song by song (L0/L1), with fresh,
+  advancing receiver readings and a measured end. A new URI invalidates all timing evidence. Its own Pause is
+  neither the user's pause nor part of what is learned about pausing. Remote sees only the song gap, never a
+  device preference; both clients show it in their one line for the output, with the seconds of the snapshot.
 - Self-test sample B ships in desktop `cast-samples/` resources outside frontend dist, in Android
   APK assets unless `bilikara.includeCastSamples=false`, and in the iOS device app bundle. Never
   delete or rewrite signed sample resources.

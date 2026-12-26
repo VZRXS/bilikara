@@ -507,6 +507,8 @@ fn purek_pairing_fallback_uses_only_a_selected_or_unambiguous_discovered_receive
 
 #[path = "tests/background.rs"]
 mod background;
+#[path = "tests/early_switch.rs"]
+mod early_switch;
 #[path = "tests/ended_on_host.rs"]
 mod ended_on_host;
 #[path = "tests/endpoint.rs"]
@@ -612,6 +614,9 @@ struct ReceiverState {
     stop_reading_paused: bool,
     eof_after_playing_poll: bool,
     pause_hidden_until: Option<Instant>,
+    hide_pause: bool,
+    /// Goes on saying PLAYING after a Stop, until the next Play.
+    hide_stop: bool,
     pull_timeout: Option<Duration>,
     captured_ts: Option<Vec<u8>>,
     description_resource: Option<&'static str>,
@@ -659,10 +664,12 @@ struct ReceiverState {
     response_delay: Duration,
     completed: Vec<String>,
     no_position: bool,
+    missing_rel_time: bool,
     invalid_live_duration: bool,
     invalid_rel_time: bool,
     unsupported: bool,
     actions: Vec<String>,
+    timeline: Vec<(Instant, String)>,
     set_uris: Vec<String>,
     uri: Option<String>,
     reported_uri: Option<String>,
@@ -758,6 +765,8 @@ impl Receiver {
             stop_reading_paused: false,
             eof_after_playing_poll: false,
             pause_hidden_until: None,
+            hide_pause: false,
+            hide_stop: false,
             pull_timeout: None,
             captured_ts: None,
             description_resource: None,
@@ -800,10 +809,12 @@ impl Receiver {
             response_delay: Duration::ZERO,
             completed: Vec::new(),
             no_position: false,
+            missing_rel_time: false,
             invalid_live_duration: false,
             invalid_rel_time: false,
             unsupported: false,
             actions: Vec::new(),
+            timeline: Vec::new(),
             set_uris: Vec::new(),
             uri: None,
             reported_uri: None,
@@ -892,6 +903,7 @@ impl Receiver {
                 let completed_action = action.clone();
                 let (status, body) = if let Some(action) = action {
                     state.actions.push(action.clone());
+                    state.timeline.push((Instant::now(), action.clone()));
                     state.tick(&action);
                     let rendering = matches!(action.as_str(), "GetVolume" | "SetVolume");
                     if rendering {
@@ -1262,10 +1274,12 @@ impl Receiver {
                                     "PLAYING"
                                 }
                                 _ if state.state == "PAUSED_PLAYBACK"
-                                    && state
-                                        .pause_hidden_until
-                                        .is_some_and(|until| Instant::now() < until) =>
+                                    && (state.hide_pause
+                                        || state
+                                            .pause_hidden_until
+                                            .is_some_and(|until| Instant::now() < until)) =>
                                     "PLAYING",
+                                _ if state.state == "STOPPED" && state.hide_stop => "PLAYING",
                                 (Some(span), Some(at))
                                     if state.state == "PLAYING" && at.elapsed() < span =>
                                 {
@@ -1312,7 +1326,7 @@ impl Receiver {
                                 },
                                 if state.invalid_rel_time {
                                     "broken".into()
-                                } else if state.no_position {
+                                } else if state.no_position || state.missing_rel_time {
                                     "NOT_IMPLEMENTED".into()
                                 } else {
                                     if state.millisecond_rel_time {
@@ -1479,6 +1493,30 @@ fn connected_composite_tv() -> (State, crate::app_state::cast::Preferences) {
     (state, preferences)
 }
 
+/// A device row without the early song change, which depends only on whether
+/// the picture is composed.
+fn plain_row(row: &Value) -> Value {
+    let mut plain = row.clone();
+    let fields = plain.as_object_mut().unwrap();
+    assert_eq!(
+        json!([
+            fields.remove("early_switch_enabled"),
+            fields.remove("early_switch_applicable"),
+            fields.remove("early_switch_reason"),
+            fields.remove("early_switch_last"),
+            fields.remove("early_switch_fallbacks"),
+        ]),
+        json!([
+            false,
+            row["delivery_locked"].is_null(),
+            row["delivery_locked"],
+            null,
+            0
+        ])
+    );
+    plain
+}
+
 #[test]
 fn disconnected_device_snapshot_uses_edited_pure_preference() {
     let (mut state, mut preferences) = connected_composite_tv();
@@ -1491,7 +1529,7 @@ fn disconnected_device_snapshot_uses_edited_pure_preference() {
     preferences.devices.get_mut("tv").unwrap().picture = Picture::Pure;
     let offline = state.snapshot(&preferences);
     assert_eq!(
-        offline["devices"]["tv"],
+        plain_row(&offline["devices"]["tv"]),
         json!({"mode":"file","learned_mode":null,"picture":"pure","picture_automatic":true,
                "effective_mode":"file","delivery_locked":null})
     );
@@ -1504,7 +1542,7 @@ fn disconnected_device_snapshot_forgets_previous_composite_refusal() {
     state.mode = state.pure_mode;
     let refused = state.snapshot(&preferences);
     assert_eq!(
-        refused["devices"]["tv"],
+        plain_row(&refused["devices"]["tv"]),
         json!({"mode":"file","learned_mode":null,"picture":"composited","picture_automatic":false,
                "effective_mode":"file","delivery_locked":null})
     );
@@ -1512,7 +1550,7 @@ fn disconnected_device_snapshot_forgets_previous_composite_refusal() {
     state.connected = false;
     let offline = state.snapshot(&preferences);
     assert_eq!(
-        offline["devices"]["tv"],
+        plain_row(&offline["devices"]["tv"]),
         json!({"mode":"file","learned_mode":null,"picture":"composited","picture_automatic":false,
                "effective_mode":"live","delivery_locked":"composited"})
     );
@@ -1681,7 +1719,7 @@ fn offline_device_snapshot_respects_local_delivery_support() {
     let live = state.snapshot(&preferences);
     for key in ["tv", "other"] {
         assert_eq!(
-            live["devices"][key],
+            plain_row(&live["devices"][key]),
             json!({"mode":"auto","learned_mode":null,"picture":"composited","picture_automatic":false,
                    "effective_mode":"live","delivery_locked":null})
         );
@@ -1734,14 +1772,16 @@ fn device_snapshot_tracks_composite_refusal_and_selection() {
 
     let accepted = state.snapshot(&preferences);
     assert_eq!(accepted["effective_mode"], "live");
+    assert_eq!(accepted["devices"].as_object().unwrap().len(), 2);
     assert_eq!(
-        accepted["devices"],
-        json!({
-            "tv": {"mode":"auto","learned_mode":"file","picture":"composited","picture_automatic":false,
-                   "effective_mode":"live","delivery_locked":"composited"},
-            "box": {"mode":"auto","learned_mode":null,"picture":"pure","picture_automatic":true,
-                    "effective_mode":"live","delivery_locked":null}
-        })
+        plain_row(&accepted["devices"]["tv"]),
+        json!({"mode":"auto","learned_mode":"file","picture":"composited","picture_automatic":false,
+               "effective_mode":"live","delivery_locked":"composited"})
+    );
+    assert_eq!(
+        plain_row(&accepted["devices"]["box"]),
+        json!({"mode":"auto","learned_mode":null,"picture":"pure","picture_automatic":true,
+               "effective_mode":"live","delivery_locked":null})
     );
 
     // The worker falls back for this connection without changing the preference.
@@ -1750,7 +1790,7 @@ fn device_snapshot_tracks_composite_refusal_and_selection() {
     let refused = state.snapshot(&preferences);
     assert_eq!(refused["effective_mode"], "file");
     assert_eq!(
-        refused["devices"]["tv"],
+        plain_row(&refused["devices"]["tv"]),
         json!({"mode":"auto","learned_mode":"file","picture":"composited","picture_automatic":false,
                "effective_mode":"file","delivery_locked":null})
     );
@@ -1766,7 +1806,7 @@ fn device_snapshot_tracks_composite_refusal_and_selection() {
     assert_eq!(switched["effective_mode"], "file");
     assert_eq!(switched["devices"]["tv"], accepted["devices"]["tv"]);
     assert_eq!(
-        switched["devices"]["box"],
+        plain_row(&switched["devices"]["box"]),
         json!({"mode":"auto","learned_mode":null,"picture":"pure","picture_automatic":true,
                "effective_mode":"file","delivery_locked":null})
     );
@@ -2064,7 +2104,11 @@ fn a_tested_receiver_without_a_choice_shows_what_automatic_does() {
         app.cast_measured_machine(&directory, Some(3_000))
     })
     .unwrap();
-    assert_eq!(host.snapshot()["cast"]["devices"][&key], Value::Null);
+    // Only the early song change is known of a receiver nobody touched.
+    let untouched = host.snapshot()["cast"]["devices"][&key].clone();
+    assert_eq!(untouched["picture"], Value::Null);
+    assert_eq!(untouched["early_switch_enabled"], false);
+    assert_eq!(untouched.as_object().unwrap().len(), 5);
     with_app(|app| {
         app.cast_change_profile(&directory, &key, |profile, now| {
             let evidence = bilikara_rust::cast_capability::Evidence {

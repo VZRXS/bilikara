@@ -5668,7 +5668,11 @@ impl AppState {
                     use crate::native_host::cast_session::{Control, Phase};
                     use cast::Mode;
                     let cast = &self.native_session.cast;
-                    if cast.phase != Phase::Active || cast.control_busy || !cast.delivered {
+                    if cast.phase != Phase::Active
+                        || cast.control_busy
+                        || !cast.delivered
+                        || !cast.l1 && cast.mode == Mode::File && cast.song_over()
+                    {
                         return execute_error_response(rejected(
                             "cast_track_pending",
                             "Wait for the current cast operation and try again",

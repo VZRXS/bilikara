@@ -904,6 +904,10 @@ fn render_growing(
             declared = Some(declare(&mut growing, length, origin_us, keyframes).map_err(failed)?);
         }
         growing.finish().map_err(failed)?;
+        if !truncated {
+            // The renderer fits the audio to the end of the picture.
+            growth.ends_at(end_us as f64 / 1_000_000.0);
+        }
         growth.complete(growing.written());
         if truncated {
             eprintln!("[cast] file render exceeded its declared length and was cut");
@@ -927,6 +931,9 @@ pub(super) struct Live {
     pub tracks: Vec<String>,
     /// Why this live stream is raw T3 instead of L1.
     pub refusal: Option<&'static str>,
+    /// Source seconds at which the picture ends, measured before publication.
+    /// L1 audio ends with it; copied audio may end later.
+    pub video_end: f64,
     task: Option<tokio::task::JoinHandle<Result<(), ApiError>>>,
 }
 impl Live {
@@ -987,8 +994,10 @@ pub(super) async fn live(
             }
         };
         let tracks = input.tracks.iter().map(|(id, _)| id.clone()).collect();
+        let video_end =
+            facts.source_start_us.saturating_add(facts.duration_us) as f64 / 1_000_000.0;
         if ready
-            .send(Ok((refusal, tracks, video_facts(&facts))))
+            .send(Ok((refusal, tracks, video_facts(&facts), video_end)))
             .is_err()
         {
             producing.cancel();
@@ -1019,7 +1028,7 @@ pub(super) async fn live(
             "Live producer failed",
         ))
     });
-    let (refusal, tracks, preflight) = match initialized {
+    let (refusal, tracks, preflight, video_end) = match initialized {
         Ok(prepared) => prepared,
         Err(e) => {
             stream.cancel();
@@ -1033,6 +1042,7 @@ pub(super) async fn live(
         l1: refusal.is_none(),
         tracks,
         refusal,
+        video_end,
         task: Some(task),
     };
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);

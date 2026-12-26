@@ -206,6 +206,8 @@ pub struct Growth {
     // 0 rendering, 1 complete (padded to the declared length), 2 failed.
     state: AtomicU8,
     abandoned: AtomicBool,
+    // Source seconds at which the finished render really ends.
+    end: OnceLock<f64>,
     wake: tokio::sync::Notify,
 }
 impl Growth {
@@ -221,6 +223,16 @@ impl Growth {
         self.written.fetch_max(written, Ordering::AcqRel);
         self.state.store(1, Ordering::Release);
         self.wake.notify_waiters();
+    }
+    /// Before `complete`, and only for a render that was not cut short.
+    pub(crate) fn ends_at(&self, seconds: f64) {
+        let _ = self.end.set(seconds);
+    }
+    /// None while the end is only declared, or after a failed or cut render.
+    pub(crate) fn rendered_end(&self) -> Option<f64> {
+        (self.state.load(Ordering::Acquire) == 1)
+            .then(|| self.end.get().copied())
+            .flatten()
     }
     pub fn fail(&self) {
         self.state.store(2, Ordering::Release);
