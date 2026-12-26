@@ -114,6 +114,7 @@ for(const engine of [chromium,webkit])for(const [platform,width] of [['desktop',
   },{platform,remote});
   await page.addScriptTag({content:slice(code,'function audioVariantsForItem',remote?'function audioVariantSwitchLocked':'function selectedVideoUrlForItem')});
   await page.addScriptTag({content:remote?slice(code,'function audioVariantPopover()','function boundedRemoteVolumePercent'):slice(code,'function preferredAudioVariantPopoverDirection','function renderAvSyncControls')});
+  if(!remote)await page.addScriptTag({content:slice(code,'function networkOutputOwnsPlayback()','function syncMediaOutputComponents')});
   await page.addScriptTag({content:slice(code,'async function handleAudioVariantSelection','elements.audioVariantBar.addEventListener("click", handleAudioVariantSelection)')});
   await page.evaluate(()=>{
     window.render=()=>renderAudioVariantBar(state.data.current_item,'local');

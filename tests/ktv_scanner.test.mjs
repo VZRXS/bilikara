@@ -392,7 +392,7 @@ test('GBK QR bytes reach real Host classification and prepare with the home auth
  assert.equal(raw,homePrefix+'测试-home');assert.equal(e.scanner.classify(raw).kind,'purek');
  const calls=[],hostSource=readFileSync(new URL('../static/cast-ui.js',import.meta.url),'utf8');
  const host={window:{BilikaraKtvScanner:e.scanner},opened:true,mobile:true,snapshot:{connected:false},localLife:1,localPrepare:false,
-  officialOwner:'',officialUrl:'',active:()=>false,paint(){},apply(){},applyAssistance(){},
+  officialOwner:'',officialUrl:'',forgetConfirmation(){},active:()=>false,paint(){},apply(){},applyAssistance(){},byId:()=>({}),
   async request(route,body){calls.push({route,body});return{authorization_url:raw,room_kind:'home'};},
   async readState(){return{purek:{room_kind:'home'},ktv_assistance:{}};}};
  vm.runInNewContext(hostSource.slice(hostSource.indexOf('  async function handleQr('),hostSource.indexOf('  function stale(')),host);

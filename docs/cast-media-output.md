@@ -618,7 +618,7 @@ node tests/run_cast_l2_endurance.mjs --scenario continuous --minutes 30 --output
 ## 兼容性测试
 
 设备行上的「兼容性测试」（代码和报告里叫 self-test）依次播放几段画面，问用户看到了什么，把结论写入设备选项，并生成脱敏报告。快照有 `cast.self_test` 时才提供。
-测试与检测本机、连接、纯 K 准备和待处理的投屏互斥。`start` 带 `{generation, device_key}`，代次不符返回 `cast_self_test_stale`。
+测试与检测本机、连接、纯 K 准备和待处理的投屏互斥。`start` 带 `{generation, device_key}`，代次不符返回 `cast_self_test_stale`。`device_key` 为空时由服务端自动发现，正好发现一台才采用。快照 `self_test.device_key` 是实际测试的那一台，页面重新打开后据此归属结果；自动发现没找到设备时为 `null`，这份结果只在「自动发现」下显示，不归任何一台设备。本机投屏能力初始化失败时，报告没有阶段（`stage` 为 `null`），错误还在时不论选哪台设备，状态行都写「测试未能启动」。代次一变，页面就清空上一次的结果和导出提示。
 
 没有第二个纯 K 输入：凭据只来自 `/api/purek/prepare` 已准备的房间，并且只用于描述地址相同的设备。不匹配时按普通 DLNA 测试，并在快照、报告和弹窗中提示。
 

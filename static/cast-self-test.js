@@ -60,9 +60,23 @@
     const el = selector => dialog.querySelector(selector);
     const buttons = new Set();
     const draft = {};
-    let questionKey = "", reportKey = "", report = null, opener = null;
-    let exportStatus = "";
+    let questionKey = "", opener = null;
+    // What this page holds of one run; the next generation clears all of it.
+    let shownGeneration, report = null, unreadable = false, exportStatus = "";
     let loadingReport = false;
+    // What the last accepted start asked for, for a Host that does not say what it tested.
+    let started = null;
+    // Null is an answer: the search found no receiver, so the result belongs to the search alone.
+    function testedDevice(test) {
+      if (test.device_key !== undefined) return test.device_key || "";
+      return started && started.generation === test.generation ? started.device : undefined;
+    }
+    // A result stays with its receiver: another one starts from nothing.
+    function elsewhere(test) {
+      const chosen = el("[data-test-device]").value, tested = testedDevice(test);
+      return Boolean(!test.running && chosen && tested !== undefined && chosen !== tested);
+    }
+    const hasReport = test => Boolean(!test.running && test.report_available && !elsewhere(test));
     let countdownTimer = null, countdownBucket = null, lastRunning = false;
     function countdown() {
       const test = current();
@@ -84,6 +98,7 @@
     // The composited picture carries large numbers, the second in another size.
     const seen = { both: ["normal", 2], one: ["normal", 1], broken: ["stuttering", null], none: ["black", null], unsure: ["uncertain", null] };
     const counting = test => test.cell === "composited";
+    const asksSync = test => test.ask_sync && ["normal", "stuttering"].includes(draft.video);
     const choices = {
       numbers: Object.keys(seen),
       video: ["normal", "stuttering", "black", "unsupported", "uncertain"],
@@ -123,10 +138,15 @@
     } }
     function open(trigger, deviceKey) {
       if (trigger.disabled || adapter.selfTestAvailable?.() === false) return;
-      opener = trigger; render();
+      opener = trigger;
+      // A report that could not be read is asked for again.
+      unreadable = false;
+      render();
       if (!current().running && !buttons.size) el("[data-test-device]").value = deviceKey || snapshot().selected || "";
+      render();
       dialog.inert = false; dialog.showModal(); countdown();
     }
+    el("[data-test-device]").addEventListener("change", () => render());
     el("[data-test-close]").addEventListener("click", close);
     dialog.addEventListener("cancel", event => { event.preventDefault(); close(); });
     window.BilikaraExportGuard?.bindBackdropDismiss(dialog, () => true, close);
@@ -134,9 +154,12 @@
       const payload = selectedPayload();
       // Revoke the ordinary session but keep the prepared Pure K room for S2/S3.
       await adapter.closeExternalScreen(); await adapter.disconnect({ retain_room: true });
-      report = null; reportKey = "";
+      // Refused, the last run and its result stay as they are. A start whose reply
+      // was lost shows as a new generation, which clears them.
+      const { generation } = current();
       exportStatus = "";
       await post("start", payload);
+      started = { generation: generation + 1, device: payload.device_key || "" };
     }));
     el("[data-test-cancel]").addEventListener("click", event => action(event.currentTarget, () => post("cancel")));
     for (const [name, keep] of [['continue', true], ['finish', false]]) {
@@ -146,20 +169,28 @@
       event.preventDefault();
       const test = current(), cell = test.cell, question_id = test.question_id;
       const [video, numbers] = counting(test) ? seen[draft.numbers] : [draft.video, null];
-      const answers = { video, audio: draft.audio || "unanswered", synchronized: test.ask_sync ? draft.synchronized || "uncertain" : "unanswered" };
+      const answers = { video, audio: draft.audio || "unanswered", synchronized: asksSync(test) ? draft.synchronized || "uncertain" : "unanswered" };
       if (numbers !== null) answers.numbers = numbers;
       action(el("[data-test-submit]"), () => post("answer", { cell, question_id, answers }));
     });
     function exportReport(button, failure, work) {
       return action(button, async () => {
+        const { generation } = current();
         exportStatus = "";
         render();
-        try { exportStatus = await work(); }
-        catch { exportStatus = failure; }
+        let status = failure;
+        try { status = await work(); } catch { /* Reported as the failure. */ }
+        if (current().generation === generation) exportStatus = status;
       });
     }
+    // The report to hand on, read again when this page holds none.
+    async function currentReport() {
+      const { generation } = current(), value = shownGeneration === generation && report || await adapter.getReport();
+      if (current().generation !== generation || !hasReport(current())) throw new Error("stale");
+      return value;
+    }
     el("[data-test-copy]").addEventListener("click", event => exportReport(event.currentTarget, "copyFailed", async () => {
-      const value = report || await adapter.getReport();
+      const value = await currentReport();
       const text = `${value.text}\n\n${JSON.stringify({ diagnostics: value.diagnostics }, null, 2)}`;
       if (adapter.copyReport) await adapter.copyReport(text, dialog);
       else await navigator.clipboard.writeText(text);
@@ -169,7 +200,7 @@
       const result = await adapter.saveReport();
       if (result === "cancelled") return "";
       if (result === null) {
-        const value = report || await adapter.getReport();
+        const value = await currentReport();
         const url = URL.createObjectURL(new Blob([JSON.stringify({ diagnostics: value.diagnostics, summary: value.text }, null, 2)], { type: "application/json" }));
         const link = document.createElement("a"); link.href = url; link.download = "bilikara-cast-self-test.json";
         dialog.append(link); link.click(); link.remove();
@@ -186,12 +217,13 @@
       loadingReport = true;
       try {
         const value = await adapter.getReport();
-        if (current().generation === generation && !current().running) { report = value; reportKey = String(generation); }
-      } catch (error) { reportKey = String(generation); adapter.error(errorText(error)); }
+        if (current().generation === generation && !current().running) report = value;
+      } catch (error) { unreadable = current().generation === generation; adapter.error(errorText(error)); }
       finally { loadingReport = false; render(); }
     }
     function render() {
       const test = current(), running = Boolean(test.running);
+      if (test.generation !== shownGeneration) { shownGeneration = test.generation; report = null; unreadable = false; exportStatus = ""; }
       for (const trigger of triggers()) {
         trigger.hidden = adapter.selfTestAvailable?.() === false;
         trigger.disabled = Boolean(adapter.castBusy?.() || adapter.externalScreenChanging());
@@ -211,17 +243,24 @@
         }
       }
       select.disabled = running || buttons.size > 0;
+      const other = elsewhere(test), available = hasReport(test);
+      const shown = available && !buttons.has(el("[data-test-start]")) ? report : null;
       el("[data-test-device-label]").hidden = running;
-      el("[data-test-retention]").textContent = labelText(test.preferences_persisted ? "retained" : "thisRun");
       // What matters before the start gives its place to the question.
       el("[data-test-intro]").hidden = running;
-      el("[data-test-retention]").hidden = running || !snapshot().selected;
-      el("[data-test-registration]").hidden = !test.registration_attempted;
+      const device = (snapshot().renderers || []).find(renderer => renderer.device_key === select.value);
+      el("[data-test-retention]").textContent = labelText(device?.preferences_persisted === false ? "thisRun" : "retained");
+      // Nothing was kept of the test just done: an inconclusive one, or one that could not be saved.
+      el("[data-test-retention]").hidden = running || !device
+        || available && device.preferences_persisted !== false && test.preferences_persisted === false;
+      el("[data-test-registration]").hidden = other || !test.registration_attempted;
       el("[data-test-registration]").textContent = labelText(test.registered ? "registered" : "unregistered");
       // The prepared Pure K room was not the selected device; never imply it was tested.
-      el("[data-test-room]").hidden = !test.purek_room_unmatched;
+      el("[data-test-room]").hidden = other || !test.purek_room_unmatched;
       el("[data-test-room]").textContent = test.purek_room_unmatched ? labelText("roomUnmatched") : "";
-      el("[data-test-status]").textContent = running ? `${labelText(`stage.${test.stage || "s0"}`)}${test.cell ? ` · ${labelText(`cell.${test.cell}`)}` : ""}` : labelText(test.report_available ? "complete" : "ready");
+      // A report without a stage is of a start this machine refused, for every receiver while the error shows.
+      const refused = Boolean(!running && test.report_available && test.stage === null && (!other || snapshot().error_code));
+      el("[data-test-status]").textContent = running ? `${labelText(`stage.${test.stage || "s0"}`)}${test.cell ? ` · ${labelText(`cell.${test.cell}`)}` : ""}` : labelText(refused ? "notStarted" : available ? "complete" : "ready");
       el("[data-test-status]").hidden = running && test.handoff_available;
       const key = `${test.generation}:${test.cell}:${test.question_id}`;
       if (key !== questionKey) {
@@ -239,7 +278,7 @@
       el('[data-answer="audio"]').hidden = counts && test.silent === true;
       // With a single number there is no second one to miss.
       el('[data-answer="numbers"] [value="both"]').parentElement.hidden = !(test.numbers > 1);
-      el('[data-answer="synchronized"]').hidden = !test.ask_sync || !["normal", "stuttering"].includes(draft.video);
+      el('[data-answer="synchronized"]').hidden = !asksSync(test);
       const answered = counts ? draft.numbers && (draft.audio || test.silent) : draft.video && draft.audio;
       el("[data-test-submit]").hidden = !running || !test.question;
       el("[data-test-submit]").disabled = !answered || !test.question;
@@ -247,21 +286,21 @@
       el("footer").hidden = running && test.handoff_available;
       el("[data-test-start]").hidden = running;
       el("[data-test-start]").disabled = running || buttons.size > 0;
-      el("[data-test-start]").className = test.report_available ? 'toolbar-button' : 'next-button';
-      el("[data-test-start]").dataset.testText = test.report_available ? 'retest' : 'start';
-      el("[data-test-start]").textContent = labelText(test.report_available ? 'retest' : 'start');
-      for (const name of ["copy", "save", "share"]) { el(`[data-test-${name}]`).hidden = !test.report_available || test.handoff_available || (name !== "copy" && typeof adapter[`${name}Report`] !== "function"); el(`[data-test-${name}]`).disabled = running || loadingReport || buttons.size > 0; }
+      el("[data-test-start]").className = available ? 'toolbar-button' : 'next-button';
+      el("[data-test-start]").dataset.testText = available ? 'retest' : 'start';
+      el("[data-test-start]").textContent = labelText(available ? 'retest' : 'start');
+      for (const name of ["copy", "save", "share"]) { el(`[data-test-${name}]`).hidden = !available || test.handoff_available || (name !== "copy" && typeof adapter[`${name}Report`] !== "function"); el(`[data-test-${name}]`).disabled = running || loadingReport || buttons.size > 0; }
       for (const button of buttons) { button.disabled = true; if (button.dataset.testText) button.textContent = adapter.translate("cast.working"); }
-      if (test.report_available && !running && reportKey !== String(test.generation) && !loadingReport) void loadReport(test.generation);
-      const row = report?.diagnostics?.cast_self_test?.conclusion?.decision_row;
-      el("[data-test-result]").textContent = report ? labelText(row ? `result.${row}` : "inconclusive") : "";
-      const found = findings(adapter.translate, report?.diagnostics?.cast_self_test?.receiver);
+      if (test.report_available && !running && !report && !unreadable && !loadingReport && !buttons.size) void loadReport(test.generation);
+      const row = shown?.diagnostics?.cast_self_test?.conclusion?.decision_row;
+      el("[data-test-result]").textContent = shown ? labelText(row ? `result.${row}` : "inconclusive") : "";
+      const found = findings(adapter.translate, shown?.diagnostics?.cast_self_test?.receiver);
       el("[data-test-found]").textContent = found;
       el("[data-test-found]").hidden = !found;
-      const measured = report?.diagnostics?.cast_self_test?.environment?.machine;
+      const measured = shown?.diagnostics?.cast_self_test?.environment?.machine;
       el("[data-test-machine]").textContent = measured ? machine(adapter.translate, measured) : "";
       el("[data-test-machine]").hidden = !measured;
-      const cells = report?.diagnostics?.cast_self_test?.cells || [];
+      const cells = shown?.diagnostics?.cast_self_test?.cells || [];
       const unavailable = cells.filter(cell => cell.skip_reason === 'platform_unavailable');
       const platformMessages = unavailable.map(cell => `${labelText(`cell.${cell.cell}`)}: ${labelText('platformUnavailable')}`);
       if (cells.length && cells.every(cell => ["no_cached_song", "sample_unavailable"].includes(cell.skip_reason))) {
@@ -274,9 +313,9 @@
       }
       el('[data-test-platform]').hidden = !platformMessages.length;
       el('[data-test-platform]').textContent = platformMessages.join(' · ');
-      el("[data-test-summary]").hidden = !report;
-      el("[data-test-summary]").textContent = report?.text || "";
-      const exportMessage = exportStatus ? labelText(exportStatus) : "";
+      el("[data-test-summary]").hidden = !shown;
+      el("[data-test-summary]").textContent = shown?.text || "";
+      const exportMessage = exportStatus && !other ? labelText(exportStatus) : "";
       const exportNotice = el("[data-test-export-status]");
       if (exportNotice.textContent !== exportMessage) exportNotice.textContent = exportMessage;
       if (running && !lastRunning && dialog.open) {

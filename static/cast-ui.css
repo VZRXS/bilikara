@@ -19,6 +19,9 @@
 .cast-heading > .cast-scan-tool { flex: none; min-height: 44px; }
 .cast-menu-body > .media-output-card:not(.is-empty) { margin-top: 12px; }
 html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-body { padding: 0 14px 8px; }
+@media (max-width: 340px) {
+  html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-body { padding-inline: 10px; }
+}
 @media (hover: none), (pointer: coarse) {
   /* The 44px targets of the tools bring the room around them. Without tools the
      state line ends the section and keeps its own. */
@@ -85,6 +88,8 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
   /* Reaches into the inset below, where a closed last row ends. */
   margin-bottom: -12px; padding-bottom: 12px;
 }
+/* With actions below it, a scrolling list stops short of them. */
+#cast-modal:not(.is-actions-empty) .cast-body { margin-bottom: 0; padding-bottom: 0; }
 #cast-input-step { display: grid; gap: 14px; }
 /* An output group with nothing to say leaves no gap below the room. */
 #cast-media-controls > .media-output-card:not(.is-empty) { margin-top: 14px; }
@@ -125,11 +130,13 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
 .cast-receivers {display:grid;gap:12px;min-width:0;}
 /* The state of the list on the left, its one action on the right. */
 .cast-receivers > .cast-room-line {min-height:32px;flex-wrap:nowrap;}
+/* Its pill reaches past its 32px for touch, and the scrolling list cuts what leaves the row. */
+@media (pointer: coarse) { .cast-receivers > .cast-room-line {min-height:44px;} }
 .cast-receivers > .cast-room-line > :is(h3, p) {flex:1 1 0;min-width:0;margin:0;font-size:var(--text-help);line-height:var(--text-help-line);font-weight:400;color:var(--muted);text-align:start;}
 .cast-receivers > .cast-room-line > :is(h3, p)[hidden] {display:none;}
 /* The actions of the list are pills of one size, at its right edge and in the
    middle of their row, not raised to the first line of a title. */
-#cast-modal :is(#cast-discover, [data-cast-connect], [data-cast-gated-scan], [data-cast-notice], [data-cast-compatibility-test]) {flex:none;margin:0;margin-inline-start:auto;}
+#cast-modal :is(#cast-discover, #cast-cancel-operation, [data-cast-connect], [data-cast-gated-scan], [data-cast-notice], [data-cast-compatibility-test]) {flex:none;margin:0;margin-inline-start:auto;}
 #cast-devices {display:grid;min-width:0;}
 #cast-devices:empty {display:none;}
 .cast-receivers h3, #ktv-host-heading, .cast-device h4 {margin:0;min-width:0;font-size:var(--text-body);line-height:var(--text-body-line);overflow-wrap:anywhere;}
@@ -140,6 +147,8 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
 .cast-device-head {position:relative;display:flex;align-items:center;gap:12px;min-width:0;min-height:44px;}
 .cast-device-head > .presentation-device-icon {flex:none;}
 .cast-device-copy {flex:1 1 0;min-width:0;}
+/* The address stays under the name, beside the action. */
+.cast-gated > .cast-room-line {flex-wrap:nowrap;}
 /* The name opens the options; its target covers the icon and both text lines. */
 :root .cast-device-toggle {display:inline;min-width:0;height:auto;min-height:0;padding:0;border:0;border-radius:0;background:none;box-shadow:none;color:inherit;font:inherit;text-align:start;white-space:normal;overflow-wrap:anywhere;cursor:pointer;}
 .cast-device-toggle::after {content:"";position:absolute;inset:-2px auto -2px 0;width:calc(100% - var(--cast-connect-width, 96px));border-radius:12px;}

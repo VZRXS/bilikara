@@ -7774,12 +7774,11 @@ function setRemoteIconVisibility(button, attribute, visibleValue) {
 // the composited picture) cannot follow pitch and delay. The controls are
 // disabled and the help beside them says why.
 function renderRemoteDspAvailability(panel, helpKey) {
-  const output = state.data?.media_output;
-  const unavailable = output?.target === "purek" && !["L1", "L2"].includes(output.pipeline_level);
+  const reason = globalThis.BilikaraMediaOutput?.dspUnavailable?.(state.data?.media_output);
+  const unavailable = Boolean(reason);
   const help = panel.querySelector(".remote-setting-header .remote-tooltip-bubble");
   if (!help) return unavailable;
-  const key = !unavailable ? helpKey
-    : output.pipeline_reason === "long_gop" ? "mediaOutput.dspUnavailableSource" : "mediaOutput.dspUnavailable";
+  const key = reason || helpKey;
   if (help.dataset.i18n !== key) {
     help.dataset.i18n = key;
     setTextContent(help, key);

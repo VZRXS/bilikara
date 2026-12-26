@@ -582,7 +582,7 @@
       video.play().catch((error) => {
         // pause(), a new scene and a stale Host clock can retire an unfinished
         // WebKit play promise. Its rejection is not an autoplay policy failure.
-        if (error?.name === "AbortError" || state.video !== video || state.failedClosed
+        if (error?.name === "AbortError" || state.video !== video || state.failedClosed || video.error
           || !video.paused || state.clock?.paused
           || Date.now() - state.lastMasterAt > sync.maxClockAgeMs) return;
         setError(t("controller.autoplayBlocked"), "controller.autoplayBlocked");
@@ -723,6 +723,8 @@
   }
 
   function mountScene(scene) {
+    // An error stays with its program: the Host repeats its state several times a second.
+    setError("");
     if (scene.nativeSurface) {
       mountNativeSurface(scene);
       return;
@@ -763,8 +765,9 @@
     video.addEventListener("resize", () => syncVideoAspect(video));
     video.addEventListener("loadedmetadata", applyClock);
     video.addEventListener("canplay", applyClock);
+    video.addEventListener("playing", () => { if (state.video === video) setError(""); });
     video.addEventListener("seeked", () => finishClockSeek(video));
-    video.addEventListener("error", () => setError(t("controller.outputVideoFailed"), "controller.outputVideoFailed"));
+    video.addEventListener("error", () => { if (state.video === video) setError(t("controller.outputVideoFailed"), "controller.outputVideoFailed"); });
     state.video = video;
     preserveOverlayAndReplace(video);
     observeVideoGeometry(video);
@@ -832,7 +835,6 @@
       state.actionFeedbackKey = actionFeedbackKey;
       actionFeedback.show(candidate.payload?.actionFeedback);
     }
-    if (elements.error.textContent || !elements.error.classList.contains("hidden")) setError("");
     if (shouldMount) {
       mountScene(nextScene);
     } else {
@@ -928,6 +930,7 @@
       return;
     }
     setRemoteQrPinned(false);
+    setError("");
     elements.exit.disabled = true;
     elements.exit.setAttribute("aria-busy", "true");
     try {

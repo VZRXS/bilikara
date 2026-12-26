@@ -800,8 +800,9 @@ test('iOS Settings edge-back uses the existing route, preserves drafts and ignor
 for (const platform of ['desktop', 'android', 'ios']) test(`${platform} display discovery distinguishes unsupported, empty, busy, failed and mirroring states`,
   {skip:unavailable,timeout:90000}, async t => {
     const {page} = await open(t, platform);
-    const list = page.locator('#presentation-display-list');
+    const list = page.locator('#presentation-display-list'), outlined = () => list.evaluate(node => getComputedStyle(node).borderTopColor !== 'rgba(0, 0, 0, 0)');
     assert.equal(await list.getAttribute('data-discovery-status'), 'unsupported');
+    assert.equal(await outlined(), false, 'guidance alone has no outline');
     assert.ok((await list.textContent()).trim().length > 10, 'unsupported UI must not be blank');
     assert.equal(await page.locator('#presentation-refresh-button').isDisabled(), true);
     await page.evaluate(() => {
@@ -824,6 +825,8 @@ for (const platform of ['desktop', 'android', 'ios']) test(`${platform} display 
       }, {info, busy, error});
       assert.equal(await list.getAttribute('data-discovery-status'), expected);
       assert.ok((await list.textContent()).trim().length > 0);
+      assert.equal(await outlined(), info?.displays?.[0]?.id === 'mirror', expected);
+      if (expected === 'no_targets') assert.match(await list.textContent(), /extended mode, not mirrored, then refresh/, 'both steps are named');
       assert.equal(await page.locator('#presentation-output-button').isDisabled(), true);
     }
     await page.evaluate(() => {
@@ -834,6 +837,7 @@ for (const platform of ['desktop', 'android', 'ios']) test(`${platform} display 
     });
     assert.equal(await list.getAttribute('data-discovery-status'), 'available');
     assert.equal(await list.locator('[data-presentation-display-id="external"]').count(), 1);
+    assert.equal(await outlined(), true);
   });
 async function screenshot(page,name) {
   if (!process.env.BILIKARA_MOBILE_UI_EVIDENCE) return;

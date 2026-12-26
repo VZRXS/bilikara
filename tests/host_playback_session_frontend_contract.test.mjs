@@ -65,6 +65,7 @@ const state = {
 const messages = [];
 const requests = [];
 const responses = [];
+const networkOutputOwnsPlayback = () => false;
 let reconciliations = 0;
 let renders = 0;
 let retryBusyObservations = 0;

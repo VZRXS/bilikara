@@ -4746,6 +4746,7 @@ body.remote-identity-modal-open {
   line-height: var(--text-help-line);
   overflow-wrap: anywhere;
 }
+.playback-sheet-output-notice.is-error { color: var(--danger-text, var(--red)); }
 .playback-sheet-output-notice[hidden] { display: none; }
 
 .playback-sheet-settings-card {

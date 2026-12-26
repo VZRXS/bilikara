@@ -38,8 +38,8 @@ async function open(t, width = 700, language = 'zh', hasTouch = true, share = fa
       snapshot: () => state, translate: key => { translations.push(key); return dictionary[language][key] || key; },
       externalScreenChanging: () => false, castBusy: () => false, closeExternalScreen: async () => {}, disconnect: async () => {},
       refresh: async () => controller.render(), error: message => errors.push(message),
-      post: async (path, payload) => { calls.push({ path, payload }); return new Promise(resolve => pending.set(path.split('/').at(-1), resolve)); },
-      getReport: async () => report,
+      post: async (path, payload) => { calls.push({ path, payload }); return new Promise((resolve, reject) => { pending.set(path.split('/').at(-1), resolve); rejections.set(path.split('/').at(-1), reject); }); },
+      getReport: async () => { fixture.reads += 1; const {report, unreadable} = fixture; await fixture.reading; if (unreadable) throw new Error('private native detail'); return report; },
       saveReport: !save ? null : () => new Promise((resolve, reject) => { rejections.set('save', reject); pending.set('save', result => { saved = result !== 'cancelled'; resolve(result || 'saved'); }); }),
       shareReport: share ? anchor => new Promise((resolve,reject) => {
         calls.push({share:true,anchored:anchor===document.querySelector('[data-test-share]')});
@@ -47,7 +47,7 @@ async function open(t, width = 700, language = 'zh', hasTouch = true, share = fa
       }) : null,
     });
     document.querySelector('[data-cast-compatibility-test]').addEventListener('click', event => controller.open(event.currentTarget, 'one'));
-    window.fixture = { state, calls, errors, report, translations, video: document.querySelector('video'),
+    window.fixture = { state, calls, errors, report, reads: 0, unreadable: false, translations, video: document.querySelector('video'),
       update(test) { Object.assign(state.cast.self_test, test); controller.render(); },
       resolve(action, result) { const resolve = pending.get(action); if (!resolve) throw new Error(`Not pending: ${action}`); pending.delete(action); resolve(result); },
       reject(action) { rejections.get(action)(new Error('private native detail')); },
@@ -271,6 +271,175 @@ test('device-row self-test reuses its prepared renderer without a second QR auth
   await page.evaluate(() => fixture.resolve('start'));
   await page.waitForFunction(() => !document.querySelector('[data-test-start]').hasAttribute('aria-busy'));
   assert.equal(await page.locator('[data-test-start]').isDisabled(), false);
+});
+
+test('a finished test belongs to its receiver and never shows under another one', async t => {
+  const page = await open(t);
+  await page.evaluate(() => { fixture.state.cast.renderers.push({device_key: 'two', label: 'Bedroom'}); fixture.state.cast.selected = 'one';
+    fixture.update({generation: 1, running: true, stage: 's1'});
+    // Another receiver was connected since: the Host says which one it tested.
+    fixture.update({running: false, report_available: true, device_key: 'one'}); fixture.state.cast.selected = 'two'; fixture.update({registration_attempted: true, purek_room_unmatched: true}); });
+  await page.waitForFunction(() => document.querySelector('[data-test-summary]').textContent === 'Safe diagnostic summary');
+  const context = () => page.locator('[data-test-registration], [data-test-room]').evaluateAll(all => all.map(node => !node.hidden));
+  assert.deepEqual(await context(), [true, true]);
+  const seen = () => page.evaluate(() => ({summary: document.querySelector('[data-test-summary]').hidden, result: document.querySelector('[data-test-result]').textContent !== '',
+    copy: document.querySelector('[data-test-copy]').hidden, status: document.querySelector('[data-test-status]').textContent, start: document.querySelector('[data-test-start]').textContent}));
+  const text = key => dictionary.zh[`cast.test.${key}`];
+  const finished = {summary: false, result: true, copy: false, status: text('complete'), start: text('retest')};
+  assert.deepEqual(await seen(), finished);
+  await page.locator('[data-test-device]').selectOption('two');
+  assert.deepEqual(await seen(), {summary: true, result: false, copy: true, status: text('ready'), start: text('start')});
+  assert.deepEqual(await context(), [false, false], 'nor what happened during its test');
+  await page.locator('[data-test-device]').selectOption('one');
+  assert.deepEqual(await seen(), finished);
+  // A start that is refused leaves the result with the receiver it came from.
+  await page.locator('[data-test-device]').selectOption('two');
+  await page.locator('[data-test-start]').click(); await page.waitForFunction(() => fixture.calls.length === 1);
+  await page.evaluate(() => fixture.reject('start')); await page.waitForFunction(() => !document.querySelector('[data-test-start]').hasAttribute('aria-busy'));
+  assert.deepEqual(await seen(), {summary: true, result: false, copy: true, status: text('ready'), start: text('start')});
+  await page.locator('[data-test-device]').selectOption('one');
+  assert.deepEqual(await seen(), finished);
+});
+
+const lastResult = page => page.evaluate(() => ({summary: document.querySelector('[data-test-summary]').textContent, copy: !document.querySelector('[data-test-copy]').hidden,
+  tip: document.querySelector('[data-test-export-status]').textContent, start: document.querySelector('[data-test-start]').textContent}));
+const settledStart = page => page.waitForFunction(() => !document.querySelector('[data-test-start]').hasAttribute('aria-busy'));
+const testText = key => dictionary.zh[`cast.test.${key}`];
+
+test('a test whose start reply was lost never shows or copies the one before', async t => {
+  const page = await open(t);
+  const finish = () => page.evaluate(() => fixture.update({running: false, report_available: true}));
+  await page.evaluate(() => { fixture.state.cast.renderers.push({device_key: 'two', label: 'Bedroom'});
+    fixture.report = {...fixture.report, text: 'Living room report'};
+    fixture.update({generation: 1, running: true, device_key: 'one'}); });
+  await finish(); await page.waitForFunction(() => document.querySelector('[data-test-summary]').textContent === 'Living room report');
+  await page.locator('[data-test-copy]').click(); await page.evaluate(() => fixture.resolve('copy'));
+  await page.waitForFunction(() => document.querySelector('[data-test-export-status]').textContent);
+  assert.equal(await page.evaluate(() => fixture.copied().split('\n')[0]), 'Living room report');
+  // The Host began the next test, and its answer never arrived.
+  await page.locator('[data-test-device]').selectOption('two'); await page.locator('[data-test-start]').click();
+  await page.waitForFunction(() => fixture.calls.length === 1);
+  await page.evaluate(() => { fixture.report = {...fixture.report, text: 'Bedroom report'}; fixture.unreadable = true;
+    fixture.update({generation: 2, running: true, report_available: false, device_key: 'two'}); fixture.reject('start'); });
+  await settledStart(page); await finish(); await page.waitForFunction(() => fixture.errors.length === 2 && fixture.reads === 2);
+  assert.deepEqual(await lastResult(page), {summary: '', copy: true, tip: '', start: testText('retest')});
+  await page.locator('[data-test-copy]').click();
+  await page.waitForFunction(text => document.querySelector('[data-test-export-status]').textContent === text, testText('copyFailed'));
+  assert.equal(await page.evaluate(() => fixture.copied().split('\n')[0]), 'Living room report', 'nothing was copied since');
+  // Another test began while the report was read once more: it is not handed on.
+  await page.evaluate(() => { fixture.unreadable = false; fixture.reading = new Promise(resolve => { fixture.release = resolve; }); });
+  await page.locator('[data-test-copy]').click(); await page.waitForFunction(() => fixture.reads === 4);
+  await page.evaluate(() => { fixture.update({generation: 3, running: true, report_available: false}); fixture.release(); });
+  await page.waitForFunction(() => !document.querySelector('[data-test-copy]').hasAttribute('aria-busy'));
+  assert.equal(await page.evaluate(() => fixture.copied().split('\n')[0]), 'Living room report');
+  // That one cannot be read either; the next visit asks again.
+  await page.evaluate(() => { fixture.unreadable = true; }); await finish(); await page.waitForFunction(() => fixture.reads === 5 && fixture.errors.length === 3);
+  assert.deepEqual(await lastResult(page), {summary: '', copy: true, tip: '', start: testText('retest')});
+  await page.locator('[data-test-close]').click(); await page.evaluate(() => { fixture.unreadable = false; fixture.state.cast.selected = 'two'; });
+  await page.locator('[data-cast-compatibility-test]').click();
+  await page.locator('[data-test-device]').selectOption('two');
+  await page.waitForFunction(() => document.querySelector('[data-test-summary]').textContent === 'Bedroom report');
+});
+
+test('a search that found no receiver keeps its result apart from the receivers', async t => {
+  const page = await open(t);
+  const choose = value => page.locator('[data-test-device]').selectOption(value);
+  const run = async (generation, device_key) => {
+    await choose(''); await page.locator('[data-test-start]').click(); await page.waitForFunction(count => fixture.calls.length === count, generation);
+    await page.evaluate(([generation, device_key]) => { fixture.update({generation, running: true, report_available: false, device_key: null}); fixture.resolve('start', {}); fixture.found = device_key; }, [generation, device_key]);
+    await settledStart(page);
+    await page.evaluate(() => fixture.update({running: false, report_available: true, device_key: fixture.found}));
+    await page.waitForFunction(() => document.querySelector('[data-test-summary]').textContent);
+  };
+  const shown = {summary: 'Safe diagnostic summary', copy: true, tip: '', start: testText('retest')}, none = {summary: '', copy: false, tip: '', start: testText('start')};
+  await page.evaluate(() => { fixture.state.cast.renderers.push({device_key: 'two', label: 'Bedroom'}); fixture.update({generation: 0}); });
+  await run(1, null);
+  assert.deepEqual(await lastResult(page), shown, 'no receiver');
+  await choose('two'); assert.deepEqual(await lastResult(page), none);
+  await choose(''); assert.deepEqual(await lastResult(page), shown);
+  await page.locator('[data-test-copy]').click(); assert.equal(await page.evaluate(() => fixture.copied().split('\n')[0]), 'Safe diagnostic summary');
+  await page.evaluate(() => fixture.resolve('copy')); await page.waitForFunction(() => document.querySelector('[data-test-export-status]').textContent);
+  await run(2, 'two');
+  assert.deepEqual(await lastResult(page), shown, 'found one');
+  await choose('two'); assert.deepEqual(await lastResult(page), shown);
+  await choose('one'); assert.deepEqual(await lastResult(page), none);
+});
+
+test('a result that names no receiver never shows under one', async t => {
+  const page = await open(t);
+  const choose = value => page.locator('[data-test-device]').selectOption(value);
+  const shown = {summary: 'NO TARGET', copy: true, tip: '', start: testText('retest')}, none = {summary: '', copy: false, tip: '', start: testText('start')};
+  await page.evaluate(() => { fixture.report = {...fixture.report, text: 'NO TARGET'}; fixture.state.cast.renderers.push({device_key: 'two', label: 'Bedroom'});
+    fixture.update({generation: 1, running: false, report_available: false, device_key: null}); });
+  // The search found none, and the page never heard that its start was accepted.
+  await choose(''); await page.locator('[data-test-start]').click(); await page.waitForFunction(() => fixture.calls.length === 1);
+  await page.evaluate(() => { fixture.update({generation: 2, running: true}); fixture.reject('start'); });
+  await settledStart(page); await page.evaluate(() => fixture.update({running: false, report_available: true}));
+  await page.waitForFunction(() => document.querySelector('[data-test-summary]').textContent === 'NO TARGET');
+  for (const device of ['one', 'two']) { await choose(device); assert.deepEqual(await lastResult(page), none, device); }
+  await choose(''); assert.deepEqual(await lastResult(page), shown);
+  // Opened from a receiver's own row, too.
+  await page.locator('[data-test-close]').click(); await page.locator('[data-cast-compatibility-test]').click();
+  assert.equal(await page.locator('[data-test-device]').inputValue(), 'one'); assert.deepEqual(await lastResult(page), none);
+});
+
+for (const says of [true, false]) test(`a page opened after the test ${says ? 'keeps a result without a receiver to the search' : 'still shows the result of a Host that names no receiver'}`, async t => {
+  const page = await open(t);
+  await page.locator('[data-test-close]').click();
+  await page.evaluate(says => { fixture.report = {...fixture.report, text: 'NO TARGET'};
+    fixture.update({generation: 2, running: false, report_available: true, ...(says ? {device_key: null} : {})}); }, says);
+  await page.locator('[data-cast-compatibility-test]').click(); await page.waitForFunction(() => fixture.reads === 1);
+  const shown = {summary: 'NO TARGET', copy: true, tip: '', start: testText('retest')};
+  assert.equal(await page.locator('[data-test-device]').inputValue(), 'one');
+  assert.deepEqual(await lastResult(page), says ? {summary: '', copy: false, tip: '', start: testText('start')} : shown);
+  await page.locator('[data-test-device]').selectOption(''); assert.deepEqual(await lastResult(page), shown);
+});
+
+for (const language of ['zh', 'en', 'ja']) test(`a start this machine refused never reads as ready ${language}`, async t => {
+  const page = await open(t, 700, language);
+  const status = async value => { if (value !== undefined) await page.locator('[data-test-device]').selectOption(value);
+    return page.locator('[data-test-status]').innerText(); };
+  const text = key => dictionary[language][`cast.test.${key}`];
+  // An ordinary cast that failed the same way has not refused a test.
+  await page.evaluate(() => { fixture.state.cast.error_code = 'cast_platform_unavailable'; fixture.update({generation: 0, running: false, stage: null, report_available: false}); });
+  assert.equal(await status('one'), text('ready'));
+  await page.evaluate(() => fixture.update({generation: 1, running: false, stage: null, report_available: true, device_key: null}));
+  assert.equal(await page.locator('[data-test-platform]').innerText(), dictionary[language]['cast.error.cast_platform_unavailable']);
+  for (const device of ['one', '']) assert.equal(await status(device), text('notStarted'), device);
+  // Without the error a receiver starts from nothing again.
+  await page.evaluate(() => { fixture.state.cast.error_code = null; fixture.update({}); });
+  assert.equal(await status('one'), text('ready')); assert.equal(await status(''), text('notStarted'));
+  await page.evaluate(() => fixture.update({stage: 's7'})); assert.equal(await status(''), text('complete'));
+});
+
+test('a report that could not be read is asked for again on the next visit', async t => {
+  const page = await open(t);
+  await page.evaluate(() => { fixture.unreadable = true; fixture.state.cast.selected = 'one';
+    fixture.update({generation: 1, running: true, stage: 's1'}); fixture.update({running: false, report_available: true}); });
+  await page.waitForFunction(() => fixture.errors.length === 1);
+  await page.evaluate(() => { fixture.update({}); fixture.update({}); });
+  assert.equal(await page.evaluate(() => fixture.reads), 1, 'an open dialog does not keep asking');
+  await page.locator('[data-test-close]').click();
+  await page.evaluate(() => { fixture.unreadable = false; }); await page.locator('[data-cast-compatibility-test]').click();
+  await page.waitForFunction(() => document.querySelector('[data-test-summary]').textContent === 'Safe diagnostic summary');
+});
+
+test('a receiver says whether its results last, and a hidden question is not answered', async t => {
+  const page = await open(t);
+  await page.evaluate(() => { fixture.state.cast.renderers[0].preferences_persisted = true; fixture.state.cast.renderers.push({device_key: 'two', label: 'Bedroom', preferences_persisted: false}); fixture.update({}); });
+  const note = page.locator('[data-test-retention]');
+  assert.equal(await note.innerText(), dictionary.zh['cast.test.retained']);
+  await page.locator('[data-test-device]').selectOption('two'); assert.equal(await note.innerText(), dictionary.zh['cast.test.thisRun']);
+  await page.locator('[data-test-device]').selectOption(''); assert.equal(await note.isVisible(), false);
+  // A result that could not be saved is not promised for next time.
+  await page.locator('[data-test-device]').selectOption('one');
+  await page.evaluate(() => fixture.update({generation: 1, report_available: true, device_key: 'one', preferences_persisted: false}));
+  assert.equal(await note.isVisible(), false);
+  await page.evaluate(() => fixture.update({preferences_persisted: true})); assert.equal(await note.isVisible(), true);
+  await page.evaluate(() => fixture.update({ generation: 1, running: true, stage: 's6', cell: 'file_a', question_id: 4, question: true, ask_sync: true }));
+  for (const [name, value] of [['video', 'normal'], ['audio', 'yes'], ['synchronized', 'no'], ['video', 'black']]) await page.locator(`input[name="cast-test-${name}"][value="${value}"]`).check();
+  await page.locator('[data-test-submit]').click();
+  assert.deepEqual(await page.evaluate(() => fixture.calls.at(-1).payload.answers), { video: 'black', audio: 'yes', synchronized: 'unanswered' });
 });
 
 test('a connection-only self-test explains why it never played media', async t => {

@@ -580,8 +580,9 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - Turning the output off keeps connection, platform lease and Pure K registration and restores local
   playback. Only Disconnect releases them.
 - The state line says one thing: what the output does, or else the connection. The player page and Remote's
-  playback sheet show a line only while output waits, recovers, is held or fails. Clear a passing error when
-  menu or dialog closes or the device changes.
+  playback sheet show a line only while output waits, recovers, is held or fails. While a TV does not answer
+  it says where the song plays now. A request that failed is not told as a stopped output. Clear a passing
+  error when menu or dialog closes or the device changes.
 - The device dialog (`#cast-modal`) has two views, Devices and Scan QR code. It opens in the one used last;
   a connection that begins moves to the list. The camera runs only in the scan view. On every client its preview
   zooms with two fingers or the pill at its lower edge, and the corner button lets it fill the screen without a new
@@ -589,6 +590,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
   views stand still, only the body scrolls, and nothing of the menu is repeated here.
 - A found device can be connected at once: the search stops, found rows stay, and the button keeps its busy
   state through later lists until the authoritative final snapshot.
+- The confirmation that a link belongs to this venue holds for one address. A new address, a scan or opening
+  the dialog again asks again.
 - After a revision conflict a preference is sent again once, and only if device and action are still valid.
 - One device at a time shows its options, each with Automatic first and by default. A choice that failed or
   is too slow for this machine stays selectable; one line says why and offers "Use anyway". A running output
@@ -601,15 +604,16 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - The compatibility test opens from its device row only while the snapshot has `cast.self_test`. It has no
   second Pure K input: it uses the prepared room of its row and shows a mismatch instead of retrying in
   silence.
+- A test result belongs to one test and to the receiver it names; another receiver starts from nothing.
 - `retain_room: true` keeps only a room the Host has authorized, with normal release and registration.
   Disconnect discards unconnected assistance candidates before the room generation advances, so an old one
   never clears a newer room; a completed one is an ordinary connection.
 - The check of this machine has its own row in Settings and needs neither receiver nor Pure K. It uses the
   real pipeline and the local or audience output; where that is missing it says unavailable and local Web
   playback stays.
-- While a receiver plays without the L1 or L2 pipeline (`media_output.pipeline_level`), pitch and delay are
-  disabled on Host and Remote, with the reason in their help and as their description. Never infer the level
-  from receiver metadata.
+- While a receiver plays without the L1 or L2 pipeline (`media_output.pipeline_level`), pitch, delay and the
+  way a delay is applied are disabled on Host and Remote, with the reason in their help and as their
+  description. Never infer the level from receiver metadata.
 - A change of pitch or delay reaches the receiver two seconds later or more; do not present it as immediate.
   With file delivery the file is made again: show `media_output.file_regenerating` as pending and confirm
   when the receiver has resumed (see `docs/cast-media-output.md`).

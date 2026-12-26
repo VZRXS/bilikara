@@ -152,6 +152,11 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
       return Math.abs(row.left-heading.left)<1 && Math.abs(row.right-heading.right)<1;
     };
     assert.equal(await notice.evaluate(spansHeading),true,'the notice spans both Host heading columns');
+    const color=(node,value)=>node.evaluate((n,value)=>{n.style.color=value;const color=getComputedStyle(n).color;n.style.color='';return color;},value);
+    assert.equal(await color(notice,''),await color(notice,'var(--accent-text)'));
+    await page.evaluate(()=>{window.regenerating=state.data.media_output;state.data.media_output={...regenerating,status:'error',last_error:'cast_failed'};render();});
+    assert.equal(await color(notice,''),await color(notice,'var(--danger-text)'),'a failure uses the error color');
+    await page.evaluate(()=>{state.data.media_output=regenerating;render();});
     const pause=stage.locator('#presentation-host-play'),beforePause=commands.length;
     gate=new Promise(resolve=>release=resolve);
     await pause.click();assert.equal(await pause.isDisabled(),true);assert.equal(await pause.getAttribute('aria-busy'),'true');
@@ -222,7 +227,7 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
         const accepted=await remote.evaluate(({source,projected})=>{
           const next=structuredClone(source==='public'?projected:state.data);
           next.state_revision=Math.max(currentStateRevision(),currentStateRevision(next))+1;
-          next.media_output={...next.media_output,schema_version:1,target:'purek',status:'streaming',can_manage:false,authorized:true,qualified:false,offset_mode:'splice',desired_playing:true,position:4,duration:120,busy:false,measured_adjust_latency_ms:450};
+          next.media_output={...next.media_output,schema_version:1,target:'purek',status:'streaming',pipeline_level:'L1',can_manage:false,authorized:true,qualified:false,offset_mode:'splice',desired_playing:true,position:4,duration:120,busy:false,measured_adjust_latency_ms:450};
           next.player_status={item_id:next.current_item.id,playback_generation:next.playback_generation,is_paused:false,current_time:4,duration:120};
           const accepted=applyStateSnapshot(next);
           render();
@@ -272,11 +277,12 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
         assert.equal(await notice.isVisible(),false,'ordinary casting adds nothing to the drawer');
         assert.equal(await remote.locator('#playback-sheet [data-media-output="remote"]').count(),0);
         assert.equal(await remote.locator('#remote-av-sync-panel').evaluate(n=>getComputedStyle(n).borderTopWidth),'0px','AV delay stays the first drawer section while casting');
-        for(const [patch,key] of [[{file_regenerating:true},'mediaOutput.fileRegenerating'],[{room_handoff:{state:'yielded',can_yield:false,can_resume:false,error_code:null}},'cast.handoff.state.yielded'],[{status:'error',last_error:'cast_failed'},'mediaOutput.status.error']]) {
+        for(const [patch,key] of [[{file_regenerating:true},'mediaOutput.fileRegenerating'],[{room_handoff:{state:'yielded',can_yield:false,can_resume:false,error_code:null}},'cast.handoff.state.yielded'],[{status:'error',last_error:'cast_failed'},'mediaOutput.status.error'],[{status:'unsupported'},'mediaOutput.status.unsupported']]) {
           const message=await remote.evaluate(({patch,key})=>{window.ordinaryOutput=state.data.media_output;state.data.media_output={...ordinaryOutput,...patch};render();return t(key);},{patch,key});
           assert.equal(await notice.textContent(),message,'the drawer explains held, pending or failed output in one line');
           assert.equal(await notice.isVisible(),true);
-          await remote.evaluate(()=>{state.data.media_output=ordinaryOutput;render();});
+          assert.equal(await notice.evaluate(n=>getComputedStyle(n).color===getComputedStyle(document.documentElement.appendChild(Object.assign(document.createElement('i'),{id:'danger-probe',style:'color:var(--danger-text)'}))).color),Boolean(patch.status),'only a failure uses the error color');
+          await remote.evaluate(()=>{document.getElementById('danger-probe').remove();state.data.media_output=ordinaryOutput;render();});
           assert.equal(await notice.isVisible(),false);
         }
         await remote.setViewportSize({width:812,height:375});

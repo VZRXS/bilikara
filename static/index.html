@@ -2304,7 +2304,7 @@
     <p id="cast-recovery-note" class="cast-recovery-note"></p>
     <div id="cast-recovery-actions" class="android-remote-actions cast-recovery-actions">
       <button type="button" class="toolbar-button cast-action" id="cast-recovery-retry" data-i18n="cast.retryNow">立即重试</button>
-      <button type="button" class="toolbar-button cast-action cast-primary" id="cast-recovery-local" data-i18n="castRecovery.local">断开并改回本机播放</button>
+      <button type="button" class="toolbar-button cast-action cast-primary" id="cast-recovery-local" data-i18n="castRecovery.local">断开投屏，在本机播放</button>
     </div>
   </dialog>
   <dialog id="android-remote-dialog" class="history-export-dialog" aria-labelledby="android-remote-title">
@@ -2355,6 +2355,7 @@
             <p id="cast-status" role="status" aria-live="polite"></p>
             <p id="cast-empty" data-i18n="cast.empty"></p>
             <button type="button" class="toolbar-button panel-header-pill" id="cast-discover" data-i18n="cast.discover">查找设备</button>
+            <button type="button" class="toolbar-button panel-header-pill" id="cast-cancel-operation" data-i18n="common.cancel" hidden>取消</button>
           </div>
           <div class="cast-assistance-actions" id="cast-wait-actions" hidden>
             <button type="button" class="toolbar-button cast-action" id="cast-wait-reconnect" data-i18n="cast.retryNow"></button>
@@ -2368,7 +2369,6 @@
           <button type="button" class="toolbar-button cast-action" id="cast-detect-wifi" data-i18n="network.sameSsid.detect" hidden></button>
           <button type="button" class="toolbar-button cast-action" id="cast-open-location" data-i18n="network.openLocationSettings" hidden></button>
           <button type="button" class="toolbar-button cast-action" id="cast-open-wifi" data-i18n="network.openWifiSettings" hidden></button>
-          <button type="button" class="toolbar-button cast-action" id="cast-cancel-operation" data-i18n="common.cancel" hidden>取消</button>
         </section>
         <section id="ktv-host-assistance" aria-labelledby="ktv-host-heading">
           <div class="cast-room-line">
@@ -2405,6 +2405,7 @@
           <input id="ktv-host-authorization-url" class="host-text-input" readonly autocomplete="off" spellcheck="false" data-i18n-aria-label="ktv.authorizationLink" hidden>
           <button type="button" class="toolbar-button cast-action" id="ktv-host-copy-authorization" data-i18n="purek.authorize" hidden>复制微信授权链接</button>
         </div>
+        <p id="cast-error" role="alert" hidden></p>
         <details class="disclosure-row cast-dlna-entry" id="cast-dlna-entry">
           <summary tabindex="0" data-i18n="cast.manualAddress">手动输入设备地址或扫码链接</summary>
           <form id="cast-dlna-form">
@@ -2430,7 +2431,6 @@
           </div>
           <div id="cast-media-controls" hidden><div data-media-output="room" hidden></div></div>
         </div>
-        <p id="cast-error" role="alert" hidden></p>
       </div>
       <div class="selection-modal-actions cast-modal-actions">
         <button type="button" class="toolbar-button cast-action" id="cast-cancel" data-i18n="common.cancel">取消</button>

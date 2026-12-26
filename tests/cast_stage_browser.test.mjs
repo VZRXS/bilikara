@@ -275,3 +275,18 @@ test('the list shows as many songs as fit, whole, and titles of two lines keep t
   }
   await page.close();
 });
+
+// The Host repeats its state every 250 ms; the reason for a black display went with the next one.
+test('a video that fails on the Audience says so until another song takes its place', {timeout: 60_000}, async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await audience(browser), error = page.locator('#controller-error');
+  const song = {theme: 'dark', title: '曲', currentItemIdentity: 'broken', videoUrl: '/media/missing.mp4'};
+  await page.send(song);
+  await error.waitFor();
+  for (let repeat = 0; repeat < 4; repeat++) await page.send(song);
+  const words = JSON.parse(await readFile(new URL('i18n.json', root), 'utf8')).languages.zh;
+  assert.equal(await error.textContent(), words['controller.outputVideoFailed']);
+  await page.send({...song, currentItemIdentity: 'next', videoUrl: ''});
+  await error.waitFor({state: 'hidden'});
+});

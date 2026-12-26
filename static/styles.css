@@ -5726,6 +5726,9 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   border-radius: 14px;
 }
 
+/* Guidance alone is plain text; the outline belongs to the display rows. */
+.presentation-display-list.is-empty { border-color: transparent; }
+
 /* The physical rectangles are the buttons. Inset the paint, never the target. */
 .presentation-display-map:not([hidden]) {
   display: grid;
@@ -5906,6 +5909,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   color: var(--muted);
   font-size: var(--text-help);
   text-align: center;
+  text-wrap: balance;
 }
 
 body.is-presentation-stage-only {
@@ -10037,10 +10041,6 @@ body[data-tauri-platform="linux"] .app-shell {
     padding: 10px 12px;
   }
 
-:root[data-host-columns="compact"] .left-column .panel-head {
-    min-height: 42px;
-  }
-
 :root[data-host-columns="compact"] .left-column .panel-head .section-tag {
     display: block;
   }
@@ -10206,7 +10206,8 @@ body.is-presentation-stage-only .left-column {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   grid-template-rows: auto auto;
-  min-height: 0;
+  /* Never below the title: the stage is measured from this height. */
+  min-height: auto;
   padding-right: 0;
 }
 
@@ -11741,6 +11742,18 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar .pre
 }
 html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar .presentation-output-panel .presentation-target-section {
   padding: 8px 14px 14px;
+}
+/* Enlarged display on a small phone: the edges and gaps give way so that both
+   titles keep one line beside their help. cast-ui.css does the same below. */
+@media (max-width: 340px) {
+  html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar .presentation-output-panel { --panel-inset: 10px; }
+  html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar .presentation-output-panel .presentation-panel-heading {
+    padding-inline: 10px;
+    gap: 8px;
+  }
+  html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar .presentation-output-panel .presentation-panel-heading-main { gap: 8px; }
+  html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar .presentation-output-panel .presentation-panel-label-row { gap: 0; }
+  html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar .presentation-output-panel .presentation-target-section { padding-inline: 10px; }
 }
 .topbar .presentation-output-panel .presentation-display-list {
   width: 100%;

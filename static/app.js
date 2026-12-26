@@ -2996,6 +2996,7 @@ function renderPresentationDisplayList() {
   // Without support there is nothing to choose; the line above says so already.
   const section = list.closest(".presentation-target-section");
   if (section) section.hidden = discovery === "unsupported";
+  list.classList.toggle("is-empty", !displays.length);
   const fragment = document.createDocumentFragment();
   for (const display of displays) {
     fragment.append(createPresentationDisplayOption(display));
@@ -3287,6 +3288,7 @@ function renderPresentationOutputControl() {
     displayBusy: state.presentationDisplayBusy,
     controlBusy: state.presentationControlBusy,
     networkOutput:networkOutputOwnsPlayback(),
+    phase: state.presentationSession.phase,
     identifiersBusy: state.presentationIdentifiersBusy,
     language: state.language,
   });
@@ -3325,7 +3327,8 @@ function renderPresentationOutputControl() {
     elements.presentationIdentifyButton.disabled = state.presentationIdentifiersBusy
       || state.presentationDisplayBusy
       || state.presentationControlBusy
-      || session.phase !== "inactive"
+      // The numbers need every window free: a cast's own renderer counts too.
+      || state.presentationSession.phase !== "inactive"
       || !(Array.isArray(state.presentationDisplayInfo?.displays)
         && state.presentationDisplayInfo.displays.some(display => display && (display.identifiable !== false || display.identificationRequiresConnection === true)));
     if (state.presentationIdentifiersBusy) {
@@ -17149,9 +17152,7 @@ function renderVolumeControls(playbackMode) {
 }
 
 function networkDspUnavailable() {
-  const output = state.data?.media_output;
-  // L1 (live, or regenerated files) and the composited L2 render pitch, delay and track.
-  return output?.target === "purek" && !["L1", "L2"].includes(output.pipeline_level);
+  return Boolean(globalThis.BilikaraMediaOutput?.dspUnavailable?.(state.data?.media_output));
 }
 
 function renderNetworkDspHelp(panel, helpId) {
@@ -17164,8 +17165,7 @@ function renderNetworkDspHelp(panel, helpId) {
   help.hidden = !unavailable && !fileDelivery;
   help.parentElement.querySelector("[data-network-dsp-default]").hidden = unavailable;
   // A refused source cannot be fixed by changing the delivery mode.
-  const reason = output?.pipeline_reason;
-  setTextContent(help, t(fileDelivery ? "mediaOutput.dspFileDelivery" : reason === "long_gop" ? "mediaOutput.dspUnavailableSource" : "mediaOutput.dspUnavailable"));
+  setTextContent(help, t(fileDelivery ? "mediaOutput.dspFileDelivery" : globalThis.BilikaraMediaOutput?.dspUnavailable?.(output) || "mediaOutput.dspUnavailable"));
   // Keep the positioned bubble associated only with its info trigger.
   // Disabled controls describe the reason itself, including while the bubble is closed.
   for (const control of panel.querySelectorAll("input,button:not(.cache-advanced-info-button)")) {
@@ -25875,7 +25875,8 @@ async function selectHostAudioVariant(nextVariantId) {
     return;
   }
 
-  const network = state.data?.media_output?.target === 'purek';
+  // This computer's own test plays through the output pipeline as well.
+  const network = networkOutputOwnsPlayback();
   if (network && ["switching", "pending", "file_required"].includes(state.data.media_output.audio_track_switch)) return;
   const playbackSession = state.hostPlaybackSession;
   const video = playbackSession?.video;

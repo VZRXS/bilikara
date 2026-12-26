@@ -423,7 +423,10 @@
     const reason=output?.composite_reason,lacking=output?.receiver_capabilities?.missing?.composited||[];
     const stored=preference.picture_automatic===false?barred(picture):"";
     let message="",act="";
-    if(wanted.has(key)){message=t(`cast.refused${barred(pick.value)}`,{value:pick.label});act="anyway";}
+    if(wanted.has(key)){
+      const names={picture:"cast.picture.",mode:"cast.mode."}[pick.name];
+      message=t(`cast.refused${barred(pick.value)}`,{value:names?t(names+pick.value):t("cast.frames.value",{count:pick.value})});act="anyway";
+    }
     else if(reason){message=t(`cast.compositeRefused.${reason}`);act=reason==="receiver_tested"?"anyway":["composite_unavailable","l1_unavailable"].includes(reason)?"":"retry";}
     else if(lacking.length)message=t("cast.capability.missingComposited").replace("{list}",lacking.map(name=>t(`cast.capability.${name}`)).join(" / "));
     else if(output?.composite_slower){message=t("cast.frames.slower");act=automatic.frame_rate?"":"retry-frames";}
@@ -451,8 +454,7 @@
     const row=select.closest("[data-cast-device]"),key=row?.dataset.castDevice,name=select.dataset.castChoice,option=select.selectedOptions[0];
     if(!row||select.disabled||!option)return;
     if(option.dataset.refused){
-      const names={picture:"cast.picture.",mode:"cast.mode."},value=select.value;
-      wanted.set(key,{name,value,label:names[name]?t(names[name]+value):t("cast.frames.value",{count:value})});
+      wanted.set(key,{name,value:select.value});
       paint();return;
     }
     wanted.delete(key);
@@ -468,7 +470,10 @@
     const rowBlocked=unavailable||castWorking()&&!discovering();
     // A manual connection can replace a network wait. Device settings cannot.
     const preferencesBlocked=rowBlocked||waitingForNetwork();
-    const discover=discoverButton;
+    const discover=discoverButton,cancel=byId("cast-cancel-operation"),focused=document.activeElement;
+    // Whoever moved on keeps their place.
+    if(resting&&focused!==document.body&&focused!==resting)resting=null;
+    const held=rowActions().find(node=>node===focused||node===resting);
     discover.disabled=Boolean(actions.has(discover)||unavailable||castWorking()||snapshot?.connected);
     discover.dataset.i18n=actions.has(discover)||discovering()?"cast.searching":
       value.discovery_outcome==="failed"?"cast.searchRetry":"cast.discover";
@@ -480,7 +485,6 @@
     mark.disabled=pending||actions.has(mark);
     text(mark,t(actions.has(mark)?"cast.working":"cast.markProblem"));
     paintSafer();
-    const cancel=byId("cast-cancel-operation");
     cancel.hidden=!listCancels();
     cancel.disabled=actions.has(cancel)||(value.phase==="recovering"&&!value.auto_reconnect);
     text(cancel,t(actions.has(cancel)?"cast.working":"common.cancel"));
@@ -491,7 +495,7 @@
     const output=state.data?.media_output;
     const waitKey=["song","cache","cache_failed"].includes(output?.waiting_reason)?`cast.waiting.${output.waiting_reason}`:"mediaOutput.status.waiting";
     const phaseKey=output?.status==="waiting"?waitKey:value.phase!=="active"?`cast.phase.${value.phase}`:!casting?"cast.connected":output.status==="paused"?"mediaOutput.status.paused":"cast.phase.active";
-    const statusText=value.auto_reconnect?t("cast.autoReconnect",value.auto_reconnect):value.error_code?castError(value.error_code):value.phase&&value.phase!=="idle"?t(phaseKey):"";
+    const statusText=globalThis.BilikaraMediaOutput?.lossText?.({...state.data,cast:value},t)||(value.error_code?castError(value.error_code):value.phase&&value.phase!=="idle"?t(phaseKey):"");
     if (!waitingForNetwork() || !Number.isFinite(value.waiting_network?.remaining_ms))
       text(status,waitingForNetwork()?t("cast.phase.waiting_network"):[statusText,hint].filter(Boolean).join(" · "));
     paintWaitingStatus();
@@ -505,10 +509,19 @@
     text(disconnect,t(actions.has(disconnect)?"cast.working":"cast.disconnect"));
     status.hidden=!status.textContent;
     // One line says how the list stands: progress or an error, else the count.
-    const listTitle=byId("cast-devices-title");
-    text(listTitle,devices.length?t("cast.foundCount",{count:devices.length}):t("cast.devices"));
-    listTitle.hidden=!devices.length||!status.hidden;
-    discover.hidden=Boolean(snapshot?.connected);
+    const listTitle=byId("cast-devices-title"),gated=Array.isArray(value.authorization_required)?value.authorization_required:[];
+    const found=devices.length+gated.length;
+    text(listTitle,found?t("cast.foundCount",{count:found}):t("cast.devices"));
+    listTitle.hidden=!found||!status.hidden;
+    // The row has one action: while something can be cancelled it is Cancel, and
+    // keyboard focus stays on whichever of the two is shown.
+    discover.hidden=Boolean(snapshot?.connected)||!cancel.hidden;
+    if(opened&&held){
+      // The one shown can still be waiting for its own request: it gets the keyboard when it is back.
+      const next=rowActions().find(node=>node.getClientRects().length)||held===focused&&byId("cast-close");
+      if(next.disabled)resting=next;
+      else if(next&&next!==focused){resting=null;next.focus({preventScroll:true});}
+    }
     const keys=new Set(devices.map(device=>device.device_key));
     for(const [key,row]of rows)if(!keys.has(key)){row.remove();rows.delete(key);}
     for(const device of devices){
@@ -592,7 +605,6 @@
       const thisRun=row.querySelector(".cast-this-run");
       text(thisRun,t("cast.optionsThisRun"));thisRun.hidden=device.preferences_persisted!==false;
     }
-    const gated=Array.isArray(value.authorization_required)?value.authorization_required:[];
     const gatedKeys=new Set(gated.map(device=>device.device_key));
     for(const [key,row]of gatedRows)if(!gatedKeys.has(key)){row.remove();gatedRows.delete(key);}
     for(const device of gated){
@@ -637,6 +649,17 @@
     const preview = result?.preview ?? result?.value?.replace(/[\u202a-\u202e\u2066-\u2069]/g, '').slice(0,240) ?? '';
     byId('ktv-host-qr-preview').textContent = result ? t(`qr.${result.kind}`, {preview}) : '';
   }
+  // The person confirms one address: another one asks again.
+  let confirmedAddress="";
+  // The room that is prepared, and the address it was typed as.
+  let prepared={room:"",address:""};
+  function addressConfirmed(){
+    const typed=byId("cast-dlna-url").value.trim();
+    return byId("cast-address-confirmed").checked&&(!typed||prepared.room===snapshot?.room_name&&prepared.address===typed);
+  }
+  function forgetConfirmation(){confirmedAddress="";byId("cast-address-confirmed").checked=false;}
+  byId("cast-address-confirmed").addEventListener("change",event=>{confirmedAddress=event.target.checked?byId("cast-dlna-url").value.trim():"";});
+  byId("cast-dlna-url").addEventListener("input",event=>{if(event.target.value.trim()!==confirmedAddress)forgetConfirmation();});
   async function handleQr(raw) {
     if (!opened || !mobile) return;
     const result = window.BilikaraKtvScanner.classify(raw);
@@ -664,21 +687,28 @@
   async function prepareLocal(raw,{manual=false}={}){
     if(!opened||(!mobile&&!manual)||active()||snapshot?.connected)return;
     const ticket=localLife;
+    // A scanned code is another address than the typed one.
+    if(!manual)forgetConfirmation();
     localPrepare=true;paint();
     try{
-      const prepared=await request("/api/purek/prepare",{url:raw});
+      const result=await request("/api/purek/prepare",{url:raw});
       if(ticket!==localLife||!opened)return;
-      officialOwner="";officialUrl=window.BilikaraKtvScanner.validOfficial(prepared.authorization_url)?prepared.authorization_url:"";
+      officialOwner="";officialUrl=window.BilikaraKtvScanner.validOfficial(result.authorization_url)?result.authorization_url:"";
       const value=await readState();
       if(ticket!==localLife||!opened){officialUrl="";return;}
       apply(value.purek);applyAssistance(value.ktv_assistance);
-      return prepared;
+      prepared={room:snapshot?.room_name,address:manual?raw:""};
+      // The scanned room replaces an address typed before.
+      if(!manual)byId("cast-dlna-url").value="";
+      return result;
     }finally{localPrepare=false;paint();}
   }
   function stale(value){return retiredEpochs.has(value?.state_epoch)||(value?.state_epoch===snapshot?.state_epoch&&Number.isSafeInteger(value?.revision)&&value.revision<snapshot?.revision);}
   function apply(value){
     if(stale(value))return;
     if(snapshot?.connected!==value?.connected||snapshot?.room_name!==value?.room_name||snapshot?.state_epoch!==value?.state_epoch){actionError="";storedShown=false;byId("cast-error").hidden=true;}
+    // Without a typed address the tick is for the room shown.
+    if(!confirmedAddress&&snapshot?.room_name!==value?.room_name)forgetConfirmation();
     if(snapshot?.state_epoch&&value?.state_epoch&&snapshot.state_epoch!==value.state_epoch){officialUrl="";officialOwner="";assistance={devices:[],session:null};retiredEpochs.add(snapshot.state_epoch);while(retiredEpochs.size>16)retiredEpochs.delete(retiredEpochs.values().next().value);}
     snapshot=value;if(state.data)state.data.purek=value;
   }
@@ -737,7 +767,7 @@
     byId("ktv-host-room-status").textContent=t(connected?"cast.connected":recovery?"ktv.recoveryAvailable":home?"purek.homeReady":snapshot?.room_name?"ktv.room.authorization_pending":"mediaOutput.status.notConnected");
     const reconnecting=Boolean(cast().auto_reconnect);
     const waiting=waitingForNetwork();
-    if (waiting) text(byId("ktv-host-room-status"), t("cast.phase.waiting_network"));
+    if (waiting || reconnecting) text(byId("ktv-host-room-status"), t(waiting ? "cast.phase.waiting_network" : "cast.phase.recovering"));
     const quickDisconnect = connected && !mobile && !reconnecting && !waiting;
     const entryKey=reconnecting?"cast.menuManage":canRetryNow()||canReconnectFresh()?"cast.reconnect":quickDisconnect?"cast.disconnect":connected||mobile&&snapshot?.room_name?"cast.menuManage":"cast.connect";
     byId("cast-output-manage").hidden = !quickDisconnect;
@@ -760,7 +790,7 @@
     byId("cast-device-list").hidden=scanning;
     for(const tab of modal.querySelectorAll("[data-cast-view]")){
       const active=tab.dataset.castView===view;
-      tab.setAttribute("aria-selected",String(active));tab.tabIndex=active?0:-1;
+      tab.setAttribute("aria-selected",String(active));tab.tabIndex=active?0:-1;tab.disabled=localPrepare;
       if(active)byId("cast-body").setAttribute("aria-labelledby",tab.id);
     }
     byId("cast-dialog-title").dataset.i18n=dialogKey;byId("cast-dialog-title").textContent=t(dialogKey);
@@ -885,17 +915,22 @@
     recordHostDiagnosticError(key,code);
     byId("cast-error").textContent=errorText(code,key);byId("cast-error").hidden=false;
   }
+  const rowActions=()=>[discoverButton,byId("cast-cancel-operation")];
+  // The button whose action runs. Disabled, it no longer holds the keyboard.
+  let resting=null;
   async function action(button,work,{cancel=false}={}){
     if(button.disabled||actions.has(button)||pending&&!cancel)return;
     actions.add(button);pending=foregroundPending();actionError="";byId("cast-error").hidden=true;
     const wasOpen=opened,focused=document.activeElement===button;
+    if(focused)resting=button;
     const disabled=button.disabled;button.disabled=true;button.setAttribute("aria-busy","true");paint();
     try{await work();}catch(error){
       if(error?.code==="cast_revision_conflict")try{await refresh();}catch{/* Retain the original actionable error. */}
       if(!wasOpen||opened)showError(error);
     }
-    finally{actions.delete(button);pending=foregroundPending();button.disabled=disabled;button.removeAttribute("aria-busy");paint();syncPresentation();
-      if(focused&&opened&&document.activeElement===document.body&&button.getClientRects().length)button.focus({preventScroll:true});}
+    finally{actions.delete(button);pending=foregroundPending();button.disabled=disabled;button.removeAttribute("aria-busy");paint();if(resting===button)resting=null;syncPresentation();
+      if(focused&&opened&&document.activeElement===document.body)
+        [button,...(rowActions().includes(button)?rowActions():[])].find(node=>node.getClientRects().length&&!node.disabled)?.focus({preventScroll:true});}
   }
   // The dialog opens where a device was looked for last time.
   const VIEW_KEY="bilikara.cast.view";
@@ -929,7 +964,7 @@
     stopScan();
     clearInterval(waitTimer);
     waitTimer = null;
-    gatedTarget="";officialUrl="";officialOwner="";byId("ktv-host-authorization-url").value="";actionError="";storedShown=false;byId("cast-error").hidden=true;closeCacheAdvancedInfo();opened=false;modal.classList.add("hidden");inert.forEach(([n,v])=>{n.inert=v;});inert=[];
+    gatedTarget="";officialUrl="";officialOwner="";forgetConfirmation();byId("ktv-host-authorization-url").value="";actionError="";storedShown=false;resting=null;byId("cast-error").hidden=true;closeCacheAdvancedInfo();opened=false;modal.classList.add("hidden");inert.forEach(([n,v])=>{n.inert=v;});inert=[];
     if(menuWaits&&!force){state.presentationSettingsOpen=true;syncPresentationPanelVisibility();}
     menuWaits=false;
     // What opened the dialog may be gone once a device is connected.
@@ -1033,7 +1068,7 @@
     const s=assistance.session,epoch=assistance.host_epoch;
     if(snapshot?.connected||!active()){
       if(snapshot?.connected)await disconnectConnected();
-      else await castAction("connect",{address_confirmed:byId("cast-address-confirmed").checked});
+      else await castAction("connect",{address_confirmed:addressConfirmed()});
       return;
     }
     const owner=`${epoch}:${s.request_id}`;

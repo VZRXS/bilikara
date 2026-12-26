@@ -978,6 +978,64 @@ fn self_test_start_rejects_stale_generation_and_second_authorization_input() {
     );
 }
 
+#[test]
+fn self_test_snapshot_names_the_receiver_it_is_about() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let receiver = Receiver::new();
+    let renderer = receiver.renderer();
+    let key = renderer_key(&renderer);
+    let named = || host.snapshot()["cast"]["self_test"]["device_key"].clone();
+    // The route counts an operation, which puts `cast` into the snapshot; the
+    // run below is called without it.
+    with_app(|app| {
+        app.native().cast.operation = 1;
+        Ok(())
+    })
+    .unwrap();
+    // The run finds its receiver itself, or none at all.
+    for (found, expected) in [(Some(renderer.clone()), json!(key)), (None, Value::Null)] {
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let (send, receive) = tokio::sync::mpsc::channel(1);
+        runtime().block_on(self_test::tests::run(
+            host.context.clone(),
+            found,
+            None,
+            cancel,
+            send,
+            receive,
+            self_test::runner::Timing {
+                scan_before: Duration::ZERO,
+                scan_chosen: Duration::ZERO,
+                scan_after: Duration::ZERO,
+                ..Default::default()
+            },
+        ));
+        assert_eq!(named(), expected);
+    }
+    // Chosen on the page: named from the start, and still after the end.
+    with_app(|app| {
+        app.native().cast.renderers = vec![renderer];
+        Ok(())
+    })
+    .unwrap();
+    host.post(
+        "/api/cast/self-test/start",
+        json!({"generation":1,"device_key":key}),
+    )
+    .unwrap();
+    assert_eq!(named(), json!(key));
+    host.post("/api/cast/self-test/cancel", json!({"generation":2}))
+        .unwrap();
+    wait_long(&host, "self-test cancellation", |s| {
+        s["cast"]["self_test"]["running"] == false && s["cast"]["owns_playback"] == false
+    });
+    assert_eq!(named(), json!(key));
+}
+
 /// Enable=1 registrations; the fixture logs Enable=0 releases as the same action.
 fn registrations(receiver: &Receiver) -> usize {
     let state = receiver.state.lock().unwrap();
