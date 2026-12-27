@@ -70,7 +70,7 @@ test('IOS-R2-04b retains actionable failure across progress, revisions and local
 test('IOS-R2-04b retry success clears local failure while server failures retain their existing owner',async()=>{
   const f=fixture();await f.fail();f.options.request=async()=>({});await f.fail();
   assert.equal(f.node('.media-output-error').hidden,true);
-  f.output({status:'error',last_error:'purek_output_codec'});
+  f.output({status:'error',last_error:'cast_output_codec'});
   assert.equal(f.node('.media-output-error').hidden,false);assert.equal(f.node('.media-output-error').textContent,'mediaOutput.codec');
   f.page.hidden=true;f.visibility();f.page.hidden=false;f.sync();
   assert.equal(f.node('.media-output-error').hidden,false,'navigation does not erase authoritative backend errors');
@@ -78,7 +78,7 @@ test('IOS-R2-04b retry success clears local failure while server failures retain
 
 test('a composited cast that passes over an unsupported song says why and offers no output retry',()=>{
   const f=fixture();
-  f.output({target:'purek',requested_target:'purek',status:'streaming',pipeline_level:'L2',last_error:'cast_media_unsupported_codec'});
+  f.output({target:'cast',requested_target:'cast',status:'streaming',pipeline_level:'L2',last_error:'cast_media_unsupported_codec'});
   assert.equal(f.node('.media-output-error').hidden,false);
   assert.equal(f.node('.media-output-error').textContent,'cast.error.cast_media_unsupported_codec');
   assert.equal(f.node('.media-output-retry').hidden,true,'the output itself goes on');
@@ -97,7 +97,7 @@ test('IOS-R2-04b a pending failure after closing/re-entering still reaches the t
   const f=fixture();let reject;f.options.request=()=>new Promise((_,r)=>{reject=r;});
   const toggle=f.node('.media-output-toggle');toggle.listeners.change();assert.equal(toggle.disabled,true);assert.equal(toggle.hasAttribute('aria-busy'),true);
   toggle.listeners.change();f.page.hidden=true;f.visibility();f.page.hidden=false;f.sync();
-  reject({code:'purek_output_backend_unavailable'});await new Promise(resolve=>setImmediate(resolve));
+  reject({code:'cast_output_backend_unavailable'});await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(f.errors,['mediaOutput.backendUnavailable']);assert.equal(toggle.disabled,false);assert.equal(toggle.hasAttribute('aria-busy'),false);
   assert.equal(f.node('.media-output-error').hidden,true);assert.notEqual(f.status(),'mediaOutput.actionFailed');
 });
@@ -140,7 +140,7 @@ test('R8 14.3 connected devices retain their original action and explicit output
   const toggle=f.node('.media-output-toggle');assert.equal(toggle.disabled,false);
   toggle.checked=true;await f.fail();
   assert.equal(requests.length,1);assert.equal(requests[0][0],'/api/player/output');
-  assert.equal(requests[0][1].target,'purek');assert.equal(requests[0][1].experimental,true);
+  assert.equal(requests[0][1].target,'cast');assert.equal(requests[0][1].experimental,true);
   assert.deepEqual(f.scans,[]);
 });
 
@@ -152,13 +152,13 @@ test('Remote keeps output visible while the receiver volume reports reconnecting
   assert.equal(f.status(),'mediaOutput.volumeReconnecting');
   assert.equal(f.node('.media-output-error').hidden,true);
   assert.equal(f.node('.media-output-targets').hidden,true);
-  f.output({receiver_volume:null,last_error:'purek_output_interrupted'});
+  f.output({receiver_volume:null,last_error:'cast_output_interrupted'});
   assert.equal(f.root.hidden,true,'generic interruption does not prove retries were exhausted');
 });
 
 test('the connected empty room shows the waiting status after natural EOF',()=>{
   const f=fixture();
-  f.output({target:'local',requested_target:'purek',authorized:true,status:'waiting',last_error:null});
+  f.output({target:'local',requested_target:'cast',authorized:true,status:'waiting',last_error:null});
   assert.equal(f.status(),'mediaOutput.status.waiting');
   assert.equal(f.node('.media-output-status').hidden,false);
   assert.equal(f.node('.media-output-error').hidden,true);
@@ -167,7 +167,7 @@ test('the connected empty room shows the waiting status after natural EOF',()=>{
 for(const host of [true,false])test(`waiting and failed cache are visible with local playback ownership (host=${host})`,()=>{
   const f=fixture();f.options.host=host;
   for(const reason of ['cache','cache_failed','song']){
-    f.output({target:'local',requested_target:'purek',authorized:true,status:'waiting',waiting_reason:reason,last_error:reason==='cache_failed'?'cast_cache_failed':null});
+    f.output({target:'local',requested_target:'cast',authorized:true,status:'waiting',waiting_reason:reason,last_error:reason==='cache_failed'?'cast_cache_failed':null});
     assert.equal(f.root.hidden,false);
     assert.equal(f.node('.media-output-status').hidden,false);
     assert.equal(f.status(),`cast.waiting.${reason}`);
@@ -193,7 +193,7 @@ test('local output shows each automatic retry and the exhaustion error',()=>{
 test('a lost TV says where the song plays now, once as a toast and then in the group',()=>{
   const f=fixture(),notices=[],recovery={id:7,phase:'recovering',remaining_ms:9000,retry_available:false};
   f.options.onNotice=message=>notices.push(message);
-  f.output({target:'purek',requested_target:'purek',status:'error',last_error:'purek_output_interrupted'});
+  f.output({target:'cast',requested_target:'cast',status:'error',last_error:'cast_output_interrupted'});
   f.sync({cast:{phase:'recovering',error_code:'cast_receiver_unreachable'}});
   assert.equal(f.status(),'cast.receiverSilent','the TV may still answer within the recovery window');
   assert.equal(f.node('.media-output-error').hidden,true);
@@ -284,7 +284,7 @@ test('standalone backend refusal leaves the test and receiver entry usable and n
   f.output({target:'local',authorized:false,available:true});
   f.options.request=async(path,body)=>{
     requests.push([path,body.target,body.experimental]);
-    throw {code:'purek_output_backend_unavailable'};
+    throw {code:'cast_output_backend_unavailable'};
   };
   const action=f.node('.media-output-pipeline-test');
   action.click();await new Promise(resolve=>setImmediate(resolve));
@@ -297,7 +297,7 @@ test('standalone backend refusal leaves the test and receiver entry usable and n
   f.output({authorized:true});
   toggle.checked=true;
   await f.fail();
-  assert.deepEqual(requests.at(-1),['/api/player/output','purek',true]);
+  assert.deepEqual(requests.at(-1),['/api/player/output','cast',true]);
   assert.deepEqual(f.errors,['mediaOutput.standaloneUnavailable','mediaOutput.backendUnavailable']);
 });
 
@@ -312,7 +312,7 @@ test('standalone action has an explicit three-language test label',()=>{
 test('the info tip lists receiver capabilities, what the picture lacks and a composited fallback',()=>{
   const f=fixture(),caps=()=>f.created.find(node=>node.className==='media-output-capabilities');
   assert.equal(caps().hidden,true,'nothing while local');
-  f.output({target:'purek',status:'streaming',picture:'composited',composite_reason:'receiver_live_unsupported',
+  f.output({target:'cast',status:'streaming',picture:'composited',composite_reason:'receiver_live_unsupported',
     receiver_capabilities:{declared:{ts:'yes',h264:'unknown',mpeg2:'no',mp4:'no',live:'yes'},composited_codec:'mpeg2',missing:{pure:[],composited:['mpeg2']}}});
   const [line,missing,reason]=caps().textContent.split('\n');
   assert.equal(line,'cast.capability.title · cast.capability.ts ✓ · cast.capability.h264 ? · cast.capability.mpeg2 ✗ · cast.capability.mp4 ✗ · cast.capability.live ✓');
@@ -334,7 +334,7 @@ test('file delivery shows a pending regeneration and confirms each committed reb
   f.options.t=(key,args)=>args?`${key} ${JSON.stringify(args)}`:key;
   const applied=(sequence,offset,key,item='song-a')=>({sequence,item_id:item,av_offset_ms:offset,key_shift:key});
   f.sync({current_item:{id:'song-a'}});
-  f.output({target:'purek',requested_target:'purek',status:'streaming',delivery_mode:'file',file_regenerating:false,file_settings:{av_offset_ms:0,key_shift:0},file_applied:null});
+  f.output({target:'cast',requested_target:'cast',status:'streaming',delivery_mode:'file',file_regenerating:false,file_settings:{av_offset_ms:0,key_shift:0},file_applied:null});
   assert.equal(f.status(),'mediaOutput.status.streaming');
   f.output({file_regenerating:true});
   assert.equal(f.status(),'mediaOutput.fileRegenerating');
@@ -370,7 +370,7 @@ test('file delivery shows a pending regeneration and confirms each committed reb
 test('a rebuild already present on first load is not announced',()=>{
   const notices=[];
   const applied={sequence:4,item_id:'song-a',av_offset_ms:200,key_shift:0};
-  const f=fixture({current_item:{id:'song-a'},media_output:{target:'purek',requested_target:'purek',status:'streaming',delivery_mode:'file',file_settings:{av_offset_ms:200,key_shift:0},file_applied:applied}});
+  const f=fixture({current_item:{id:'song-a'},media_output:{target:'cast',requested_target:'cast',status:'streaming',delivery_mode:'file',file_settings:{av_offset_ms:200,key_shift:0},file_applied:applied}});
   f.options.onNotice=message=>notices.push(message);
   f.output({state_revision:2});
   assert.deepEqual(notices,[],'an earlier rebuild is not confirmed again after a reload');
@@ -379,7 +379,7 @@ test('a rebuild already present on first load is not announced',()=>{
 });
 
 test('the way a delay is applied is closed with its reason while the receiver gets the sound as it is',()=>{
-  const f=fixture({media_output:{target:'purek',requested_target:'purek',status:'streaming',pipeline_level:'L0'}});
+  const f=fixture({media_output:{target:'cast',requested_target:'cast',status:'streaming',pipeline_level:'L0'}});
   assert.equal(f.node('select').disabled,true);
   for(const level of ['L1','L2']){f.output({pipeline_level:level});assert.equal(f.node('select').disabled,false,level);}
   f.output({pipeline_level:'L0',pipeline_reason:'long_gop'});assert.equal(f.node('select').disabled,true);
@@ -398,7 +398,7 @@ test('live delivery refusals keep their specific explanation',()=>{
 
 test('the info tip displays the delivery selected by the cast session',()=>{
   const f=fixture(), caps=()=>f.created.find(node=>node.className==='media-output-capabilities');
-  f.output({target:'purek',status:'streaming',delivery_mode:'live',delivery_reason:'auto_default_live'});
+  f.output({target:'cast',status:'streaming',delivery_mode:'live',delivery_reason:'auto_default_live'});
   assert.equal(caps().hidden,false);
   assert.equal(caps().textContent,'cast.delivery · cast.mode.live');
   for(const reason of ['auto_fallback_rejected','auto_fallback_no_request','auto_fallback_unsupported']){

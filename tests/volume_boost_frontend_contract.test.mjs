@@ -41,13 +41,13 @@ for (const [client, file, renderName, nextName] of [
     const renderClient = runInNewContext(volumeReaders + render + '\n' + renderName, context);
     for (const [target, pipeline_level, volume_control, unavailable] of [
       ['local', null, null, false],
-      ['purek', 'L0', 'unavailable', true],
-      ['purek', 'L1', 'unavailable', true],
-      ['purek', 'L1', 'receiver', false],
-      ['purek', 'L1', 'host_gain', false],
-      ['purek', 'L2', 'host_gain', false],
-      ['purek', 'L2', undefined, true],
-      ['purek', 'L2', 'unknown', true],
+      ['cast', 'L0', 'unavailable', true],
+      ['cast', 'L1', 'unavailable', true],
+      ['cast', 'L1', 'receiver', false],
+      ['cast', 'L1', 'host_gain', false],
+      ['cast', 'L2', 'host_gain', false],
+      ['cast', 'L2', undefined, true],
+      ['cast', 'L2', 'unknown', true],
       ['native', 'L1', null, false],
     ]) {
       const receiver_volume = volume_control === 'receiver' ? {connection: 5, level: {percent: 35, muted: false}} : null;
@@ -63,10 +63,10 @@ for (const [client, file, renderName, nextName] of [
     const level = {percent: 35, muted: false};
     const requested_level = {percent: 15, muted: false};
     for (const [target, volume_control, receiver_volume, percent, unavailable] of [
-      ['purek', 'receiver', {level, requested_level}, 15, false],
+      ['cast', 'receiver', {level, requested_level}, 15, false],
       ['local', null, {level, requested_level, reconnecting: true}, 35, true],
-      ['purek', 'receiver', {level: null, requested_level: null, unconfirmed: true}, null, false],
-      ['purek', 'receiver', {level: null, requested_level, unconfirmed: true}, 15, false],
+      ['cast', 'receiver', {level: null, requested_level: null, unconfirmed: true}, null, false],
+      ['cast', 'receiver', {level: null, requested_level, unconfirmed: true}, 15, false],
     ]) {
       expectedPercent = percent;
       state.data = {media_output: {target, volume_control, receiver_volume}, player_settings: {volume_percent: 60}};
@@ -85,7 +85,7 @@ test('Internet Remote preserves the public cast volume capability', () => {
     state: {remoteState: null},
   });
   for (const volume_control of ['host_gain', 'receiver', 'unavailable']) {
-    const media_output = {target: 'purek', pipeline_level: 'L1', volume_control,
+    const media_output = {target: 'cast', pipeline_level: 'L1', volume_control,
       receiver_volume: {connection: 4, level: volume_control === 'receiver' ? {percent: 35, muted: false} : null,
         requested_level: {percent: 25, muted: false}, reconnecting: false, unconfirmed: false}};
     assert.deepEqual(map({media_output}).media_output, media_output);

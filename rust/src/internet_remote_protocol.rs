@@ -2610,7 +2610,7 @@ mod tests {
             request("output.set_offset_mode", json!({"offset_mode":"unsafe"})),
             request(
                 "output.set_offset_mode",
-                json!({"offset_mode":"gradual","target":"purek"}),
+                json!({"offset_mode":"gradual","target":"cast"}),
             ),
             request("rating.submit", json!({"play_id": "p", "score": 0})),
         ];

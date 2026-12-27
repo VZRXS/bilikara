@@ -248,8 +248,8 @@ const SESSION_CODES: &[&str] = &[
     "cast_queue_finished",
     "cast_purek_unavailable",
     "cast_track_restore_failed",
-    "purek_identity_changed",
-    "purek_unavailable",
+    "cast_identity_changed",
+    "cast_unavailable",
     "stale_player",
     "cancelled",
 ];

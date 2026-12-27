@@ -58,13 +58,13 @@ export async function openManage(t,{width=700,height=800,language='zh',platform=
   await page.evaluate(({dictionary,language,selfTest})=>{
     window.dictionary=dictionary;window.language=language;
     const data={revision:5,state_revision:5,playback_generation:3,current_item:{id:'song'},
-      purek:{state_epoch:'fixture',revision:5,connected:false,room_name:null,busy:false},
+      cast_connection:{state_epoch:'fixture',revision:5,connected:false,room_name:null,busy:false},
       ktv_assistance:{host_epoch:'fixture',revision:5,devices:[],session:null},
       cast:{phase:'idle',operation_id:0,connected:false,owns_playback:false,renderers:[{device_key:'one',label:'Living room',preferences_persisted:false},{device_key:'two',label:'Other room',preferences_persisted:true}],devices:{one:{mode:'auto'}},...(selfTest?{self_test:{}}:{})},
       media_output:{target:'local',requested_target:'local',status:'stopped',available:true,authorized:false,can_manage:true,busy:false},player_settings:{key_shift:0}};
     window.state={data,translations:dictionary,recentDiagnosticErrors:[],presentationSession:{mode:'singleScreen',phase:'inactive',generation:0},presentationControlBusy:false};
     const calls=[],waiting=[],messages=[];let refreshes=0;
-    const sync=()=>{BilikaraCast.sync(state.data.purek);window.syncOutput();};
+    const sync=()=>{BilikaraCast.sync(state.data.cast_connection);window.syncOutput();};
     window.t=(key,values={})=>Object.entries(values).reduce((text,[name,value])=>text.replaceAll(`{${name}}`,String(value)),dictionary[window.language][key]||key);
     window.setAppMessage=message=>messages.push(message);
     window.render=sync;window.closeCacheAdvancedInfo=()=>{};window.syncPresentationPanelVisibility=()=>{};
@@ -77,7 +77,7 @@ export async function openManage(t,{width=700,height=800,language='zh',platform=
     window.acceptHostStateSnapshot=value=>{if(value.state_revision<state.data.state_revision)return false;state.data=value;return true;};
     window.fetch=async path=>{
       if(path==='/api/state'){
-        refreshes++;state.data.revision++;state.data.state_revision++;state.data.purek.revision=state.data.state_revision;
+        refreshes++;state.data.revision++;state.data.state_revision++;state.data.cast_connection.revision=state.data.state_revision;
         state.data.ktv_assistance.revision=state.data.state_revision;
       }
       return {ok:true,json:async()=>({ok:true,data:path==='/api/ktv/host'?state.data.ktv_assistance:path.endsWith('/report')?{text:'Safe diagnostic summary',diagnostics:{cast_self_test:{schema_version:1,conclusion:{decision_row:2},cells:[]}}}:structuredClone(state.data)})};
@@ -88,7 +88,7 @@ export async function openManage(t,{width=700,height=800,language='zh',platform=
     window.saveTauriBackendDownload=()=>apiPost('/fixture/save',{});
     window.BilikaraDiagnosticsCopy={copyText:value=>apiPost('/fixture/copy',{text:value})};
     window.fixture={state,calls,messages,qrCodes:{},refreshes:()=>refreshes,
-      update(patch){for(const key of ['cast','purek','media_output'])if(patch[key])patch[key]={...state.data[key],...patch[key]};Object.assign(state.data,patch);sync();},
+      update(patch){for(const key of ['cast','cast_connection','media_output'])if(patch[key])patch[key]={...state.data[key],...patch[key]};Object.assign(state.data,patch);sync();},
       resolve(value,path){const at=path?waiting.findIndex(p=>p.path===path):0;if(at<0||!waiting.length)throw Error('No pending request '+path);waiting.splice(at,1)[0].resolve(value);},
       reject(code,path){const at=path?waiting.findIndex(p=>p.path===path):0;waiting.splice(at,1)[0].reject({code});},
       language(value){window.language=value;document.documentElement.lang=value;document.querySelectorAll('[data-i18n]').forEach(n=>n.textContent=t(n.dataset.i18n));document.dispatchEvent(new Event('bilikara:i18n'));},

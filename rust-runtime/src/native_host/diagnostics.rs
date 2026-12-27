@@ -583,7 +583,7 @@ pub(super) fn capture(
                 "item_id":id,"page":s.page,"cache_attempt_token":s.cache_attempt_token,
                 "status":s.status,"progress":s.progress,"message":safe_text(&json!(s.message))
             })).collect::<Vec<_>>(),
-            "cast":native["cast"],"purek":native["purek"],"media_output":native["media_output"],
+            "cast":native["cast"],"cast_connection":native["cast_connection"],"media_output":native["media_output"],
             "ktv_assistance":native["ktv_assistance"],"frontend":frontend,"items":items,"diagnostics":events,
             "diagnostics_package":{"collect_ms":collect_started.elapsed().as_millis() as u64,
                 "previous_package_ms":Some(LAST_PACKAGE_MS.load(std::sync::atomic::Ordering::Relaxed)).filter(|ms| *ms > 0)}}),
@@ -625,14 +625,14 @@ static LAST_PACKAGE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 /// The archive file holding the typed cast report.
 const CAST_REPORT_FILE: &str = "diagnostics.cast.json";
 
-/// `purek` is the full cast report and `cast` its device/output part. When the
+/// `cast_report` is the full cast report and `cast` its device/output part. When the
 /// archive carries the same report as diagnostics.cast.json, keep only a
 /// reference so runtime-state does not repeat (and re-redact) the trace. A
 /// reference is `<file>#<JSON Pointer>` (RFC 6901) into that file.
 fn exported_cast_references(events: &mut Value, report: Option<&crate::dlna::diagnostics::Report>) {
     let Some(report) = report else { return };
     let reference = |pointer: &str| json!({"exported_as":format!("{CAST_REPORT_FILE}#{pointer}")});
-    events["purek"] = reference("/diagnostics");
+    events["cast_report"] = reference("/diagnostics");
     events["cast"] = reference("/diagnostics/cast");
     let self_test = &report.diagnostics()["cast_self_test"];
     if !self_test.is_null() && events["cast_self_test"] == *self_test {
@@ -811,24 +811,25 @@ mod tests {
         use crate::dlna::diagnostics::{Platform, SessionTrace, TargetKind};
         use base64::engine::general_purpose::STANDARD as BASE64;
         use std::fs;
-        let mut untouched = json!({"purek": {"x": 1}, "cast": {"y": 2}, "cast_self_test": null});
+        let mut untouched =
+            json!({"cast_report": {"x": 1}, "cast": {"y": 2}, "cast_self_test": null});
         exported_cast_references(&mut untouched, None);
         assert_eq!(
             untouched,
-            json!({"purek": {"x": 1}, "cast": {"y": 2}, "cast_self_test": null})
+            json!({"cast_report": {"x": 1}, "cast": {"y": 2}, "cast_self_test": null})
         );
 
         let report = SessionTrace::new(Platform::Windows, TargetKind::Generic, "0.9.0", "11")
             .unwrap()
             .report();
         let mut events = json!({
-            "purek": report.diagnostics().clone(),
+            "cast_report": report.diagnostics().clone(),
             "cast": report.diagnostics()["cast"].clone(),
             "cast_self_test": {"other": "trace"},
         });
         exported_cast_references(&mut events, Some(&report));
         assert_eq!(
-            events["purek"],
+            events["cast_report"],
             json!({"exported_as": "diagnostics.cast.json#/diagnostics"})
         );
         assert_eq!(
@@ -856,7 +857,7 @@ mod tests {
         let runtime = file("runtime-state.json");
         let cast = file("diagnostics.cast.json");
         for (field, expected) in [
-            ("purek", report.diagnostics()),
+            ("cast_report", report.diagnostics()),
             ("cast", &report.diagnostics()["cast"]),
         ] {
             let reference = runtime["diagnostics"][field]["exported_as"]
@@ -901,7 +902,7 @@ mod tests {
         assert!(runtime["cast"]["waiting_network"].is_null());
         assert!(runtime["cast"]["auto_reconnect"].is_null());
         assert_eq!(
-            runtime["purek"],
+            runtime["cast_connection"],
             json!({"room_present":true,"room_kind":"home","connected":false,"busy":true,
             "error_code":"purek_authorization","error_stage":"authorization"})
         );
@@ -922,7 +923,7 @@ mod tests {
                 .contains_key("remaining_seconds")
         );
         let mut errors = vec![
-            json!({"key":"cast.receiverError.busy","code":"purek_busy","text":"PrivateRoom"});
+            json!({"key":"cast.receiverError.busy","code":"cast_busy","text":"PrivateRoom"});
             21
         ];
         errors[0] = json!({"key":"ktv.error.busy"});
@@ -932,7 +933,7 @@ mod tests {
         assert_eq!(recent.len(), 19);
         assert_eq!(
             recent[0],
-            json!({"key":"cast.receiverError.busy","code":"purek_busy"})
+            json!({"key":"cast.receiverError.busy","code":"cast_busy"})
         );
         assert_eq!(recent[18], json!({"key":"ktv.error.failed","code":null}));
         runtime["frontend"] = json!({"recent_errors":recent});
@@ -959,7 +960,7 @@ mod tests {
             }
             if source.name() == "runtime-state.json" || source.name() == "diagnostics.md" {
                 for evidence in [
-                    "purek_busy",
+                    "cast_busy",
                     "cast_purek_authorization_rejected",
                     "room_present",
                 ] {

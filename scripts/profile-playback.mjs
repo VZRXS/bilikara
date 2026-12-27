@@ -473,7 +473,7 @@ try{
       // Output snapshots can include transport URLs. Retain only fixed facts.
       const castOutput=cast?{status:o.status,pipelineLevel:o.pipeline_level,bytesReceived:final.receiver.bytes,
         bytesReceivedDuringSample:final.receiver.bytes-initial.receiver.bytes,delivery:final.receiver.delivery,lastError:o.last_error}:undefined;
-      const castSteady=!cast||(o.target==='purek'&&o.status==='streaming'&&castOutput.pipelineLevel===cast.pipelineLevel
+      const castSteady=!cast||(o.target==='cast'&&o.status==='streaming'&&castOutput.pipelineLevel===cast.pipelineLevel
         &&castOutput.delivery===cast.delivery&&castOutput.bytesReceived>0&&(cast.delivery==='file'||castOutput.bytesReceivedDuringSample>0));
       const result={actualOutput,mode,repetition,status:'MEASURED',startupMs,hlsStartupMs,castStartupMs,elapsed,steadyWindowNs:{start:steadyStartNs,end:steadyEndNs},audioContextFacts:await main.evaluate(()=>({sampleRate:state.audioContext?.sampleRate??null,baseLatency:state.audioContext?.baseLatency??null,outputLatency:state.audioContext?.outputLatency??null})),summary,initial,final,samples,observations,synchronization,browserPerformance,recovery,actionFailures,diagnosticValidity,errors,decoderFacts,output:castOutput};
       if(errors.length||final.receiver?.streamError||!castSteady)result.status='ERROR';

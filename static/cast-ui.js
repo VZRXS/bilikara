@@ -29,7 +29,8 @@
     (switching()||!canReconnectFresh()&&["discovering","connecting","recovering"].includes(cast().phase));
   // Single cast error code -> catalog key mapping shared by status text, toasts and diagnostics.
   const castErrorKey=code=>{
-    if(code==="cast_native_output_active")return "cast.receiverError.native_output_active";
+    const receiver=/^cast_(network|http|protocol|renderer|identity_changed|native_output_active|authorization_required)$/.exec(code);
+    if(receiver)return `cast.receiverError.${receiver[1]}`;
     if(code==="authorization_required")return "cast.receiverError.authorization_required";
     const key=`cast.error.${code||"unknown"}`;
     return t(key)===key?"cast.error.unknown":key;
@@ -47,7 +48,7 @@
   async function refresh(){
     const value=await readState();
     if(acceptHostStateSnapshot(value))render();
-    else if(value.purek?.revision===snapshot?.revision)applyAssistance(value.ktv_assistance);
+    else if(value.cast_connection?.revision===snapshot?.revision)applyAssistance(value.ktv_assistance);
   }
   // Only one big screen at a time: the external one is off before casting starts.
   async function closeExternalScreen(){
@@ -75,10 +76,10 @@
     // The test buttons follow the external screen, also between two snapshots.
     selfTest?.render();wake();
     if(nativeTransition)return;
-    const desired=networkRequestPending||state.data?.media_output?.target==="purek";
+    const desired=networkRequestPending||state.data?.media_output?.target==="cast";
     if((state.presentationSession?.mode==="networkRenderer")===desired)return;
     void networkPresentation(desired).catch(()=>setAppMessage(t("mediaOutput.error"),true)).finally(()=>{
-      if(desired!==(networkRequestPending||state.data?.media_output?.target==="purek"))syncPresentation();
+      if(desired!==(networkRequestPending||state.data?.media_output?.target==="cast"))syncPresentation();
     });
   }
   // Connection/authorization alone keeps the local output. Reserve the native
@@ -87,7 +88,7 @@
     // A takeover starts from Rust's last accepted local intent; settle it first.
     const takeover=Boolean(body.target&&body.target!=="local");
     const settled=takeover?await globalThis.settleLocalStatusBeforeTakeover?.():null;
-    if(body.target==="purek"){networkRequestPending=true;pending=true;paint();}
+    if(body.target==="cast"){networkRequestPending=true;pending=true;paint();}
     try{
       if(networkRequestPending){
         await networkPresentation(true);
@@ -333,7 +334,7 @@
         lines.push(count >= 2 ? t("cast.emptyHint.sameSsid", {count}) : t("cast.emptyHint.multiple"));
         if (available && !enabled) lines.push(t("cast.emptyHint.enable"));
       } else lines.push(t("cast.emptyHint.generic"));
-      lines.push(t("cast.emptyHint.purek"));
+      lines.push(t("cast.emptyHint.cast_connection"));
       text(hint, lines.join(" "));
     }
 
@@ -496,7 +497,7 @@
     const hint=["cellular_default","wifi_unvalidated","vpn_active","multicast_unavailable","battery_restricted"].includes(value.network_hint)?t(`cast.network.${value.network_hint}`):"";
     const status=byId("cast-status");
     // An active connection can stay authorized while next plays locally.
-    const casting=state.data?.media_output?.target==="purek"&&value.output_enabled!==false;
+    const casting=state.data?.media_output?.target==="cast"&&value.output_enabled!==false;
     const output=state.data?.media_output;
     const waitKey=["song","cache","cache_failed"].includes(output?.waiting_reason)?`cast.waiting.${output.waiting_reason}`:"mediaOutput.status.waiting";
     const phaseKey=output?.status==="waiting"?waitKey:value.phase!=="active"?`cast.phase.${value.phase}`:!casting?"cast.connected":output.status==="paused"?"mediaOutput.status.paused":"cast.phase.active";
@@ -709,7 +710,7 @@
       officialOwner="";officialUrl=window.BilikaraKtvScanner.validOfficial(result.authorization_url)?result.authorization_url:"";
       const value=await readState();
       if(ticket!==localLife||!opened){officialUrl="";return;}
-      apply(value.purek);applyAssistance(value.ktv_assistance);
+      apply(value.cast_connection);applyAssistance(value.ktv_assistance);
       prepared={room:snapshot?.room_name,address:manual?raw:""};
       // The scanned room replaces an address typed before.
       if(!manual)byId("cast-dlna-url").value="";
@@ -726,7 +727,7 @@
     // Without a typed address the tick is for the room shown.
     if(!confirmedAddress&&snapshot?.room_name!==value?.room_name)forgetConfirmation();
     if(snapshot?.state_epoch&&value?.state_epoch&&snapshot.state_epoch!==value.state_epoch){officialUrl="";officialOwner="";assistance={devices:[],session:null};retiredEpochs.add(snapshot.state_epoch);while(retiredEpochs.size>16)retiredEpochs.delete(retiredEpochs.values().next().value);}
-    snapshot=value;if(state.data)state.data.purek=value;
+    snapshot=value;if(state.data)state.data.cast_connection=value;
   }
   function applyAssistance(value){
     if(!value||value.host_epoch!==snapshot?.state_epoch||!Number.isSafeInteger(value.revision)||!Array.isArray(value.devices))return;
@@ -790,7 +791,7 @@
     // Without a device there is nothing to switch on: its place offers the one
     // thing to do. With one, the switch is there and the tools stand below it.
     const media = state.data?.media_output;
-    const idle = !connected && !reconnecting && !waiting && media?.authorized !== true && ![media?.target, media?.requested_target].includes("purek");
+    const idle = !connected && !reconnecting && !waiting && media?.authorized !== true && ![media?.target, media?.requested_target].includes("cast");
     const settings = byId("cast-settings"), entry = byId("cast-open");
     settings.classList.toggle("is-idle", idle);
     const place = settings.querySelector(idle ? ".cast-heading" : ".cast-menu-tools"), tool = entry.parentElement;
@@ -815,8 +816,8 @@
     byId("cast-authorization-step").hidden=!snapshot?.room_name;
     byId("cast-room-name").parentElement.hidden=listed;
     byId("cast-room-name").textContent=snapshot?.room_name||"";
-    const reason={purek_output_no_av_transport:"noAvTransport",purek_output_no_video_format:"noVideoFormat",purek_output_validation_required:"validationRequired",purek_output_context_changed:"contextChanged",purek_output_interrupted:"interrupted",purek_output_not_requested:"notRequested",purek_output_request_rejected:"requestRejected",purek_output_no_delivery:"noDelivery"}[output?.last_error];
-    const label=reason||(["starting","streaming","paused","stopped","probing","unverified"].includes(output?.status)?output.status:output?.status==="error"?(output.last_error?.startsWith("purek_output_")?"pipelineFailed":"probeFailed"):"authorized");
+    const reason={cast_output_no_av_transport:"noAvTransport",cast_output_no_video_format:"noVideoFormat",cast_output_validation_required:"validationRequired",cast_output_context_changed:"contextChanged",cast_output_interrupted:"interrupted",cast_output_not_requested:"notRequested",cast_output_request_rejected:"requestRejected",cast_output_no_delivery:"noDelivery"}[output?.last_error];
+    const label=reason||(["starting","streaming","paused","stopped","probing","unverified"].includes(output?.status)?output.status:output?.status==="error"?(output.last_error?.startsWith("cast_output_")?"pipelineFailed":"probeFailed"):"authorized");
     const brief={noAvTransport:"cast.outputBrief.noAvTransport",noVideoFormat:"cast.outputBrief.noVideoFormat",contextChanged:"mediaOutput.status.stopped",interrupted:"mediaOutput.status.error",notRequested:"mediaOutput.status.error",requestRejected:"mediaOutput.status.error",noDelivery:"mediaOutput.status.error",pipelineFailed:"mediaOutput.status.error",probeFailed:"mediaOutput.status.unverified",validationRequired:"mediaOutput.status.authorized"}[label]||`mediaOutput.status.${label}`;
     byId("cast-output-status").hidden=!connected||listed;
     byId("cast-output-status").textContent=t(snapshot?.connection_type==="dlna"&&["authorized","validationRequired"].includes(label)?"cast.connected":brief);
@@ -847,7 +848,7 @@
     // camera permission keep their independent cancellation behavior.
     byId("cast-close").disabled=localPrepare||selfTest?.busy()||cast().self_test?.running===true;
     // A Remote-assisted check fails on the Host worker; show its stage here too.
-    const stored=!connected&&!pending&&String(snapshot?.error_code||"").startsWith("purek_")&&snapshot?.error_stage?snapshot.error_code:"";
+    const stored=!connected&&!pending&&ofConnection(String(snapshot?.error_code||""))&&snapshot?.error_stage?snapshot.error_code:"";
     if(actionError||stored){
       const code=actionError||stored,key=messageKey(code),value=errorText(code,key),node=byId("cast-error");
       if(!actionError&&opened&&(node.hidden||!storedShown||node.textContent!==value)) recordHostDiagnosticError(key,code);
@@ -884,7 +885,7 @@
     for(const [id,visible]of[["ktv-host-approve",s?.status==="approval_pending"],["ktv-host-reject",s?.status==="approval_pending"],["ktv-host-cancel",active()&&s?.status!=="approval_pending"]]){byId(id).hidden=!visible;byId(id).disabled=pending;}
     byId("ktv-host-cancel").parentElement.hidden=!active();
     // Allowing a scan while a receiver is connected ends that connection.
-    const replaces=s?.kind!=="resume"&&(connected||state.data?.media_output?.target==="purek"),approve=byId("ktv-host-approve");
+    const replaces=s?.kind!=="resume"&&(connected||state.data?.media_output?.target==="cast"),approve=byId("ktv-host-approve");
     approve.textContent=t(s?.kind==="resume"?"ktv.approveResume":replaces?"ktv.approveReplace":"ktv.approve");approve.classList.toggle("cast-primary",!replaces);approve.classList.toggle("action-destructive",replaces);
     byId("ktv-host-empty").hidden=mobile||assistance.devices.some(device=>device.scan_eligible===true)||active();
     const list=byId("ktv-host-devices"),existing=new Map([...list.children].map(n=>[n.dataset.connectionId,n]));list.hidden=mobile;
@@ -902,7 +903,7 @@
     paintReceivers();
   }
   const errorKey=code=>["camera_secure","camera_permission","camera_denied","camera_blocked","camera_unavailable","camera_settings","camera_busy","camera_granted","qr_image","qr_too_large","qr_read","qr_not_found","qr_multiple","qr_timeout","qr_encoding","clipboard"].includes(code)?`ktv.error.${code}`
-      :code.startsWith("purek_")&&["qr_invalid","qr_required","authorization","authorization_required","network","http","identity_changed","busy","native_output_active","protocol","renderer"].includes(code.slice(6))?`cast.receiverError.${code.slice(6)}`:`ktv.error.${code.startsWith("ktv_")&&["busy","offline","stale","confirmation_required","secure_transport_required","scan_required","check_not_ready","resume_unavailable","receiver_connected"].includes(code.slice(4))?code.slice(4):"failed"}`;
+      :code.startsWith("purek_")&&["qr_invalid","qr_required","authorization"].includes(code.slice(6))?`cast.receiverError.${code.slice(6)}`:`ktv.error.${code.startsWith("ktv_")&&["busy","offline","stale","confirmation_required","secure_transport_required","scan_required","check_not_ready","resume_unavailable","receiver_connected"].includes(code.slice(4))?code.slice(4):"failed"}`;
   // The step that failed, in words. The code stays in the diagnostics.
   const messageKey=code=>{
     const hint=window.BilikaraKtvScanner.vendorHint(code);
@@ -916,10 +917,12 @@
   };
   // Nothing answered: which step waited for it says nothing more. No app may look at the Wi-Fi around an
   // iPhone, so there the reader has to know what can be wrong.
-  const UNREACHED=["purek_network","cast_receiver_unreachable","cast_renderer_unavailable"];
+  const UNREACHED=["cast_network","cast_receiver_unreachable","cast_renderer_unavailable"];
+  // Codes of a connection, whose snapshot names the step that failed.
+  const ofConnection=code=>/^(?:purek_|cast_(?:output_|(?:network|http|protocol|protocol_info|renderer|receiver_fault|stopped|unavailable|identity_changed|not_authorized|busy|native_output_active|authorization_required|cancelled)$))/.test(code);
   const errorText=(code,key=messageKey(code))=>{
     if(UNREACHED.includes(code))return t(key);
-    if(!code.startsWith("purek_")||key!==errorKey(code))return t(key);
+    if(!ofConnection(code)||code.startsWith("purek_")&&key!==errorKey(code))return t(key);
     const stage=snapshot?.error_code===code&&["route","description","connection_manager","authorization","revalidation"].includes(snapshot?.error_stage)?snapshot.error_stage:"";
     return stage?t("cast.failedStep",{message:t(key),step:t(`cast.stage.${stage}`)}):t(key);
   };
@@ -1089,7 +1092,7 @@
   for(const [id,operation]of[["ktv-host-approve","approve"],["ktv-host-reject","decline"],["ktv-host-cancel","cancel"]])byId(id).addEventListener("click",()=>void action(byId(id),async()=>{
     const s=assistance.session;if(!s)return;
     const command=operation==="approve"&&s.kind==="resume"?"approve_resume":operation;
-    applyAssistance(await request("/api/ktv/host",{operation:command,request_id:s.request_id,host_epoch:snapshot.state_epoch,...(command==="approve"?{replace_connected:snapshot.connected===true||state.data?.media_output?.target==="purek"}:{})}));
+    applyAssistance(await request("/api/ktv/host",{operation:command,request_id:s.request_id,host_epoch:snapshot.state_epoch,...(command==="approve"?{replace_connected:snapshot.connected===true||state.data?.media_output?.target==="cast"}:{})}));
   }));
   byId("cast-submit").addEventListener("click",()=>void action(byId("cast-submit"),async()=>{
     const s=assistance.session,epoch=assistance.host_epoch;
@@ -1229,7 +1232,7 @@
   // host-layout.js alone places these live controls in desktop Tools or phone
   // Settings. This module owns receiver actions and their presentation only.
   document.addEventListener("bilikara:i18n",paint);
-  window.BilikaraCast={close,show,syncPresentation,requestOutput,settleOutput,sync(value){if(stale(value)){if(state.data)state.data.purek=snapshot;return;}apply(value||null);section.hidden=!snapshot;if(!snapshot){close({force:true});wake();return;}
+  window.BilikaraCast={close,show,syncPresentation,requestOutput,settleOutput,sync(value){if(stale(value)){if(state.data)state.data.cast_connection=snapshot;return;}apply(value||null);section.hidden=!snapshot;if(!snapshot){close({force:true});wake();return;}
     applyAssistance(state.data?.ktv_assistance);
     // A connection that begins or waits is managed in the list, with its own options open.
     const connecting=snapshot.connected===true||waitingForNetwork()||["connecting","recovering"].includes(cast().phase);

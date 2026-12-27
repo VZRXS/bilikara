@@ -40,13 +40,13 @@ const f=await fixture({vendor:true});
 try{
   const peer=await loopbackAlias('127.0.0.2','L1 late join from another peer')?'127.0.0.2':undefined;
   await f.connect();let s=await f.status('streaming');
-  const original=s.current_item,connection=s.purek.output.target_room_id;
+  const original=s.current_item,connection=s.cast_connection.output.target_room_id;
   // File delivery renders pitch, delay and track into a regenerated file:
   // edits are accepted, quick edits settle into one render and one new URI,
   // and neutral settings return to the unprocessed T3 copy.
   assert.equal(s.media_output.pipeline_level,'L1');assert.equal(s.media_output.pipeline_reason,null);
   // Runtime capabilities describe a live L1 stream only.
-  for(const [key,value] of Object.entries(s.purek.output.capabilities))if(key.startsWith('supports_'))assert.equal(value,false,key);
+  for(const [key,value] of Object.entries(s.cast_connection.output.capabilities))if(key.startsWith('supports_'))assert.equal(value,false,key);
   const sets=()=>f.actions.filter(a=>a==='SetAVTransportURI').length;
   const regenerated=(previous,label)=>waitFor(async()=>{const s=await f.state();return f.uri!==previous&&s.media_output.status==='streaming'&&!s.media_output.busy&&s;},label,30000);
   const neutralFile=f.uri,setsBefore=sets();
@@ -63,8 +63,8 @@ try{
   s=await waitFor(async()=>{const s=await f.state();return s.media_output.pipeline_level==='L1'&&s.media_output.status==='streaming'&&!s.media_output.busy&&s;},'T4 L1 publication');
   const uri=f.uri,generation=s.media_output.stream_generation,playback=s.playback_generation;
   assert.equal(s.cast.effective_mode,'live');assert.equal(s.media_output.authorized,true);assert.equal(s.media_output.pipeline_reason,null);
-  assert.equal(s.purek.output.target_room_id,connection);
-  for(const key of ['supports_midstream_param_change','supports_pitch_shift','supports_runtime_av_offset','supports_track_switch'])assert.equal(s.purek.output.capabilities[key],true,key);
+  assert.equal(s.cast_connection.output.target_room_id,connection);
+  for(const key of ['supports_midstream_param_change','supports_pitch_shift','supports_runtime_av_offset','supports_track_switch'])assert.equal(s.cast_connection.output.capabilities[key],true,key);
   const head=await transfer(uri,{method:'HEAD'});assert.equal(head.status,200);assert.equal(head.headers['content-length'],undefined);assert.equal(head.headers['content-type'],'video/MP2T');
   const beforeActions=f.actions.filter(a=>['Stop','SetAVTransportURI','Play'].includes(a));
   const offset=value=>f.remote.api('/api/player/av-delay-action',{type:'set_effective',effective_delay_ms:value});
@@ -109,7 +109,7 @@ try{
   // T5 program replacement retains the receiver connection and registration.
   await f.remote.api('/api/player/next',{playback_generation:s.playback_generation});
   s=await waitFor(async()=>{const s=await f.state();return s.current_item?.id!==original.id&&s.media_output.status==='streaming'&&!s.media_output.busy&&s;},'next song remains cast');
-  assert.equal(s.media_output.pipeline_level,'L1');assert.equal(s.purek.output.target_room_id,connection);
+  assert.equal(s.media_output.pipeline_level,'L1');assert.equal(s.cast_connection.output.target_room_id,connection);
   assert.equal(f.registrations,1);assert.equal(f.releases,0);assert.notEqual(f.uri,uri);
   const nextUri=f.uri;await waitFor(()=>f.media.some(m=>m.uri===nextUri),'next stream completes');
   await f.command('pause');s=await f.status('paused');

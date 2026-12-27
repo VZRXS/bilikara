@@ -236,7 +236,7 @@ test('Remote volume buttons step exactly, merge rapid presses and follow the sha
 test('Remote volume buttons stop at 100% while a DLNA receiver owns the volume', {skip, timeout: 90000}, async t => {
   const {page, writes} = await open(t);
   const receive = percent => page.evaluate(percent => {
-    state.data.media_output = {target: 'purek', volume_control: 'receiver', receiver_volume: {level: {percent, muted: false}, connection: 'fixture'}};
+    state.data.media_output = {target: 'cast', volume_control: 'receiver', receiver_volume: {level: {percent, muted: false}, connection: 'fixture'}};
     renderRemoteVolumeControls(frontendPlaybackMode(state.data?.playback_mode), state.data?.player_settings);
   }, percent);
   await page.evaluate(() => { state.eventSource?.close(); fetchState = async () => false; });

@@ -27,7 +27,7 @@ try{
   await f.client.api('/api/player/output',{target:'local'});let s=await f.status('authorized');
   assert.equal(s.cast.connected,true);assert.equal(s.cast.owns_playback,false);assert.equal(f.releases,0);
   await f.client.api('/api/cast/command',{command:'cast.set_device_mode',device_key:selected,revision:s.revision,mode:'live'});
-  await f.client.api('/api/player/output',{target:'purek',experimental:true});s=await f.status('streaming');
+  await f.client.api('/api/player/output',{target:'cast',experimental:true});s=await f.status('streaming');
   assert.equal(s.cast.effective_mode,'live');const live=f.uri;
   assert.notEqual(live,file.uri);assert.equal((await transfer(live,{method:'HEAD'})).headers['content-length'],undefined);
   const body=await transfer(live,{headers:{Range:'bytes=188-375'}});assert.equal(body.status,200);assert.ok(body.bytes.length>188);

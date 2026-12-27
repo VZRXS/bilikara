@@ -18,7 +18,7 @@ try{
   const describe=async()=>JSON.stringify({url:page.url(),errors,keys:await page.evaluate(()=>typeof state==='undefined'?null:Object.keys(state.data||{})).catch(error=>String(error))});
   await page.goto(bootstrap);
   // A Host that has never cast projects no `cast` yet; the first scan adds it.
-  await page.waitForFunction(()=>typeof state!=='undefined'&&state.data?.purek,null,{timeout:30000})
+  await page.waitForFunction(()=>typeof state!=='undefined'&&state.data?.cast_connection,null,{timeout:30000})
     .catch(async error=>{throw new Error('Host page never received its purek snapshot: '+await describe(),{cause:error});});
   assert.equal(await page.evaluate(()=>state.data.cast),undefined);
 

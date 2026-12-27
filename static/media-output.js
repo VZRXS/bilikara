@@ -9,7 +9,7 @@
   let trouble = {key:"",text:""};
   const refresh = () => document.querySelectorAll("[data-media-output]").forEach(root => instances.get(root)?.refresh());
   const text = (node, value) => { if (node.textContent !== value) node.textContent = value; };
-  const selected = data => ["purek","native"].includes(data?.media_output?.target);
+  const selected = data => ["cast","native"].includes(data?.media_output?.target);
   // Pure K room handoff: present only while output is on. Anything but
   // "active" holds bilikara's playback controls (Rust owns the state).
   const HANDOFF_STATES = ["active","yielding","yielded","foreign","resuming"];
@@ -20,9 +20,9 @@
   const handoffHeld = data => Boolean(handoffOf(data)) && handoffOf(data).state !== "active";
   // Only L1 (live, or regenerated files) and the composited L2 render pitch,
   // delay and track. Otherwise the receiver gets the sound as it is: says why.
-  const dspUnavailable = output => output?.target==="purek"&&!["L1","L2"].includes(output.pipeline_level)
+  const dspUnavailable = output => output?.target==="cast"&&!["L1","L2"].includes(output.pipeline_level)
     ? output.pipeline_reason==="long_gop"?"mediaOutput.dspUnavailableSource":"mediaOutput.dspUnavailable" : "";
-  const HANDOFF_ERRORS = ["purek_authorization","purek_identity_changed","purek_network","cast_no_media","cast_resume_failed"];
+  const HANDOFF_ERRORS = ["purek_authorization","cast_identity_changed","cast_network","cast_no_media","cast_resume_failed"];
   const HANDOFF_REQUEST_ERRORS = ["cast_handoff_stale","cast_handoff_busy","cast_yielded"];
   const SNAPSHOT_WAIT_MS = 15000;
   function create(root, options) {
@@ -116,7 +116,7 @@
       try { await work(); clearError(); }
       catch (error) {
         const unavailable = control === nodes.pipeline ? "mediaOutput.standaloneUnavailable" : "mediaOutput.backendUnavailable";
-        const key = error?.outputKey || (error?.code==="purek_output_backend_unavailable"?unavailable:"ktv.error.failed");
+        const key = error?.outputKey || (error?.code==="cast_output_backend_unavailable"?unavailable:"ktv.error.failed");
         if(epoch===actionEpoch&&visible()){errorKey=key;errorContext=context(current);}
         else clearError();
         options.onError?.(options.t(key), key, error?.code);
@@ -127,8 +127,8 @@
       const response = await options.request("/api/player/output", body);
       options.accept?.(response);
     };
-    const start = async (target=current?.media_output?.authorized?"purek":"native") => {
-      if(target==="purek")await options.beforeNetwork?.();
+    const start = async (target=current?.media_output?.authorized?"cast":"native") => {
+      if(target==="cast")await options.beforeNetwork?.();
       else if(current?.media_output?.available&&(!window.BilikaraNativeOutput||window.BilikaraNativeOutput.decoderKind()==='unavailable'))throw {outputKey:'mediaOutput.decoderUnavailable'};
       await post({target,experimental:true});
     };
@@ -272,7 +272,7 @@
       if(errorKey&&errorContext!==context(data))clearError();
       current = data;
       const output = data?.media_output, network = selected(data), t = options.t;
-      const waiting = output?.requested_target==="purek" && output.authorized && output.status==="waiting";
+      const waiting = output?.requested_target==="cast" && output.authorized && output.status==="waiting";
       const receiverReconnecting = !options.host && output?.receiver_volume?.reconnecting === true;
       root.hidden = !output || (!network && !waiting && !receiverReconnecting && !options.host && !lossText(data,t,false));
       if (root.hidden) { actionEpoch++; clearError(); if (nodes.connection) trouble = {key:"",text:""}; return; }
@@ -323,7 +323,7 @@
       nodes.select.setAttribute("aria-label",t("mediaOutput.mode"));nodes.select.disabled = pending || output.busy || held || Boolean(dspUnavailable(output));
       const serverError = output.status==="error" || output.status==="unsupported";
       const deliveryError = ["cast_live_rejected", "cast_live_unsupported"].includes(output.last_error) ? `cast.error.${output.last_error}` : null;
-      const specific = deliveryError || {purek_authorization_required:"cast.receiverError.authorization_required",purek_output_backend_unavailable:"mediaOutput.backendUnavailable",purek_output_codec:"mediaOutput.codec",purek_output_foreground_required:"mediaOutput.foreground",purek_output_thermal:"mediaOutput.thermal",purek_output_notification_stop:"mediaOutput.notificationStop",purek_output_no_av_transport:"cast.output.noAvTransport",purek_output_no_video_format:"cast.output.noVideoFormat",purek_output_not_requested:"cast.output.notRequested",purek_output_request_rejected:"cast.output.requestRejected",purek_output_no_delivery:"cast.output.noDelivery"}[output.last_error];
+      const specific = deliveryError || {cast_authorization_required:"cast.receiverError.authorization_required",cast_output_backend_unavailable:"mediaOutput.backendUnavailable",cast_output_codec:"mediaOutput.codec",cast_output_foreground_required:"mediaOutput.foreground",cast_output_thermal:"mediaOutput.thermal",cast_output_notification_stop:"mediaOutput.notificationStop",cast_output_no_av_transport:"cast.output.noAvTransport",cast_output_no_video_format:"cast.output.noVideoFormat",cast_output_not_requested:"cast.output.notRequested",cast_output_request_rejected:"cast.output.requestRejected",cast_output_no_delivery:"cast.output.noDelivery"}[output.last_error];
       // Host-only: the step that failed, in words. The code stays in the diagnostics.
       const failure=!trackError&&!errorKey&&options.host&&output.failure?.code===output.last_error&&["media_preparation","media_pipeline","control","before_play","starting","not_requested","request_rejected_or_interrupted","transport_stopped","delivered_unverified"].includes(output.failure?.stage)?output.failure:null;
       nodes.error.hidden = !errorKey && !serverError && !trackError;
@@ -377,7 +377,7 @@
     if(!host)return output?.recovery?t(playing?"cast.lostRemotePlaying":"cast.lostRemotePaused"):"";
     if(cast?.auto_reconnect)return t(playing?"cast.autoReconnect":"cast.autoReconnectPaused",cast.auto_reconnect);
     if(cast?.phase==="waiting_network")return t(playing?"cast.lostPlaying":"cast.lostPaused");
-    return cast?.phase==="recovering"&&cast.error_code==="cast_receiver_unreachable"&&output?.target==="purek"?t("cast.receiverSilent"):"";
+    return cast?.phase==="recovering"&&cast.error_code==="cast_receiver_unreachable"&&output?.target==="cast"?t("cast.receiverSilent"):"";
   }
   // The Remote drawer keeps no output group. It only says, in one line, why its
   // controls are held, still pending or failing; everything else is in the menu.

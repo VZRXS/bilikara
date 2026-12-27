@@ -1195,12 +1195,12 @@ fn disconnect_retains_only_an_authorized_room_and_only_on_request() {
     // The self-test request keeps the prepared Pure K credential.
     host.post("/api/purek/prepare", json!({"qr_url":receiver.qr()}))
         .unwrap();
-    let before = host.snapshot()["purek"]["room_name"].clone();
+    let before = host.snapshot()["cast_connection"]["room_name"].clone();
     host.post("/api/cast/disconnect", json!({"retain_room":true}))
         .unwrap();
     host.wait(idle);
     assert!(room());
-    assert_eq!(host.snapshot()["purek"]["room_name"], before);
+    assert_eq!(host.snapshot()["cast_connection"]["room_name"], before);
     // A plain DLNA description is not a Pure K credential and is never kept.
     host.post(
         "/api/purek/prepare",
@@ -1330,8 +1330,8 @@ fn self_test_unmatched_room_is_reported_and_handoff_owns_only_the_tested_device(
     assert_eq!(snapshot["cast"]["self_test"]["purek_room_unmatched"], true);
     let output = &snapshot["media_output"];
     assert_eq!(output["status"], "probing", "{output}");
-    assert_eq!(output["target"], "purek");
-    assert_eq!(output["requested_target"], "purek");
+    assert_eq!(output["target"], "cast");
+    assert_eq!(output["requested_target"], "cast");
     assert_eq!(output["busy"], true);
     assert_eq!(output["desired_playing"], false);
     let deadline = Instant::now() + Duration::from_secs(180);

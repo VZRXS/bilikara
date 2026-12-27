@@ -26,8 +26,8 @@ const ZH = {
   yielding: '正在让给房台…', yielded: '已让给房台', foreign: '检测到其他媒体，已暂停', resuming: '正在继续 bilikara…',
   errors: {
     purek_authorization: '房台授权已失效，请断开后重新扫码。',
-    purek_identity_changed: '房台已换成其他设备，无法继续。请断开后重新连接。',
-    purek_network: '连不上房台，请检查网络后再试。',
+    cast_identity_changed: '房台已换成其他设备，无法继续。请断开后重新连接。',
+    cast_network: '连不上房台，请检查网络后再试。',
     cast_no_media: '没有可以继续播放的歌曲。',
     cast_resume_failed: '没能继续 bilikara，播放保持暂停。',
   },
@@ -145,12 +145,12 @@ async function open(t, role, {phone = false, clock = false} = {}) {
       window.lastMark = mark; window.lastHandoff = handoff; window.lastOptions = {connection_id, room_generation};
       const next = structuredClone(state.data);
       next.state_revision = Number(next.state_revision || 0) + 1;
-      next.media_output = {schema_version: 1, target: 'purek', requested_target: 'purek', status: handoff && handoff.state !== 'active' ? 'paused' : 'streaming',
+      next.media_output = {schema_version: 1, target: 'cast', requested_target: 'cast', status: handoff && handoff.state !== 'active' ? 'paused' : 'streaming',
         authorized: true, available: true, can_manage: role === 'host', qualified: true, offset_mode: 'splice', position: 3, duration: 60,
         busy: false, desired_playing: !handoff || handoff.state === 'active', measured_adjust_latency_ms: null, pipeline_level: 'L1', delivery_mode: 'live'};
       if (handoff) next.media_output.room_handoff = {can_yield: false, can_resume: false, error_code: null, ...handoff};
       if (role === 'host') {
-        next.purek = {...(next.purek || {}), connected: true, room_name: 'Fixture room', connection_type: 'purek', busy: false};
+        next.cast_connection = {...(next.cast_connection || {}), connected: true, room_name: 'Fixture room', connection_type: 'purek', busy: false};
         next.cast = {...(next.cast || {}), phase: 'active', connected: true, owns_playback: true, busy: false, error_code: null,
           handoff_binding: {connection_id, operation_id: 40, room_generation,
             playback_generation: next.playback_generation || 1, output_generation: 2, revision: window.bindingRevision}};
@@ -329,7 +329,7 @@ test('CAST-HANDOFF frontend: Host binds the wait to its request: early, unrelate
   // revision through resuming and back, and the page may see only the end.
   const resume = card(page).locator('.media-output-resume');
   for (const [from, early] of [['yielded', false], ['yielded', true], ['foreign', false]]) {
-    const failed = {state: from, can_yield: from === 'foreign', can_resume: true, error_code: 'purek_network'};
+    const failed = {state: from, can_yield: from === 'foreign', can_resume: true, error_code: 'cast_network'};
     await page.evaluate(failed => publish(failed, {connection_id: 'conn-2', room_generation: 4}), failed);
     await busyFree(page);
     let release; if (early) mock.gate = new Promise(resolve => { release = resolve; });
@@ -347,7 +347,7 @@ test('CAST-HANDOFF frontend: Host binds the wait to its request: early, unrelate
     }
     await page.waitForFunction(() => !BilikaraMediaOutput.busy(), null, {timeout: 2000});
     await busyFree(page);
-    assert.equal(await card(page).locator('.media-output-handoff-error').innerText(), ZH.errors.purek_network, `${from}${early ? ' early' : ''} keeps the specific error`);
+    assert.equal(await card(page).locator('.media-output-handoff-error').innerText(), ZH.errors.cast_network, `${from}${early ? ' early' : ''} keeps the specific error`);
     assert.notEqual(await page.locator('#app-toast').textContent(), ZH.requests.unconfirmed);
     assert.equal(await resume.isEnabled(), true);
   }
@@ -476,7 +476,7 @@ test('CAST-HANDOFF frontend: an omitted handoff field on a casting Host leaves t
   await page.evaluate(() => publish(undefined));
   await openCastMenu(page);
   const group = card(page);
-  assert.equal(await page.evaluate(() => state.data.media_output.target), 'purek');
+  assert.equal(await page.evaluate(() => state.data.media_output.target), 'cast');
   assert.equal(await group.locator('.media-output-handoff').isVisible(), false);
   assert.equal(await group.locator('.media-output-yield').isVisible(), false);
   assert.equal(await group.locator('.media-output-toggle').isEnabled(), true);

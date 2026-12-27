@@ -113,15 +113,15 @@ test('the player page keeps its heading and a fresh stage through every state of
       await page.evaluate(theme => applyTheme(theme), theme);
       await cast(null);
       await check(`${width}x${height} ${theme} idle`, expected);
-      await cast({target: 'local', requested_target: 'purek', authorized: true, can_manage: true, status: 'waiting', waiting_reason: 'song'});
+      await cast({target: 'local', requested_target: 'cast', authorized: true, can_manage: true, status: 'waiting', waiting_reason: 'song'});
       await check(`${width}x${height} ${theme} waiting for the receiver`, expected);
       await cast(null);
       await check(`${width}x${height} ${theme} waiting cleared`, expected);
-      await cast({target: 'purek', requested_target: 'purek', authorized: true, can_manage: true, status: 'waiting', waiting_reason: 'song'});
+      await cast({target: 'cast', requested_target: 'cast', authorized: true, can_manage: true, status: 'waiting', waiting_reason: 'song'});
       await check(`${width}x${height} ${theme} connected`, expected);
-      await cast({target: 'purek', requested_target: 'purek', authorized: true, can_manage: true, status: 'streaming'});
+      await cast({target: 'cast', requested_target: 'cast', authorized: true, can_manage: true, status: 'streaming'});
       await check(`${width}x${height} ${theme} playing`, expected);
-      await cast({target: 'purek', requested_target: 'purek', authorized: true, can_manage: true, status: 'error', last_error: 'purek_output_codec'});
+      await cast({target: 'cast', requested_target: 'cast', authorized: true, can_manage: true, status: 'error', last_error: 'cast_output_codec'});
       await check(`${width}x${height} ${theme} failure`, expected);
       await cast(null);
       await check(`${width}x${height} ${theme} disconnected`, expected);
@@ -134,7 +134,7 @@ test('the player page keeps its heading and a fresh stage through every state of
   for (const [width, height] of [[1280, 720], [1100, 760], [1024, 768], [900, 700], [700, 600]]) {
     await page.setViewportSize({width, height});
     await cast(null, song); await frames();
-    await cast({target: 'purek', requested_target: 'purek', authorized: true, can_manage: true, status: 'streaming', pipeline_level: 'L2'}, song); await frames();
+    await cast({target: 'cast', requested_target: 'cast', authorized: true, can_manage: true, status: 'streaming', pipeline_level: 'L2'}, song); await frames();
     const seen = await sample();
     assert.ok(seen.title.h > 0 && seen.title.bottom <= seen.frame.y, `the song title stays above the player: ${JSON.stringify({width, height, ...seen})}`);
   }

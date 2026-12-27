@@ -141,7 +141,7 @@
   function renderCastStatus(output, hasChoices) {
     const message = document.getElementById("audio-variant-cast-status");
     if (!message) return;
-    const mode = output?.target === "purek" && output.audio_track_switch;
+    const mode = output?.target === "cast" && output.audio_track_switch;
     const error = ["cast_track_prepare_failed", "cast_track_rejected", "cast_track_no_delivery", "cast_track_restore_failed"].includes(output?.last_error)
       ? output.last_error : "";
     // That another operation runs is what the disabled buttons say already. A
@@ -185,7 +185,7 @@
     const taskBusy = supplementInFlight(task);
     const busy = taskBusy || requestInFlight(item);
     const output = snapshot?.media_output;
-    const castTrack = output?.target === "purek" ? output.audio_track_switch : null;
+    const castTrack = output?.target === "cast" ? output.audio_track_switch : null;
     const cachedVariants = castTrack === "remux" ? new Set([...(item?.audio_variants || []), ...supplementVariants(snapshot, item)]
       .filter(variant => variant.audio_url).map(variant => variant.id)) : null;
     for (const root of roots) for (const button of root?.querySelectorAll(".audio-variant-button") || []) {

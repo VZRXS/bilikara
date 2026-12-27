@@ -773,7 +773,7 @@ pub(crate) fn maintain(context: Arc<HostContext>) {
                 Action::Stop => output::stop(false, None).map(|_| ()),
                 Action::Pause => output::stop(true, None).map(|_| ()),
                 Action::Disconnected => {
-                    let _ = output::stop(false, Some("purek_not_authorized"));
+                    let _ = output::stop(false, Some("cast_not_authorized"));
                     Err(failure(
                         409,
                         "not_authorized",
@@ -798,7 +798,7 @@ pub(crate) fn maintain(context: Arc<HostContext>) {
                     return Ok(());
                 }
                 if let Err(error) = result {
-                    if error.code != "purek_busy" {
+                    if error.code != "cast_busy" {
                         app.native().local_output.controller.fail(&error.code);
                         app.native().revision += 1;
                     }

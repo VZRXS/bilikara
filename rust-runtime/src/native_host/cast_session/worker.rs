@@ -376,7 +376,7 @@ pub(super) fn run_with_probe(
                                     false,
                                     result.as_ref().err().map(|e| {
                                         if e.code == purek::PureKErrorCode::AuthorizationRequired.as_str() {
-                                            projection::legacy_error(&e.code).into()
+                                            projection::public_error(&e.code).into()
                                         } else {
                                             e.code.clone()
                                         }
@@ -1447,7 +1447,7 @@ async fn connect(
             };
             update(id, |s| {
                 s.room_failure = Some((
-                    projection::legacy_error(failure.code.as_str()).into(),
+                    projection::public_error(failure.code.as_str()).into(),
                     stage,
                 ))
             });
@@ -2290,10 +2290,10 @@ async fn wait_for_return(
                         Code::AuthorizationRequired | Code::AuthorizationRejected => {
                             "purek_authorization"
                         }
-                        Code::IdentityChanged | Code::RouteChanged => "purek_identity_changed",
-                        _ => "purek_network",
+                        Code::IdentityChanged | Code::RouteChanged => "cast_identity_changed",
+                        _ => "cast_network",
                     }),
-                None => Err("purek_identity_changed"),
+                None => Err("cast_identity_changed"),
             };
             if with_app(|app| {
                 let input = app.current_program()?;
@@ -7012,7 +7012,7 @@ fn record_room_failure<T>(id: u64, operation: &purek::PureKOperation<T>) {
         .unwrap_or("route");
     let code = super::super::purek::authorization_error(error).code;
     update(id, |s| {
-        s.room_failure = Some((projection::legacy_error(&code).into(), stage))
+        s.room_failure = Some((projection::public_error(&code).into(), stage))
     });
 }
 

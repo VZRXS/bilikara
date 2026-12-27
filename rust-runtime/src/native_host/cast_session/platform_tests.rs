@@ -27,7 +27,7 @@ fn critical_thermal_stop_is_fenced_by_the_current_output_lease() {
     with_app(|app| {
         let cast = &mut app.native().cast;
         assert!(matches!(cast.pending, Some(Request::Disconnect)));
-        assert_eq!(cast.platform_stop_error, Some("purek_output_thermal"));
+        assert_eq!(cast.platform_stop_error, Some("cast_output_thermal"));
         cast.pending = None;
         Ok(())
     })

@@ -1044,10 +1044,10 @@ function recordHostDiagnosticError(key, code) {
   const catalog = state.translations?.en || state.translations?.zh;
   if (!catalog || typeof key !== "string" || key.length > 96 || !Object.prototype.hasOwnProperty.call(catalog, key)) return;
   const knownCode = typeof code === "string" && code.length <= 64 && (
-    [`cast.error.${code}`, `ktv.error.${code}`, code.replace(/^purek_/, "cast.receiverError.").replace(/^ktv_/, "ktv.error.")].some(
+    [`cast.error.${code}`, `ktv.error.${code}`, code.replace(/^(?:purek|cast)_/, "cast.receiverError.").replace(/^ktv_/, "ktv.error.")].some(
       candidate => candidate !== code && Object.prototype.hasOwnProperty.call(catalog, candidate))
-    || ["qr_open_failed","network_switch_permission","network_switch_unsupported","purek_output_backend_unavailable",
-      "cast_native_output_active","purek_native_output_active",
+    || ["qr_open_failed","network_switch_permission","network_switch_unsupported","cast_output_backend_unavailable",
+      "cast_native_output_active",
       "diagnostics_busy","diagnostics_clipboard_too_large","diagnostics_share_unavailable","diagnostics_copy_unavailable"].includes(code));
   const recent = state.recentDiagnosticErrors;
   recent.push({key, code:knownCode ? code : null});
@@ -1145,7 +1145,7 @@ function maybeShowIncomingRequestToast(previousData, nextData) {
 function castCompositedActive() {
   const output = state.data?.media_output;
   return ["composited", "transitions"].includes(output?.picture) && !output.composite_reason
-    && (output.target === "purek" || output.requested_target === "purek");
+    && (output.target === "cast" || output.requested_target === "cast");
 }
 function castOverlayText(value, max) {
   // Rust validates Unicode scalars. Keep emoji intact at the length limit
@@ -2473,7 +2473,7 @@ function applyPresentationCompositionDom(generation, composition) {
   }
   state.playerFullscreenInteraction?.sync();
   state.presentationCompositionGeneration = generation;
-  document.body?.classList.toggle("is-presentation-control-host", active || ["purek","native"].includes(state.data?.media_output?.target));
+  document.body?.classList.toggle("is-presentation-control-host", active || ["cast","native"].includes(state.data?.media_output?.target));
   document.body?.classList.remove("is-presentation-stage-only");
   if (elements.playerFrame) {
     elements.playerFrame.inert = active;
@@ -3211,7 +3211,7 @@ const castOutputStateNames = Object.freeze({
 function castOutputState() {
   const output = state.data?.media_output, cast = state.data?.cast, session = state.presentationSession;
   const recovering = Boolean(cast?.auto_reconnect) || ["recovering", "waiting_network"].includes(cast?.phase);
-  if (output?.target === "purek" || (output?.requested_target === "purek" && output.status === "waiting")) {
+  if (output?.target === "cast" || (output?.requested_target === "cast" && output.status === "waiting")) {
     if (recovering || ["starting", "stopping", "probing"].includes(output.status)) return "connecting";
     return ["error", "unsupported"].includes(output.status) ? "error" : "casting";
   }
@@ -3309,7 +3309,7 @@ function renderPresentationOutputControl() {
     && Boolean(selected?.selectable)
     && !requiresHostConfirmation;
   const canDeactivate = session.phase === "active" || session.phase === "activating";
-  const disabled = networkRenderer || state.data?.media_output?.target === "purek" || state.presentationControlBusy
+  const disabled = networkRenderer || state.data?.media_output?.target === "cast" || state.presentationControlBusy
     || state.presentationDisplayBusy
     || !(canActivate || canDeactivate);
   const signature = JSON.stringify({
@@ -3402,7 +3402,7 @@ async function handlePresentationSession(candidate) {
 }
 
 async function activateLocalPresentation() {
-  if(state.data?.media_output?.target === "purek" || state.presentationSession.mode === "networkRenderer")throw new Error(t("mediaOutput.chooseLocal"));
+  if(state.data?.media_output?.target === "cast" || state.presentationSession.mode === "networkRenderer")throw new Error(t("mediaOutput.chooseLocal"));
   const invoke = tauriInvoke("presentation");
   const displayId = state.presentationSelectedDisplayId;
   const selected = presentationDisplayById(displayId);
@@ -3871,7 +3871,7 @@ function usesIosApplicationTransport() {
 }
 
 function renderPresentationHostSurface(session = state.hostPlaybackSession) {
-  const network = ["purek","native"].includes(state.data?.media_output?.target);
+  const network = ["cast","native"].includes(state.data?.media_output?.target);
   const output = state.data?.media_output;
   const preview=state.nativeOutputPreview?.video();
   if(preview)preview.muted=presentationCompositionActive();
@@ -4563,7 +4563,7 @@ async function handlePresentationHostControl(action, button) {
       const command = {toggle:"toggle-play",seek:"seek-absolute","seek-relative":"seek-relative",next:"next-track"}[action];
       if (!item || !command) return;
       const output = state.data.media_output;
-      const connection = state.data.purek?.output?.target_room_id;
+      const connection = state.data.cast_connection?.output?.target_room_id;
       const body = {action:command,item_id:item.id,playback_generation:state.data.playback_generation};
       if (action === "seek") body.target_seconds = Number(elements.presentationHostProgress?.value || 0);
       if (action === "seek-relative") body.delta_seconds = Number(button.dataset.delta || 0);
@@ -4577,7 +4577,7 @@ async function handlePresentationHostControl(action, button) {
       }
       if (outcome.snapshotAccepted) render();
       if (outcome.commandApplied && castCompositedActive()
-        && state.data.purek?.output?.target_room_id === connection) {
+        && state.data.cast_connection?.output?.target_room_id === connection) {
         if (action === "seek" || action === "seek-relative") {
           const requested = body.target_seconds ?? output.position + body.delta_seconds;
           const position = Math.max(0, Math.min(requested, output.duration));
@@ -5664,7 +5664,7 @@ function syncNarrowToolLayout() {
   const variantHeight = elements.audioVariantAnchor && !elements.audioVariantAnchor.hidden
     ? elements.audioVariantAnchor.getBoundingClientRect?.().height || 0
     : 0;
-  const presentationActive = ["purek","native"].includes(state.data?.media_output?.target) || (typeof presentationCompositionActive === "function"
+  const presentationActive = ["cast","native"].includes(state.data?.media_output?.target) || (typeof presentationCompositionActive === "function"
     ? presentationCompositionActive()
     : false);
   // iOS Native transport overlays single-screen video and takes no row.
@@ -11542,7 +11542,7 @@ function render() {
   // mounting its player or rendering the unresolved queue/roster.
   const networkTools = document.getElementById("host-network-tools");
   if (networkTools) networkTools.hidden = !Number.isSafeInteger(data.network?.generation) || state.networkRefreshUnsupported;
-  window.BilikaraCast?.sync(data.purek);
+  window.BilikaraCast?.sync(data.cast_connection);
   syncMediaOutputComponents();
   // Each start of a room hold retires playback-parameter writes queued before it.
   const handoffHeld = Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data));
@@ -17265,7 +17265,7 @@ function renderNetworkDspHelp(panel, helpId) {
   const unavailable = networkDspUnavailable();
   const output = state.data?.media_output;
   // L1 file delivery renders edits into a regenerated file, not live.
-  const fileDelivery = !unavailable && output?.target === "purek" && output.delivery_mode === "file" && output.pipeline_level === "L1";
+  const fileDelivery = !unavailable && output?.target === "cast" && output.delivery_mode === "file" && output.pipeline_level === "L1";
   help.hidden = !unavailable && !fileDelivery;
   help.parentElement.querySelector("[data-network-dsp-default]").hidden = unavailable;
   // A refused source cannot be fixed by changing the delivery mode.
@@ -19433,7 +19433,7 @@ function reconcileHostPlaybackSession(currentItem) {
 }
 
 function networkOutputOwnsPlayback() {
-  return ["purek","native"].includes(state.data?.media_output?.target);
+  return ["cast","native"].includes(state.data?.media_output?.target);
 }
 
 function syncMediaOutputComponents() {

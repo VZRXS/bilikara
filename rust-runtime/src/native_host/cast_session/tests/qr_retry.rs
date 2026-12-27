@@ -6,8 +6,8 @@ fn failed_check(host: &Host, receiver: &Receiver) {
     host.post("/api/cast/connect", json!({})).unwrap();
     host.wait(|s| {
         s["cast"]["phase"] == "idle"
-            && s["purek"]["busy"] == false
-            && s["purek"]["error_stage"] == "authorization"
+            && s["cast_connection"]["busy"] == false
+            && s["cast_connection"]["error_stage"] == "authorization"
     });
 }
 fn report(host: &Host) -> Value {
@@ -67,7 +67,7 @@ fn rejected_room_scan_is_suppressed_without_reauthorizing() {
     host.post("/api/cast/connect", json!({})).unwrap();
     host.wait(|s| {
         s["cast"]["phase"] == "idle"
-            && s["purek"]["busy"] == false
+            && s["cast_connection"]["busy"] == false
             && receiver.state.lock().unwrap().releases == 2
     });
     host.post("/api/purek/prepare", json!({"qr_url":receiver.next_qr()}))
@@ -193,8 +193,8 @@ fn description_and_confirmation_gates_allow_explicit_check_after_official_approv
         host.post("/api/cast/connect", json!({})).unwrap();
         host.wait(|s| {
             s["cast"]["phase"] == "idle"
-                && s["purek"]["busy"] == false
-                && s["purek"]["error_stage"]
+                && s["cast_connection"]["busy"] == false
+                && s["cast_connection"]["error_stage"]
                     == if confirmation {
                         "revalidation"
                     } else {
@@ -234,13 +234,13 @@ fn description_and_confirmation_gates_allow_explicit_check_after_official_approv
             r.gate_confirmation = false;
         }
         host.post("/api/cast/connect", json!({})).unwrap();
-        host.wait(|s| s["cast"]["phase"] == "active" && s["purek"]["connected"] == true);
+        host.wait(|s| s["cast"]["phase"] == "active" && s["cast_connection"]["connected"] == true);
         let diagnostic = report(&host);
         let evidence = &diagnostic["diagnostics"]["cast"]["session_evidence"]["pairing"];
         assert_eq!(evidence["qr_relation"], "same");
         assert_eq!(evidence["confirmation"], "ok");
         host.post("/api/cast/disconnect", json!({})).unwrap();
-        host.wait(|s| s["cast"]["phase"] == "idle" && s["purek"]["busy"] == false);
+        host.wait(|s| s["cast"]["phase"] == "idle" && s["cast_connection"]["busy"] == false);
         host.post("/api/purek/prepare", json!({"qr_url":receiver.qr()}))
             .unwrap();
     }

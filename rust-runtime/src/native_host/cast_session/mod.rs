@@ -2048,7 +2048,7 @@ pub fn platform_stopped(lease_id: u64, reason: i32) {
         cast.platform_output_id = None;
         cast.platform_stop_error = match reason {
             stop_reason::SERVICE_FAILURE => Some("cast_platform_unavailable"),
-            stop_reason::THERMAL_CRITICAL => Some("purek_output_thermal"),
+            stop_reason::THERMAL_CRITICAL => Some("cast_output_thermal"),
             _ => None,
         };
         cast.replace(Request::Disconnect, Phase::Recovering);

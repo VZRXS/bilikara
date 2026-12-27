@@ -157,7 +157,7 @@ test('manual discovery and connections can replace a network wait but not a reco
   ];
   for (const [i, [selector, operation, payload]] of cases.entries()) {
     await page.evaluate(i => fixture.update({
-      purek:{connected:false,room_name:'Fixture room',busy:false},
+      cast_connection:{connected:false,room_name:'Fixture room',busy:false},
       cast:{phase:'recovering',selected:'one',busy:true,connected:false,operation_id:i,
         auto_reconnect:{attempt:1,limit:3},waiting_network:null}
     }), i);
@@ -181,7 +181,7 @@ test('manual discovery and connections can replace a network wait but not a reco
     const scan = operation === 'discover';
     await page.evaluate(({id,scan}) => {
       fixture.update({cast:{phase:scan?'discovering':'connecting',busy:true,operation_id:id,waiting_network:null},
-        purek:{busy:true}});
+        cast_connection:{busy:true}});
       fixture.resolve({accepted:true,operation_id:id});
     }, {id:i+1,scan});
     assert.equal(await page.locator('#cast-wait-actions').isVisible(), false);
@@ -189,7 +189,7 @@ test('manual discovery and connections can replace a network wait but not a reco
     assert.ok(await button.isDisabled());
     await page.evaluate(({scan,key}) => fixture.update({
       cast:{phase:scan?'idle':'active',connected:!scan,selected:key,busy:false},
-      purek:{connected:!scan,busy:false}
+      cast_connection:{connected:!scan,busy:false}
     }), {scan,key:payload.device_key || 'one'});
     await idle(page,selector);
     assert.equal(await button.isEnabled(), true, 'a new search, or the end of the connection');
@@ -201,7 +201,7 @@ test('a network wait has one action that reconnects and one that ends it', async
   const visible = () => page.evaluate(() => [...document.querySelectorAll('#cast-wait-reconnect, #cast-wait-disconnect, #cast-cancel-operation, #cast-remove, #cast-submit, [data-cast-connect]')]
     .filter(button => button.getClientRects().length).map(button => button.id || button.dataset.castConnect));
   const wait = selected => page.evaluate(selected => fixture.update({
-    purek:{connected:false,room_name:'Fixture room',busy:false},
+    cast_connection:{connected:false,room_name:'Fixture room',busy:false},
     cast:{phase:'waiting_network',selected,busy:false,connected:false,waiting_network:{remaining_ms:600000,attempts:0,limit_ms:600000}}
   }), selected);
   await wait('one');
@@ -236,7 +236,7 @@ test('network wait allows a gated receiver scan without bypassing authorization'
 test('a retained cast retries in place and starts a fresh connection after its network wait expires', async t => {
   const page = await openManage(t,{language:'en'});
   await page.evaluate(() => fixture.update({
-    purek:{room_name:'Fixture room',connected:false},
+    cast_connection:{room_name:'Fixture room',connected:false},
     cast:{phase:'waiting_network',busy:false,connected:false,waiting_network:{remaining_ms:1000}}
   }));
   const retry = page.locator('#cast-wait-reconnect'), reconnect = page.locator('#cast-submit');
@@ -253,7 +253,7 @@ test('a retained cast retries in place and starts a fresh connection after its n
   await reconnect.click();
   assert.deepEqual(await page.evaluate(() => fixture.calls.at(-1)),{path:'/api/cast/connect',payload:{address_confirmed:false}});
   await page.evaluate(() => {
-    fixture.update({cast:{phase:'active',connected:true,operation_id:2},purek:{connected:true}});
+    fixture.update({cast:{phase:'active',connected:true,operation_id:2},cast_connection:{connected:true}});
     fixture.resolve({accepted:true,operation_id:2});
   });
   await idle(page,'#cast-submit');
@@ -262,7 +262,7 @@ test('a retained cast retries in place and starts a fresh connection after its n
 test('recovering without a cleanup error offers neither immediate retry nor a fresh connection', async t => {
   const page = await openManage(t,{language:'en'});
   await page.evaluate(() => fixture.update({
-    purek:{room_name:'Fixture room',connected:false},
+    cast_connection:{room_name:'Fixture room',connected:false},
     cast:{phase:'recovering',error_code:null,busy:false,connected:false}
   }));
   assert.equal(await page.locator('#cast-wait-actions').isVisible(),false);
@@ -319,13 +319,13 @@ test('360px Android empty discovery shows localized router, same-name and pairin
     },language);
     const hint = page.locator('#cast-empty-hint');
     const copy = dictionary[language];
-    assert.equal(await hint.innerText(),[copy['cast.emptyHint.generic'],copy['cast.emptyHint.purek']].join(' '));
+    assert.equal(await hint.innerText(),[copy['cast.emptyHint.generic'],copy['cast.emptyHint.cast_connection']].join(' '));
     await page.evaluate(() => fixture.update({cast:{discovery_hint:'same_ssid_multi_ap'},
       network:{switch_capability:'unsupported',same_ssid:{source:'android_scan',status:'ok',ap_count:3,strongest_band:'5'}}}));
     const message = await hint.innerText();
     assert.ok(message.includes(copy['cast.emptyHint.sameSsid'].replace('{count}','3')));
     assert.ok((await page.locator('#cast-detection-status').innerText()).includes(copy['cast.emptyHint.band'].replace('{band}','5')));
-    assert.ok(message.includes(copy['cast.emptyHint.purek']));
+    assert.ok(message.includes(copy['cast.emptyHint.cast_connection']));
     assert.ok(!message.includes(copy['cast.emptyHint.enable']));
     const bounds = await hint.boundingBox();
     assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 360);

@@ -21,7 +21,7 @@ pub(super) fn apply(phase: OutputActivity) -> Result<(), ApiError> {
     let mut applied = APPLIED.lock().map_err(|_| {
         ApiError::new(
             503,
-            "purek_output_platform",
+            "cast_output_platform",
             "Output resource lock unavailable",
         )
     })?;
@@ -36,11 +36,11 @@ pub(super) fn apply(phase: OutputActivity) -> Result<(), ApiError> {
                 503,
                 match e {
                     crate::cast_platform::PlatformError::ForegroundRequired => {
-                        "purek_output_foreground_required"
+                        "cast_output_foreground_required"
                     }
                     crate::cast_platform::PlatformError::Unavailable
                     | crate::cast_platform::PlatformError::AlreadyInstalled => {
-                        "purek_output_platform"
+                        "cast_output_platform"
                     }
                 },
                 "Output resources unavailable; retry in foreground",
@@ -71,7 +71,7 @@ pub fn interrupted(lease: u64, reason: i32) {
         let mut applied = APPLIED.lock().map_err(|_| {
             ApiError::new(
                 503,
-                "purek_output_platform",
+                "cast_output_platform",
                 "Output resource lock unavailable",
             )
         })?;
@@ -79,9 +79,9 @@ pub fn interrupted(lease: u64, reason: i32) {
             return Ok(());
         }
         let code = match reason {
-            stop_reason::NOTIFICATION => "purek_output_notification_stop",
-            stop_reason::THERMAL_CRITICAL => "purek_output_thermal",
-            _ => "purek_output_platform_stopped",
+            stop_reason::NOTIFICATION => "cast_output_notification_stop",
+            stop_reason::THERMAL_CRITICAL => "cast_output_thermal",
+            _ => "cast_output_platform_stopped",
         };
         applied.lease = None;
         applied.phase = Some(OutputActivity::Stopped);
@@ -96,7 +96,7 @@ pub fn thermal(lease: u64, status: i32, headroom: f32) {
         let applied = APPLIED.lock().map_err(|_| {
             ApiError::new(
                 503,
-                "purek_output_platform",
+                "cast_output_platform",
                 "Output resource lock unavailable",
             )
         })?;

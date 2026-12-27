@@ -9,11 +9,8 @@ pub(crate) mod assistance;
 mod room;
 use super::cast_session::State as RoomState;
 pub(crate) use room::Room;
-fn failure(status: u16, code: &str, message: &str) -> ApiError {
-    ApiError::new(status, &format!("purek_{code}"), message)
-}
 fn busy(app: &mut crate::app_state::AppState, reason: &'static str) -> ApiError {
-    failure(409, "busy", "房间操作正在进行，请稍后重试").with_reason(app, reason)
+    ApiError::new(409, "cast_busy", "房间操作正在进行，请稍后重试").with_reason(app, reason)
 }
 pub(super) fn authorization_error(error: &t9::PureKError) -> ApiError {
     use crate::dlna::ErrorCode as Cause;
@@ -22,17 +19,17 @@ pub(super) fn authorization_error(error: &t9::PureKError) -> ApiError {
         Code::ThirdPartyQr(vendor) => {
             return ApiError::new(400, vendor.error_code(), "请扫描投屏设备的二维码");
         }
-        Code::InvalidQr | Code::AddressNotAllowed => (400, "qr_invalid"),
-        Code::AddressConfirmationRequired => (409, "address_confirmation_required"),
-        Code::IdentityChanged | Code::RouteChanged => (409, "identity_changed"),
-        Code::MissingRegistrationService => (502, "renderer"),
-        Code::AuthorizationRequired | Code::AuthorizationRejected => (502, "authorization"),
-        Code::Cancelled => (409, "cancelled"),
-        Code::Unavailable => (503, "unavailable"),
+        Code::InvalidQr | Code::AddressNotAllowed => (400, "purek_qr_invalid"),
+        Code::AddressConfirmationRequired => (409, "purek_address_confirmation_required"),
+        Code::IdentityChanged | Code::RouteChanged => (409, "cast_identity_changed"),
+        Code::MissingRegistrationService => (502, "cast_renderer"),
+        Code::AuthorizationRequired | Code::AuthorizationRejected => (502, "purek_authorization"),
+        Code::Cancelled => (409, "cast_cancelled"),
+        Code::Unavailable => (503, "cast_unavailable"),
         _ => match error.cause.code {
-            Cause::HttpStatus => (502, "http"),
-            Cause::Policy(_) | Cause::InvalidUtf8 => (502, "protocol"),
-            _ => (502, "network"),
+            Cause::HttpStatus => (502, "cast_http"),
+            Cause::Policy(_) | Cause::InvalidUtf8 => (502, "cast_protocol"),
+            _ => (502, "cast_network"),
         },
     };
     let mut facts = json!({});
@@ -49,15 +46,15 @@ pub(super) fn authorization_error(error: &t9::PureKError) -> ApiError {
     if error.cause.is_network() {
         facts["transport"] = json!(error.cause.code.as_str());
     }
-    failure(
+    ApiError::new(
         status,
         code,
         match code {
-            "qr_invalid" => "这不是可用的房间二维码，或内容不完整，请对准接收端屏幕上的二维码重新扫描。",
-            "address_confirmation_required" => "二维码用主机名指向接收端，而 Host 只连接局域网的 IPv4 地址，请确认链接来自当前门店房台后重试。",
-            "authorization" => "接收端未接受 Host 的登记，请先在微信中完成授权，再重试。",
-            "identity_changed" => "连接途中应答的不再是同一台接收端，或 Host 的网络发生了变化，请重新扫描二维码。",
-            "renderer" => "接收端有响应，但不提供登记设备的方式，请在 Host 用“查找设备”连接。",
+            "purek_qr_invalid" => "这不是可用的房间二维码，或内容不完整，请对准接收端屏幕上的二维码重新扫描。",
+            "purek_address_confirmation_required" => "二维码用主机名指向接收端，而 Host 只连接局域网的 IPv4 地址，请确认链接来自当前门店房台后重试。",
+            "purek_authorization" => "接收端未接受 Host 的登记，请先在微信中完成授权，再重试。",
+            "cast_identity_changed" => "连接途中应答的不再是同一台接收端，或 Host 的网络发生了变化，请重新扫描二维码。",
+            "cast_renderer" => "接收端有响应，但不提供登记设备的方式，请在 Host 用“查找设备”连接。",
             _ => "连接步骤没有完成，请检查 Host 是否连着房间的 Wi-Fi，以及授权是否已完成。",
         },
     )
@@ -68,20 +65,22 @@ fn decode(discovered_location: Option<&str>, body: &Value) -> Result<String, Api
     let width = body["width"]
         .as_u64()
         .filter(|v| (32..=576).contains(v))
-        .ok_or_else(|| failure(400, "qr_image", "二维码图片尺寸无效"))? as usize;
+        .ok_or_else(|| ApiError::new(400, "purek_qr_image", "二维码图片尺寸无效"))?
+        as usize;
     let height = body["height"]
         .as_u64()
         .filter(|v| (32..=576).contains(v))
-        .ok_or_else(|| failure(400, "qr_image", "二维码图片尺寸无效"))? as usize;
+        .ok_or_else(|| ApiError::new(400, "purek_qr_image", "二维码图片尺寸无效"))?
+        as usize;
     let encoded = body["pixels"]
         .as_str()
         .filter(|v| v.len() <= 576 * 576 * 4 / 3 + 4)
-        .ok_or_else(|| failure(400, "qr_image", "二维码图片过大"))?;
+        .ok_or_else(|| ApiError::new(400, "purek_qr_image", "二维码图片过大"))?;
     let pixels = STANDARD
         .decode(encoded)
-        .map_err(|_| failure(400, "qr_image", "二维码图片无效"))?;
+        .map_err(|_| ApiError::new(400, "purek_qr_image", "二维码图片无效"))?;
     if pixels.len() != width * height {
-        return Err(failure(400, "qr_image", "二维码图片尺寸不匹配"));
+        return Err(ApiError::new(400, "purek_qr_image", "二维码图片尺寸不匹配"));
     }
     // Use the perspective-aware QR reader for camera photos. Keep decoding
     // local, QR-only and bounded by the same grayscale input limits.
@@ -105,9 +104,9 @@ fn decode(discovered_location: Option<&str>, body: &Value) -> Result<String, Api
     })
     .collect();
     if values.len() != 1 {
-        return Err(failure(
+        return Err(ApiError::new(
             400,
-            "qr_image",
+            "purek_qr_image",
             "请使用只含一个房间投屏二维码的清晰图片",
         ));
     }
@@ -127,7 +126,11 @@ pub(super) fn route(
     body: &Value,
 ) -> Result<Value, ApiError> {
     if !matches!(path, "/api/purek/prepare" | "/api/purek/decode") {
-        return Err(failure(410, "retired", "此接口已退役，请使用 /api/cast/*"));
+        return Err(ApiError::new(
+            410,
+            "purek_retired",
+            "此接口已退役，请使用 /api/cast/*",
+        ));
     }
     if method != Method::POST || !body.is_object() {
         return Err(ApiError::invalid("此接口需要 JSON POST"));
@@ -238,12 +241,6 @@ pub(super) fn assisted_connect(
             return Err(error);
         }
         Ok(Some(assistance::connection_frame(app, remote)))
-    })
-    .map_err(|mut error| {
-        if error.code == "cast_native_output_active" {
-            error.code = "purek_native_output_active".into();
-        }
-        error
     })
 }
 pub(super) fn maintain(context: Arc<HostContext>) {

@@ -308,7 +308,7 @@ pub(crate) fn room_status(room: &RoomState, assistance: &Assistance) -> Value {
             Some("error")
                 if !output["last_error"]
                     .as_str()
-                    .is_some_and(|code| code.starts_with("purek_output_")) =>
+                    .is_some_and(|code| code.starts_with("cast_output_")) =>
             {
                 "capability_unverified"
             }
@@ -1916,7 +1916,7 @@ mod tests {
         for (cause, code) in [
             ("receiver_connected", "ktv_receiver_connected"),
             ("room_missing", "ktv_scan_required"),
-            ("room_busy", "purek_busy"),
+            ("room_busy", "cast_busy"),
         ] {
             let mut app = setup();
             let (_, id) = lan(&mut app, "phone", true);

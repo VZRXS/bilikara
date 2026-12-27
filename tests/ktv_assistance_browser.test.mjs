@@ -17,10 +17,10 @@ const read=name=>readFileSync(path.join(root,'static',name),'utf8');
 let desktop=process.env.BILIKARA_TEST_NATIVE_HOST_BINARY,alpha;
 before(async()=>{if(process.platform!=='linux')return;desktop||=await buildNativeHost();alpha=process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY||await buildNativeAlpha();},{timeout:300000});
 const evidence=process.env.BILIKARA_KTV_EVIDENCE;
-const roomState=async server=>(await server.api('/api/state')).purek;
+const roomState=async server=>(await server.api('/api/state')).cast_connection;
 async function disconnect(server){
   await server.api('/api/cast/disconnect',{});
-  return waitFor(async()=>{const s=await server.api('/api/state');return s.cast.phase==='idle'&&!s.cast.busy&&s.purek;},'awaited receiver cleanup');
+  return waitFor(async()=>{const s=await server.api('/api/state');return s.cast.phase==='idle'&&!s.cast.busy&&s.cast_connection;},'awaited receiver cleanup');
 }
 async function settleLayout(page,scope='#cast-modal'){
   await page.evaluate(async scope=>{
@@ -265,14 +265,14 @@ for(const engine of [chromium,webkit])for(const platform of ['android','ios'])te
     // authoritative terminal state, not the intermediate disconnected frame.
     const retainedRoom=await waitFor(async()=>{
       const s=await server.api('/api/state');
-      return s.cast.phase==='idle'&&!s.cast.busy&&!s.purek.connected&&s.purek;
+      return s.cast.phase==='idle'&&!s.cast.busy&&!s.cast_connection.connected&&s.cast_connection;
     },'Host management disconnect released the receiver');
     assert.equal(retainedRoom.room_name,'Fixture room','disconnect keeps the Host-authorized room');
     assert.equal(retainedRoom.connection_type,'purek');
     assert.equal(tv.state.authorized,false,'the receiver registration is revoked before disconnect settles');
     await host.locator('#cast-close').click();
     await host.locator('#cast-open').click();await host.waitForFunction(()=>!document.querySelector('#cast-close').disabled);
-    await host.waitForFunction(()=>state.data.cast.phase==='idle'&&!state.data.cast.busy&&!state.data.purek.connected
+    await host.waitForFunction(()=>state.data.cast.phase==='idle'&&!state.data.cast.busy&&!state.data.cast_connection.connected
       &&document.querySelector('#cast-open').textContent===t('cast.menuManage'));
     assert.equal(await host.locator('#cast-dialog-title').textContent(),await host.evaluate(()=>t('cast.manage')));
     assert.equal(await host.locator('#ktv-host-local-scan').isVisible(),false);
@@ -901,7 +901,7 @@ for(const engine of[chromium,webkit])test(`${engine.name()} Desktop explicitly r
   tv.state.hold=null;releaseCheck();await waitFor(async()=>(await server.api('/api/ktv/host')).session.status==='error','actual Host-bound denial');
   await host.waitForFunction(()=>document.querySelector('#ktv-host-session').textContent===t('ktv.session.error')&&!document.querySelector('#cast-submit').disabled);tv.state.deny=false;
   await host.locator('#cast-submit').click();await waitFor(async()=>(await server.api('/api/ktv/host')).session.status==='completed','Host completes the same bound request');
-  await host.waitForFunction(()=>state.data.purek.connected);
+  await host.waitForFunction(()=>state.data.cast_connection.connected);
   assert.equal(await host.locator('#ktv-host-authorization-url').inputValue(),'');assert.equal(await host.locator('#ktv-host-authorization').isVisible(),false);
   assert.deepEqual(errors,[]);
 });
@@ -935,7 +935,7 @@ for(const engine of[chromium,webkit])test(`${engine.name()} Host explains an inv
   // still visible. An authoritative refresh should restore the valid binding.
   await host.evaluate(()=>{
     state.data.ktv_assistance={...state.data.ktv_assistance,candidate_owned:false};
-    window.BilikaraCast.sync(state.data.purek);
+    window.BilikaraCast.sync(state.data.cast_connection);
     document.querySelector('#cast-submit').click();
   });
   await host.waitForFunction(()=>document.querySelector('#cast-error:not([hidden])')?.textContent===t('ktv.error.scan_required'));
@@ -995,7 +995,7 @@ for(const [engine,nativeOutput] of [[chromium,false],[webkit,false],[chromium,tr
   if(nativeOutput){
     const selected=await server.api('/api/player/output',{target:'native',experimental:true});
     assert.equal(selected.media_output.target,'native');
-    assert.equal(selected.purek.connected,false);
+    assert.equal(selected.cast_connection.connected,false);
   }
   await page.locator('#ktv-menu-scan').click();await approve();
   assert.equal(await page.locator('#ktv-capture-input').getAttribute('capture'),'environment');
@@ -1025,7 +1025,7 @@ for(const [engine,nativeOutput] of [[chromium,false],[webkit,false],[chromium,tr
   assert.ok(!projection.includes('projection_url')&&!projection.includes('synthetic-ktv-private'));
   if(nativeOutput)assert.equal((await server.api('/api/state')).media_output.target,'native','scanning preserves the native output');
   await page.locator('#ktv-check').click();await waitFor(async()=>(await roomState(server)).connected,'LAN authorized receiver check');
-  if(nativeOutput)assert.equal((await server.api('/api/state')).media_output.requested_target,'purek');
+  if(nativeOutput)assert.equal((await server.api('/api/state')).media_output.requested_target,'cast');
   await page.waitForFunction(()=>document.querySelector('#ktv-authorization-url').value==='');
   await shot(page,`http-lan-authorized-${engine.name()}`,'#ktv-remote-modal');
   await page.locator('#ktv-remote-close').click();

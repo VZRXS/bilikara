@@ -203,7 +203,7 @@ for(const engine of [chromium,webkit])for(const [platform,width] of [['desktop',
   assert.equal(await page.evaluate(()=>document.getElementById('media')===savedMedia),true);
   for (const mode of ['file_required', 'pending', 'remux']) {
     await page.evaluate(mode=>{
-      state.data.media_output={target:'purek',audio_track_switch:mode};
+      state.data.media_output={target:'cast',audio_track_switch:mode};
       render();
     },mode);
     assert.equal(await button.isEnabled(),mode==='remux',`track availability follows ${mode}`);
@@ -222,7 +222,7 @@ for(const engine of [chromium,webkit])for(const [platform,width] of [['desktop',
     const strings=languages[language];
     await page.evaluate(strings=>{
       window.t=k=>strings[k]||k;
-      state.data.media_output={target:'purek',audio_track_switch:'switching'};
+      state.data.media_output={target:'cast',audio_track_switch:'switching'};
       render();
     },strings);
     const status=page.locator('#audio-variant-cast-status');
@@ -230,7 +230,7 @@ for(const engine of [chromium,webkit])for(const [platform,width] of [['desktop',
     assert.equal(await button.getAttribute('aria-description'),strings['cast.trackSwitching']);
     assert.equal(await button.isEnabled(),false);
     await page.evaluate(()=>{
-      state.data.media_output={target:'purek',audio_track_switch:'remux',last_error:'cast_track_no_delivery'};
+      state.data.media_output={target:'cast',audio_track_switch:'remux',last_error:'cast_track_no_delivery'};
       render();
     });
     assert.equal(await status.isVisible(),true);

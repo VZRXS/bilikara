@@ -16,9 +16,9 @@ const parts = '{preferred_page: 1, pages: [{page: 1, part: "A", duration: 30}, {
 const press = selector => `document.querySelector('${selector}').click()`;
 const casting = `(() => {
   fetchState = async () => {}; state.eventSource?.close();
-  state.data = {...state.data, cast: {...state.data.cast, phase: 'active', connected: true, busy: false}, purek: {...state.data.purek, connected: true, room_name: 'TV', connection_type: 'dlna', busy: false},
-    media_output: {...state.data.media_output, available: true, can_manage: true, authorized: true, busy: false, target: 'purek', requested_target: 'purek', status: 'streaming'}};
-  BilikaraCast.sync(state.data.purek); syncMediaOutputComponents();
+  state.data = {...state.data, cast: {...state.data.cast, phase: 'active', connected: true, busy: false}, cast_connection: {...state.data.cast_connection, connected: true, room_name: 'TV', connection_type: 'dlna', busy: false},
+    media_output: {...state.data.media_output, available: true, can_manage: true, authorized: true, busy: false, target: 'cast', requested_target: 'cast', status: 'streaming'}};
+  BilikaraCast.sync(state.data.cast_connection); syncMediaOutputComponents();
   document.querySelector('#presentation-settings-toggle').click();
 })()`;
 const HOST = {playback: '0', cast: casting, access: 'setRemoteQrPinned(true)', parts: `openBindingModal({}, ${parts})`, devices: `BilikaraCast.show('devices')`,

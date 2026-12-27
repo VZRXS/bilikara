@@ -210,7 +210,7 @@ fn prepare(
                     Some("aac" | "flac" | "eac3" | "ac3" | "mp3" | "opus")
                 ))
         {
-            trace.preflight(json!({"outcome":"failed","code":"purek_output_codec",
+            trace.preflight(json!({"outcome":"failed","code":"cast_output_codec",
                 "video_codec":video_codec,"audio_codecs":audio_codecs}));
             return Err(failure(
                 409,
@@ -390,7 +390,7 @@ pub(super) fn start_managed(
                                 app.native()
                                     .local_output
                                     .controller
-                                    .fail("purek_output_pipeline");
+                                    .fail("cast_output_pipeline");
                                 app.native().revision += 1;
                             }
                             Ok(())
@@ -520,8 +520,8 @@ fn record_preview_failure(controller: &mut super::controller::Controller) -> Str
     if let Some(primary) = &controller.error {
         return primary.clone();
     }
-    controller.fail("purek_output_preview_lost");
-    "purek_output_preview_lost".into()
+    controller.fail("cast_output_preview_lost");
+    "cast_output_preview_lost".into()
 }
 
 fn monitor_preview(
@@ -569,7 +569,7 @@ mod tests {
     use super::*;
     #[test]
     fn preview_loss_preserves_the_primary_pipeline_or_decoder_error() {
-        for primary in ["purek_output_pipeline", "purek_output_preview_decode"] {
+        for primary in ["cast_output_pipeline", "cast_output_preview_decode"] {
             let mut controller = super::super::controller::Controller::default();
             controller.fail(primary);
             assert_eq!(record_preview_failure(&mut controller), primary);
@@ -579,11 +579,11 @@ mod tests {
         let mut controller = super::super::controller::Controller::default();
         assert_eq!(
             record_preview_failure(&mut controller),
-            "purek_output_preview_lost"
+            "cast_output_preview_lost"
         );
         assert_eq!(
             controller.error.as_deref(),
-            Some("purek_output_preview_lost")
+            Some("cast_output_preview_lost")
         );
         assert!(controller.release_platform);
     }

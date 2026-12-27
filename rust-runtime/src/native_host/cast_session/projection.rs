@@ -1,16 +1,38 @@
-//! next 3057fb7 snapshot contract, projected from the R1/R2 T5 authority.
+//! What the clients see of the cast session.
 //! No connection, output selection or playback state is owned by this adapter.
 use super::*;
 
-// Keep the existing next vocabulary on compatibility fields. The cast snapshot
-// and T7 report retain the original R1 code for more detailed diagnostics.
-pub(super) fn legacy_error(code: &str) -> &str {
+/// Codes that already say what a client shows.
+const PUBLIC: &[&str] = &[
+    "cast_authorization_required",
+    "cast_busy",
+    "cast_http",
+    "cast_identity_changed",
+    "cast_native_output_active",
+    "cast_network",
+    "cast_not_authorized",
+    "cast_protocol",
+    "cast_protocol_info",
+    "cast_receiver_fault",
+    "cast_renderer",
+    "cast_stopped",
+    "cast_unavailable",
+];
+
+// Clients get a few codes that name what a person can do. The cast snapshot and
+// the report keep the exact one.
+pub(super) fn public_error(code: &str) -> &str {
     match code {
         "cast_purek_address_confirmation_required" | "purek_address_confirmation_required" => {
             "purek_qr_invalid"
         }
-        "cast_purek_cancelled" | "cancelled" | "purek_cancelled" => "purek_stopped",
-        code if code.starts_with("purek_") => code,
+        "cast_purek_cancelled" | "cancelled" | "cast_cancelled" => "cast_stopped",
+        code if code.starts_with("purek_")
+            || code.starts_with("cast_output_")
+            || PUBLIC.contains(&code) =>
+        {
+            code
+        }
         "cast_track_prepare_failed"
         | "cast_track_rejected"
         | "cast_track_no_delivery"
@@ -23,14 +45,14 @@ pub(super) fn legacy_error(code: &str) -> &str {
         "cast_purek_authorization_rejected" | "cast_purek_authorization_required" => {
             "purek_authorization"
         }
-        "authorization_required" => "purek_authorization_required",
-        "cast_purek_identity_changed" | "cast_purek_route_changed" => "purek_identity_changed",
+        "authorization_required" => "cast_authorization_required",
+        "cast_purek_identity_changed" | "cast_purek_route_changed" => "cast_identity_changed",
         "cast_purek_registration_unavailable"
         | "missing_av_transport"
         | "not_renderer"
-        | "cast_renderer_unavailable" => "purek_renderer",
-        "cast_purek_unavailable" | "unavailable" => "purek_unavailable",
-        "cast_purek_http" | "http_status" => "purek_http",
+        | "cast_renderer_unavailable" => "cast_renderer",
+        "cast_purek_unavailable" | "unavailable" => "cast_unavailable",
+        "cast_purek_http" | "http_status" => "cast_http",
         "cast_purek_description"
         | "invalid_xml"
         | "invalid_utf8"
@@ -38,7 +60,7 @@ pub(super) fn legacy_error(code: &str) -> &str {
         | "xml_too_deep"
         | "invalid_service"
         | "external_control"
-        | "invalid_soap" => "purek_protocol",
+        | "invalid_soap" => "cast_protocol",
         "cast_purek_resolve"
         | "cast_purek_route"
         | "route_unavailable"
@@ -47,26 +69,24 @@ pub(super) fn legacy_error(code: &str) -> &str {
         | "connect"
         | "timeout"
         | "io"
-        | "http_initialization" => "purek_network",
-        "soap_fault" => "purek_receiver_fault",
-        "cast_backend_unavailable" => "purek_output_backend_unavailable",
+        | "http_initialization" => "cast_network",
+        "soap_fault" => "cast_receiver_fault",
+        "cast_backend_unavailable" => "cast_output_backend_unavailable",
         "cast_receiver_unreachable"
         | "cast_network_wait_expired"
         | "cast_reconnect_exhausted"
         | "cast_receiver_stalled"
-        | "cast_transport_stopped" => "purek_output_interrupted",
-        "cast_native_output_active" => "purek_native_output_active",
-        "cast_busy" => "purek_busy",
-        _ => "purek_output_pipeline",
+        | "cast_transport_stopped" => "cast_output_interrupted",
+        _ => "cast_output_pipeline",
     }
 }
 
-fn legacy_protocol_error(code: &str) -> &str {
+fn public_protocol_error(code: &str) -> &str {
     match code {
-        "connect" | "timeout" | "io" => "purek_network",
-        "http_status" => "purek_http",
-        "unavailable" => "purek_output_no_connection_manager",
-        _ => "purek_protocol_info",
+        "connect" | "timeout" | "io" => "cast_network",
+        "http_status" => "cast_http",
+        "unavailable" => "cast_output_no_connection_manager",
+        _ => "cast_protocol_info",
     }
 }
 
@@ -171,8 +191,8 @@ impl State {
             status = "waiting";
         }
         let mut projection = json!({"schema_version":1,
-            "target":if self.owns_playback {"purek"} else {"local"},
-            "requested_target":if self.output_enabled || self.self_test_owns_output() {"purek"} else {"local"},
+            "target":if self.owns_playback {"cast"} else {"local"},
+            "requested_target":if self.output_enabled || self.self_test_owns_output() {"cast"} else {"local"},
             "status":status,"available":super::media::output_available(),
             "authorized":self.connected,"can_manage":host,"experimental":true,"qualified":false,
             "busy":self.phase != Phase::WaitingNetwork && (self.reconnect.is_some() || self.room_busy || self.pending.is_some() || self.control_busy || self.self_test_owns_output()),
@@ -240,7 +260,7 @@ impl State {
     fn failure(&self) -> Value {
         self.output_failure
             .as_ref()
-            .map(|(code, stage)| (legacy_error(code), *stage))
+            .map(|(code, stage)| (public_error(code), *stage))
             .or_else(|| self.room_error_projection())
             .map(|(code, stage)| json!({"stage":stage,"code":code}))
             .unwrap_or(Value::Null)
@@ -262,7 +282,7 @@ impl State {
                 .map(|(code, stage)| (code.as_str(), *stage))
                 .unwrap_or_else(|| {
                     (
-                        legacy_error(raw),
+                        public_error(raw),
                         match raw {
                             "cast_purek_qr_invalid"
                             | "cast_purek_address_not_allowed"
@@ -289,7 +309,7 @@ impl State {
 
     fn output_error(&self) -> Option<&str> {
         if let Some((code, _)) = &self.output_failure {
-            return Some(legacy_error(code));
+            return Some(public_error(code));
         }
         if self.owns_playback
             && let Some(code) = self.track_error
@@ -297,12 +317,12 @@ impl State {
             return Some(code);
         }
         match self.status() {
-            "unsupported" => Some("purek_output_no_av_transport"),
+            "unsupported" => Some("cast_output_no_av_transport"),
             "unverified" => Some(
                 self.protocol_error
                     .as_deref()
-                    .map(legacy_protocol_error)
-                    .unwrap_or("purek_output_capabilities_unverified"),
+                    .map(public_protocol_error)
+                    .unwrap_or("cast_output_capabilities_unverified"),
             ),
             _ => self.room_error_projection().map(|(code, _)| code),
         }
@@ -441,7 +461,7 @@ impl State {
                     "has_av_transport":self.connected && renderer.is_some(),
                     "has_rendering_control":self.connected && renderer.is_some_and(|r|r.description.rendering_control.is_some()),
                     "has_connection_manager":self.connected && renderer.is_some_and(|r|r.description.connection_manager.is_some()),
-                    "protocol_info_state":self.protocol_state.unwrap_or(crate::dlna::diagnostics::ProtocolState::NotChecked),"protocol_info_error":self.protocol_error.as_deref().map(legacy_protocol_error),
+                    "protocol_info_state":self.protocol_state.unwrap_or(crate::dlna::diagnostics::ProtocolState::NotChecked),"protocol_info_error":self.protocol_error.as_deref().map(public_protocol_error),
                     "supports_play":false,"supports_pause":false,"supports_seek":false,
                     // Runtime capabilities of an admitted live L1 stream only; file
                     // regeneration is reported by pipeline_level, never here.
@@ -498,14 +518,14 @@ pub(crate) fn output_command(
             if !app.native().cast.owns_playback {
                 return Err(ApiError::new(
                     409,
-                    "purek_output_not_selected",
+                    "cast_output_not_selected",
                     "Select output on Host first",
                 ));
             }
             if !app.native().cast.l1 && mode != bilikara_rust::output_audio::OffsetMode::Splice {
                 return Err(ApiError::new(
                     409,
-                    "purek_output_l1_required",
+                    "cast_output_l1_required",
                     "L1 output is required",
                 ));
             }
@@ -517,7 +537,7 @@ pub(crate) fn output_command(
     with_app(|app| app.native_authorize(identity, true))?;
     let target = body["target"]
         .as_str()
-        .filter(|t| matches!(*t, "local" | "purek" | "native"))
+        .filter(|t| matches!(*t, "local" | "cast" | "native"))
         .ok_or_else(|| ApiError::invalid("Invalid output target"))?;
     if object
         .keys()
@@ -526,7 +546,7 @@ pub(crate) fn output_command(
     {
         return Err(ApiError::new(
             400,
-            "purek_output_experimental",
+            "cast_output_experimental",
             "Experimental output requires confirmation",
         ));
     }
@@ -548,14 +568,14 @@ pub(crate) fn output_command(
         if connecting {
             return Err(ApiError::new(
                 409,
-                "purek_busy",
+                "cast_busy",
                 "Receiver connection is pending",
             ));
         }
-        if target == "purek" {
+        if target == "cast" {
             return Err(ApiError::new(
                 409,
-                "purek_not_authorized",
+                "cast_not_authorized",
                 "Connect a receiver first",
             ));
         }
@@ -566,7 +586,7 @@ pub(crate) fn output_command(
         identity,
         &Method::POST,
         "/api/cast/output",
-        &json!({"enabled":target=="purek"}),
+        &json!({"enabled":target=="cast"}),
     )?;
     with_app(|app| app.native_snapshot(true))
 }
@@ -1348,7 +1368,7 @@ mod tests {
             assert_eq!(state.room_snapshot()["output"]["status"], "unverified");
             assert_eq!(
                 state.output_projection(false, None)["last_error"],
-                "purek_output_capabilities_unverified"
+                "cast_output_capabilities_unverified"
             );
             state.receiver_state = Some("stopped");
             state.output_enabled = true;
@@ -1377,9 +1397,9 @@ mod tests {
         assert_eq!(state.room_snapshot()["output"]["status"], "unsupported");
         assert_eq!(
             state.output_projection(true, None)["last_error"],
-            "purek_output_no_av_transport"
+            "cast_output_no_av_transport"
         );
-        assert_eq!(state.room_snapshot()["error_code"], "purek_renderer");
+        assert_eq!(state.room_snapshot()["error_code"], "cast_renderer");
         assert_eq!(state.room_snapshot()["error_stage"], "description");
     }
 }

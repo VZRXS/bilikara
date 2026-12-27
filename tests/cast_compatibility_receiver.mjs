@@ -36,7 +36,7 @@ for(const c of cases){
     }else{
       await waitFor(()=>f.actions.includes('Play'),'advisory query reaches real Play');
       let s=await f.state();assert.equal(s.media_output.status,'starting','SOAP success alone is not delivery');
-      const caps=s.purek.output.capabilities;
+      const caps=s.cast_connection.output.capabilities;
       assert.equal(caps.protocol_info_state,c.state??'reported',c.name);
       if(c.state==='unavailable')assert.ok(caps.protocol_info_error);
       else assert.equal(caps.protocol_info_error,null);
@@ -48,7 +48,7 @@ for(const c of cases){
       await f.client.api('/api/player/output',{target:'local'});
       const suspendedStatus=c.state||c.advisory?'unverified':'authorized';
       s=await f.status(suspendedStatus);
-      assert.equal(s.purek.output.status,suspendedStatus,c.name);
+      assert.equal(s.cast_connection.output.status,suspendedStatus,c.name);
       assert.equal(s.cast.connected,true);assert.equal(f.releases,0);
     }
     await f.disconnect();assert.equal(f.releases>0,Boolean(c.vendor));

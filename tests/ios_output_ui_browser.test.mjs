@@ -82,9 +82,9 @@ const settle=page=>page.evaluate(async()=>{
 // The receiver can become authorized while Rust still owns the temporary cast
 // output. Wait for local handback as well as connection before testing the switch.
 const connectedLocal=()=>{
-  const {purek,media_output:output,cast}=state.data||{};
+  const {cast_connection,media_output:output,cast}=state.data||{};
   const control=document.querySelector('#cast-settings .media-output-toggle');
-  return purek?.connected===true&&output?.authorized===true&&output.target==='local'
+  return cast_connection?.connected===true&&output?.authorized===true&&output.target==='local'
     &&!output.busy&&!cast?.busy&&!BilikaraMediaOutput.busy()&&control&&!control.checked
     &&!control.matches(':disabled,[aria-busy="true"]')&&!document.querySelector('#cast-dlna-connect[aria-busy="true"]');
 };
@@ -110,8 +110,8 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     await page.locator('#cast-dlna-entry summary').click();
     await page.locator('#cast-dlna-url').fill(tv.description);
     await page.locator('#cast-dlna-connect').click();
-    await page.waitForFunction(()=>state.data?.purek?.connected===true);
-    assert.equal((await host.api('/api/state')).purek.connection_type,'dlna');
+    await page.waitForFunction(()=>state.data?.cast_connection?.connected===true);
+    assert.equal((await host.api('/api/state')).cast_connection.connection_type,'dlna');
     assert.ok(tv.state.actions.includes('GetProtocolInfo'));
     assert.equal(tv.state.actions.includes('SetDeviceAuthorization'),false,'Plain DLNA classification comes from Rust, never a fabricated Pure K authorization');
     assert.deepEqual(outputPosts,[],'connection does not issue a browser-side duplicate output command');
@@ -130,7 +130,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
       page.waitForRequest(r=>r.method()==='POST'&&new URL(r.url()).pathname==='/api/player/output'),
       readyTargets.click(),
     ]);
-    assert.deepEqual(request.postDataJSON(),{target:'purek',experimental:true});
+    assert.deepEqual(request.postDataJSON(),{target:'cast',experimental:true});
     assert.equal(await page.locator('#cast-modal').isVisible(),false,'a missing backend cannot turn the mode switch into a scanner launcher');
     await page.waitForFunction(()=>!BilikaraMediaOutput.busy()&&state.data?.media_output?.target==='local'
       &&!state.data.media_output.busy&&!document.querySelector('#cast-settings .media-output-toggle[aria-busy="true"]'));
@@ -139,7 +139,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     assert.equal(await toggle.isChecked(),false);
     await page.locator('[aria-describedby="cast-dialog-info"]').click();
     assert.ok((await page.locator('#cast-dialog-info').innerText()).includes(await page.evaluate(()=>t('mediaOutput.backendUnavailable'))));
-    assert.deepEqual(outputPosts,[{target:"purek",experimental:true}]);
+    assert.deepEqual(outputPosts,[{target:"cast",experimental:true}]);
     await page.keyboard.press('Escape');await page.locator('#cast-close').click();
     // The DLNA flow must not interrupt local playback or replace its media. Assert playback intent and ownership,
     // not an instantaneous video.paused sample: the split-player sync (holdVideoForAudio) may briefly hold video
@@ -273,8 +273,8 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     await page.waitForFunction(()=>!state.statePollInFlight);
     const offSwitch=targets.filter({has:page.locator('.media-output-toggle:enabled:not(:checked)')});
     const onSwitch=targets.filter({has:page.locator('.media-output-toggle:enabled:checked')});
-    await offSwitch.click();await waitForOutput(()=>state.data.media_output.target==='purek'&&!BilikaraMediaOutput.busy(),'start network output');
-    assert.deepEqual(outputPosts,[{target:'purek',experimental:true}]);assert.equal(await toggle.isChecked(),true);
+    await offSwitch.click();await waitForOutput(()=>state.data.media_output.target==='cast'&&!BilikaraMediaOutput.busy(),'start network output');
+    assert.deepEqual(outputPosts,[{target:'cast',experimental:true}]);assert.equal(await toggle.isChecked(),true);
     assert.equal(await page.locator('#cast-modal').isVisible(),false);
     await onSwitch.click();await waitForOutput(()=>state.data.media_output.target==='local'&&!BilikaraMediaOutput.busy(),'return to local');
     assert.deepEqual(outputPosts.at(-1),{target:'local'});
@@ -284,10 +284,10 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
       // Desktop keeps its disconnect shortcut; disconnecting restores the add-device role.
       await entry.click();
       await page.waitForFunction(()=>{
-        const {purek,media_output:output,cast}=state.data||{};
+        const {cast_connection,media_output:output,cast}=state.data||{};
         const button=document.getElementById('cast-open');
         const control=document.querySelector('#cast-settings .media-output-toggle');
-        return purek?.connected===false&&output?.authorized===false&&!output.busy&&!cast?.busy&&!BilikaraMediaOutput.busy()
+        return cast_connection?.connected===false&&output?.authorized===false&&!output.busy&&!cast?.busy&&!BilikaraMediaOutput.busy()
           &&button?.hasAttribute('data-media-output-add-device')&&!button.matches(':disabled,[aria-busy="true"]')
           &&control&&!control.hasAttribute('aria-busy');
       });

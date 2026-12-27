@@ -91,7 +91,7 @@ for(const engine of [chromium,webkit])test(`${engine.name()} real standalone L1 
  assert.equal(await pipeline.isEnabled(),true);
  await pipeline.click();
  if(kind==='mse'){
-   try {await page.waitForFunction(()=>state.data.media_output.last_error==='purek_output_preview_decode');}
+   try {await page.waitForFunction(()=>state.data.media_output.last_error==='cast_output_preview_decode');}
    catch(error){
      const diagnostic={decoderLoads,requests,startup,errors,hostOutput:(await host.api('/api/state')).media_output,browser:await page.evaluate(()=>({output:state.data.media_output,decoder:state.nativeOutputPreview?.diagnostics(),hasPreview:Boolean(state.nativeOutputPreview),hasVideo:Boolean(state.nativeOutputPreview?.video()),pollInFlight:state.statePollInFlight,pollLease:state.statePollLease,pollAborted:state.statePollController?.signal.aborted,renderSignatureMatches:state.lastPollRenderSignature===renderSignatureForData(state.data)}))};
      console.log('NATIVE_OUTPUT_STARTUP_DIAGNOSTIC',JSON.stringify(diagnostic));

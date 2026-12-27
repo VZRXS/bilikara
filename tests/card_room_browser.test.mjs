@@ -23,9 +23,9 @@ const settings = `document.querySelector('#work-rail-settings')?.getClientRects(
   : (document.querySelector('[data-android-page="my"]').click(), document.querySelector('#android-open-settings').click());`;
 // The page keeps what the test shows: no snapshot paints over it.
 const freeze = `fetchState = async () => {}; state.eventSource?.close();`;
-const casting = `state.data = {...state.data, cast: {...state.data.cast, phase: 'active', connected: true, busy: false}, purek: {...state.data.purek, connected: true, room_name: 'TV', connection_type: 'dlna', busy: false},
-    media_output: {...state.data.media_output, available: true, can_manage: true, authorized: true, busy: false, target: 'purek', requested_target: 'purek', status: 'streaming'}};
-  BilikaraCast.sync(state.data.purek); syncMediaOutputComponents();`;
+const casting = `state.data = {...state.data, cast: {...state.data.cast, phase: 'active', connected: true, busy: false}, cast_connection: {...state.data.cast_connection, connected: true, room_name: 'TV', connection_type: 'dlna', busy: false},
+    media_output: {...state.data.media_output, available: true, can_manage: true, authorized: true, busy: false, target: 'cast', requested_target: 'cast', status: 'streaming'}};
+  BilikaraCast.sync(state.data.cast_connection); syncMediaOutputComponents();`;
 const automaticStatus = `(dialog => { dialog.querySelector('.automatic-volume-toggle').hidden = false; const line = dialog.querySelector('[data-auto-status]'); line.hidden = false; line.textContent = 'Status'; })(document.querySelector('.volume-adjust-popover[open]'));`;
 // Rows that need another platform, a receiver or a result of the check.
 const castRows = `${show('#cast-wifi-settings', '#cast-download-pacing-settings', '#cast-dim-settings', '#cast-pipeline-row', '#ear-monitor-host-settings')} syncCastPreferences();
@@ -160,7 +160,7 @@ const HOST_DIALOGS = {
   // Painted and measured in one step: the dialog reads the Host again.
   'options of a device': [`BilikaraCast.show('devices');`, '#cast-modal .cast-device-options', {level: '.cast-compatibility > button, .cast-notice > button', now: `${casting}
     state.data.cast = {...state.data.cast, selected: 'one', renderers: [{device_key: 'one', label: 'TV'}], devices: {one: {}}, self_test: {}};
-    BilikaraCast.sync(state.data.purek);
+    BilikaraCast.sync(state.data.cast_connection);
     for (const node of document.querySelectorAll('.cast-notice, [data-cast-notice], .cast-compatibility, [data-cast-compatibility-test]')) node.hidden = false;
     document.querySelector('.cast-notice > p').textContent = 'Text'; document.querySelector('[data-cast-notice]').textContent = 'Retry';`}],
   'full screen, phone access': [`document.querySelector('.player-panel').classList.add('is-tauri-fullscreen'); document.querySelector('.fullscreen-action-control').classList.add('is-qr-pinned');`,
@@ -549,7 +549,7 @@ test('an empty list shows one card on the phone Host and on the Remote', {skip, 
 const MANY_PARTS = '{preferred_page: 1, pages: Array.from({length: 24}, (_, i) => ({page: i + 1, part: `Part ${i + 1}`, duration: 30}))}';
 const MANY_FOLDERS = '{folders: Array.from({length: 24}, (_, i) => ({media_id: i + 1, title: `Folder ${i + 1}`, media_count: 3}))}';
 const MANY_RECEIVERS = `state.data = {...state.data, cast: {...state.data.cast, available: true, phase: 'idle', busy: false, connected: false,
-  renderers: Array.from({length: 24}, (_, i) => ({device_key: 'tv' + i, label: 'Room ' + i}))}}; BilikaraCast.sync(state.data.purek); BilikaraCast.show('devices');`;
+  renderers: Array.from({length: 24}, (_, i) => ({device_key: 'tv' + i, label: 'Room ' + i}))}}; BilikaraCast.sync(state.data.cast_connection); BilikaraCast.show('devices');`;
 const LONG = {
   host: {parts: [`openBindingModal({}, ${MANY_PARTS});`, '#binding-modal'], folders: [`openGatchaFavlistModal('1', ${MANY_FOLDERS});`, '#gatcha-favlist-modal'], receivers: [MANY_RECEIVERS, '#cast-modal'],
     pool: ['openPoolConfigModal();', '#gatcha-pool-config-modal']},

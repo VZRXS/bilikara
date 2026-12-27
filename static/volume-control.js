@@ -42,11 +42,11 @@
 
   function networkVolumeUnavailable(output) {
     return receiverReconnecting(output)
-      || (output?.target === "purek" && !["host_gain", "receiver"].includes(output.volume_control));
+      || (output?.target === "cast" && !["host_gain", "receiver"].includes(output.volume_control));
   }
 
   function receiverMode(output) {
-    return output?.target === "purek" && output.volume_control === "receiver";
+    return output?.target === "cast" && output.volume_control === "receiver";
   }
 
   function receiverLevel(output) {

@@ -556,7 +556,7 @@ impl DiagnosticSnapshot {
     ) -> (Value, Option<crate::dlna::diagnostics::Report>) {
         let report = self.cast.map(|s| s.render());
         if inline && let Some(r) = &report {
-            self.events["purek"] = r.diagnostics().clone();
+            self.events["cast_report"] = r.diagnostics().clone();
             self.events["cast"] = r.diagnostics()["cast"].clone();
         }
         if let Some(snapshot) = self.self_test {
@@ -1948,7 +1948,7 @@ impl AppState {
             // check-only loop and the Android loop project the same state the
             // status route returns; there is no second placeholder projection.
             value["app_update"] = session.updates.snapshot();
-            value["purek"] = crate::native_host::purek::snapshot(session);
+            value["cast_connection"] = crate::native_host::purek::snapshot(session);
             value["ktv_assistance"] = crate::native_host::purek::assistance::host_snapshot(session);
         }
         value["ktv_room"] =
@@ -2796,7 +2796,7 @@ impl AppState {
         "user_sync_failures":self.native_session.sync_failures,
         "library_refresh":self.native_session.library_diagnostics,
         "ratings":self.native_session.ratings.events,
-        "purek":null,
+        "cast_connection":null,
         "cast":null,
         "cast_self_test":null,
         "gatcha_task":self.native_session.login.gacha_snapshot(),

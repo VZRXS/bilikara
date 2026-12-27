@@ -164,7 +164,7 @@ function homeRoom(tv) {
 async function prepareFailingHomeRoom(host, tv) {
   tv.refuse = true;
   await host.api('/api/purek/prepare', {url: homeRoom(tv)});
-  await waitFor(async () => (await host.api('/api/state')).purek?.room_name, 'the home room is prepared', 10000);
+  await waitFor(async () => (await host.api('/api/state')).cast_connection?.room_name, 'the home room is prepared', 10000);
 }
 
 // The refused registration hands playback back to the local player; this
@@ -172,9 +172,9 @@ async function prepareFailingHomeRoom(host, tv) {
 async function handedBack(host, page, paused) {
   const s = await waitFor(async () => {
     const s = await host.api('/api/state');
-    return s.purek?.error_code && s.purek.phase === 'idle' && s.media_output?.target === 'local' && s;
+    return s.cast_connection?.error_code && s.cast_connection.phase === 'idle' && s.media_output?.target === 'local' && s;
   }, 'the home room registration fails and hands back', 30000);
-  assert.equal(s.purek.error_code, 'purek_network', 'the failure is this registration');
+  assert.equal(s.cast_connection.error_code, 'cast_network', 'the failure is this registration');
   await page.waitForFunction(() => state.data?.cast?.resume, null, {timeout: 10000});
   assert.equal(await page.evaluate(() => state.data.cast.resume.is_paused), paused, 'the handback resumes with the local intent');
 }
@@ -306,7 +306,7 @@ async function holdPresentation(page) {
     window.tauriInvoke = (capability = 'desktop') => capability === 'presentation' ? invoke : original(capability);
     state.presentationSession ||= {mode: 'singleScreen', phase: 'inactive', generation: 1};
     window.outputResult = null;
-    void BilikaraCast.requestOutput('/api/player/output', {target: 'purek', experimental: true})
+    void BilikaraCast.requestOutput('/api/player/output', {target: 'cast', experimental: true})
       .then(() => { window.outputResult = 'accepted'; }, error => { window.outputResult = error?.code || 'failed'; });
   });
   await page.waitForFunction(() => typeof window.releasePresentation === 'function');

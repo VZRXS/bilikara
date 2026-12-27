@@ -52,7 +52,7 @@ fn distribution(value: &Value) -> Value {
 
 fn media_output(value: &Value) -> Value {
     json!({
-        "target":one_of(&value["target"], &["local", "purek", "native"]),
+        "target":one_of(&value["target"], &["local", "cast", "native"]),
         "pipeline_level":one_of(&value["pipeline_level"], &["L0", "L1", "L2"])
     })
 }

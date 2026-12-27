@@ -8,13 +8,13 @@ import {inspectTs} from './cast_ts_observer.mjs';
 const dlna=process.env.BILIKARA_TEST_CAST_DLNA==='1';
 const f=await fixture({vendor:!dlna,rejectMetadata:dlna});
 try{
-  assert.equal((await f.remote.request('/api/player/output',{target:'purek',experimental:true})).status,403);
-  assert.equal((await f.client.request('/api/player/output',{target:'purek'})).status,400);
+  assert.equal((await f.remote.request('/api/player/output',{target:'cast',experimental:true})).status,403);
+  assert.equal((await f.client.request('/api/player/output',{target:'cast'})).status,400);
   const initial=await f.state();await f.connect();let s=await f.status('streaming');
-  assert.equal(s.purek.connection_type,dlna?'dlna':'purek');assert.equal(s.media_output.qualified,false);assert.equal(s.media_output.pipeline_level,'L1');assert.equal(s.media_output.pipeline_reason,null);
+  assert.equal(s.cast_connection.connection_type,dlna?'dlna':'purek');assert.equal(s.media_output.qualified,false);assert.equal(s.media_output.pipeline_level,'L1');assert.equal(s.media_output.pipeline_reason,null);
   assert.equal((await f.client.api('/api/player/claim-program',{playback_generation:s.playback_generation,item_incarnation_id:s.current_item.item_incarnation_id,artifact_set_id:s.current_item.artifact_set_id},{'X-Bilikara-Client':'controller-fixture'})).claimed,false);
   assert.equal((await f.client.request('/api/player/control-ack',{seq:1})).status,409);
-  const publicState=await f.remote.api('/api/state');assert.equal(publicState.media_output.can_manage,false);assert.equal(publicState.purek,undefined);assert.equal(publicState.cast,undefined);
+  const publicState=await f.remote.api('/api/state');assert.equal(publicState.media_output.can_manage,false);assert.equal(publicState.cast_connection,undefined);assert.equal(publicState.cast,undefined);
   assert.ok(!JSON.stringify(publicState.media_output).includes('Controller fixture'));
   const outputKeys=['schema_version','target','requested_target','status','available','authorized','can_manage','experimental','qualified','busy','desired_playing','position','duration','transition_remaining_ms','pipeline_level','volume_control','receiver_volume','volume_error','pipeline_reason','delivery_mode','delivery_reason','file_regenerating','file_settings','file_applied','recovery','audio_track_switch','picture','composite_encoder','composite_reason','composite_slower','receiver_capabilities','stream_generation','producer_eof','preview_tail_sequence','offset_mode','last_error','measured_adjust_latency_ms','position_source','thermal_status','thermal_headroom','failure'];
   if(dlna){
@@ -36,19 +36,19 @@ try{
   assert.deepEqual(s.media_output.file_settings,{av_offset_ms:0,key_shift:0});
   assert.equal(s.media_output.file_applied,null);
   assert.equal(s.media_output.recovery,null);
-  keys(s.purek,'auto_discovery auto_reconnect busy connected room_name room_kind connection_type discovered discovery_hint discovery_outcome error_code error_stage capabilities output phase revision state_epoch waiting_network');
-  assert.equal(s.purek.phase,'active');
-  assert.equal(s.purek.auto_reconnect,null);
-  assert.equal(s.purek.waiting_network,null);
-  assert.equal(s.purek.discovery_hint,null);
-  assert.equal(s.purek.discovery_outcome,null,'direct connect did not start discovery');
-  keys(s.purek.output,'schema_version target_room_id generation status capabilities pipeline_level offset_mode last_error measured_adjust_latency_ms');
-  keys(s.purek.output.capabilities,'has_av_transport has_rendering_control has_connection_manager protocol_info_state protocol_info_error supports_play supports_pause supports_seek supports_live_stream supports_midstream_param_change supports_runtime_av_offset supports_track_switch supports_pitch_shift sink_formats');
+  keys(s.cast_connection,'auto_discovery auto_reconnect busy connected room_name room_kind connection_type discovered discovery_hint discovery_outcome error_code error_stage capabilities output phase revision state_epoch waiting_network');
+  assert.equal(s.cast_connection.phase,'active');
+  assert.equal(s.cast_connection.auto_reconnect,null);
+  assert.equal(s.cast_connection.waiting_network,null);
+  assert.equal(s.cast_connection.discovery_hint,null);
+  assert.equal(s.cast_connection.discovery_outcome,null,'direct connect did not start discovery');
+  keys(s.cast_connection.output,'schema_version target_room_id generation status capabilities pipeline_level offset_mode last_error measured_adjust_latency_ms');
+  keys(s.cast_connection.output.capabilities,'has_av_transport has_rendering_control has_connection_manager protocol_info_state protocol_info_error supports_play supports_pause supports_seek supports_live_stream supports_midstream_param_change supports_runtime_av_offset supports_track_switch supports_pitch_shift sink_formats');
   keys(s.ktv_assistance,'devices session recovery host_epoch revision candidate_owned authorization_link_available');
   keys(s.ktv_assistance.recovery,'available source_label remaining_seconds');
   keys(publicState.ktv_room,'status connected connection_type room_kind');
-  assert.equal(typeof s.purek.output.target_room_id,'string');
-  assert.equal(s.purek.state_epoch,s.state_epoch);
+  assert.equal(typeof s.cast_connection.output.target_room_id,'string');
+  assert.equal(s.cast_connection.state_epoch,s.state_epoch);
   assert.equal((await f.remote.request('/api/player/control',{action:'pause',playback_generation:s.playback_generation})).status,400);
   assert.equal((await f.remote.request('/api/player/control',{action:'next-track',item_id:s.current_item.id,playback_generation:s.playback_generation,expected_queue_version:5})).status,400);
   const first=f.uri;await f.command('pause');s=await f.status('paused');assert.equal(s.player_status.is_paused,true);assert.ok(f.actions.includes('Pause'));
@@ -88,13 +88,13 @@ try{
     assert.equal(s.player_control_command.action,'seek-absolute');assert.equal(s.player_control_command.target_seconds,position);
     assert.equal(s.player_control_command.play_intent,!paused);
     assert.equal(s.cast.auto_reconnect.attempt,1);
-    assert.equal(s.purek.phase,'recovering');
-    assert.deepEqual(s.purek.auto_reconnect,{attempt:1,limit:3});
+    assert.equal(s.cast_connection.phase,'recovering');
+    assert.deepEqual(s.cast_connection.auto_reconnect,{attempt:1,limit:3});
     // The shared recovery stage for Host and Remote controls; only a network wait offers a retry.
     keys(s.media_output.recovery,'id phase remaining_ms retry_available');
     assert.equal(s.media_output.recovery.phase,'recovering');assert.equal(s.media_output.recovery.retry_available,false);
     assert.ok(Number.isSafeInteger(s.media_output.recovery.id)&&s.media_output.recovery.remaining_ms>=0);
-    assert.equal(s.purek.waiting_network,null);
+    assert.equal(s.cast_connection.waiting_network,null);
     f.refuse=false;
     if(paused){
       s=await f.status('paused');

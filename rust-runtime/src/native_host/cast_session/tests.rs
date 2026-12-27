@@ -3008,7 +3008,7 @@ fn reconnect_deadline_and_user_disconnect_fence_pending_attempts() {
     assert_eq!(exhausted["media_output"]["target"], "local");
     assert_eq!(exhausted["cast"]["busy"], false);
     assert_eq!(exhausted["media_output"]["busy"], false);
-    assert_eq!(exhausted["purek"]["busy"], false);
+    assert_eq!(exhausted["cast_connection"]["busy"], false);
     assert!(exhausted["cast"]["auto_reconnect"].is_null());
     assert_eq!(exhausted["cast"]["resume"], recovering["cast"]["resume"]);
     // This test drives the worker clock itself. Observe the real route's wake
@@ -3654,7 +3654,7 @@ fn preparing_ktv_supersedes_queued_discovery_but_preserves_other_pending_work() 
     let error = host
         .post("/api/purek/prepare", json!({"qr_url":receiver.qr()}))
         .unwrap_err();
-    assert_eq!(error.code, "purek_busy");
+    assert_eq!(error.code, "cast_busy");
     assert_eq!(error.extra["diagnostic"]["reason"], "pending");
     with_app(|app| {
         let cast = &app.native().cast;
@@ -3704,13 +3704,17 @@ fn denied_ktv_registration_leaves_local_playback_and_controls_running() {
     observe(2, 16.0);
     receiver.release_hold.store(false, Ordering::Release);
     assert_eq!(discover.unwrap_err().code, "cast_busy");
-    assert_eq!(checking["purek"]["busy"], true);
+    assert_eq!(checking["cast_connection"]["busy"], true);
     assert_eq!(checking["cast"]["owns_playback"], false);
     assert_eq!(checking["media_output"]["target"], "local");
     assert_eq!(checking["media_output"]["requested_target"], "local");
-    let denied = host.wait(|s| s["cast"]["phase"] == "idle" && s["purek"]["busy"] == false);
-    assert_eq!(denied["purek"]["error_code"], "purek_authorization");
-    assert_eq!(denied["purek"]["error_stage"], "authorization");
+    let denied =
+        host.wait(|s| s["cast"]["phase"] == "idle" && s["cast_connection"]["busy"] == false);
+    assert_eq!(
+        denied["cast_connection"]["error_code"],
+        "purek_authorization"
+    );
+    assert_eq!(denied["cast_connection"]["error_stage"], "authorization");
     assert_eq!(denied["cast"]["resume"], Value::Null);
     assert_eq!(denied["player_control_command"], Value::Null);
     assert_eq!(denied["player_status"]["current_time"], 16.0);
@@ -3741,8 +3745,8 @@ fn purek_native_handoff_times_out_without_admitting_a_receiver() {
     let error = host.post("/api/cast/connect", json!({})).unwrap_err();
     assert_eq!(error.code, "cast_native_output_active");
     assert_eq!(
-        projection::legacy_error(&error.code),
-        "purek_native_output_active"
+        projection::public_error(&error.code),
+        "cast_native_output_active"
     );
     assert_eq!(error.extra["diagnostic"]["reason"], "native_output");
     assert_eq!(host.snapshot()["media_output"]["requested_target"], "local");
@@ -3783,7 +3787,7 @@ fn purek_native_handoff_is_cancelled_when_the_prepared_room_changes() {
             assert_eq!(connect.join().unwrap().unwrap_err().code, "cast_cancelled");
         });
         let snapshot = host.snapshot();
-        assert_eq!(snapshot["purek"]["connected"], false);
+        assert_eq!(snapshot["cast_connection"]["connected"], false);
         assert!(!with_app(|app| Ok(app.native().cast.room_busy)).unwrap());
         assert!(receiver.state.lock().unwrap().actions.is_empty());
         assert!(replacement.state.lock().unwrap().actions.is_empty());
@@ -3845,7 +3849,7 @@ fn purek_native_handoff_connects_prepared_and_assisted_rooms() {
             let check =
                 json!({"operation":"ktv.authorization.check","request_id":id,"host_epoch":epoch});
             let error = remote(check.clone()).unwrap_err();
-            assert_eq!(error.code, "purek_native_output_active");
+            assert_eq!(error.code, "cast_native_output_active");
             assert_eq!(error.extra["diagnostic"]["reason"], "native_output");
             assert!(receiver.state.lock().unwrap().actions.is_empty());
             start_native_controller(&host);
@@ -3857,9 +3861,9 @@ fn purek_native_handoff_connects_prepared_and_assisted_rooms() {
             start_native_controller(&host);
             host.post("/api/cast/connect", json!({})).unwrap();
         }
-        let snapshot = host.wait(|s| s["purek"]["connected"] == true);
+        let snapshot = host.wait(|s| s["cast_connection"]["connected"] == true);
         assert_eq!(snapshot["cast"]["output_enabled"], true);
-        assert_eq!(snapshot["media_output"]["requested_target"], "purek");
+        assert_eq!(snapshot["media_output"]["requested_target"], "cast");
         assert!(!with_app(|app| Ok(app.native().local_output.controller.owns_playback)).unwrap());
         host.post("/api/cast/disconnect", json!({})).unwrap();
         host.wait(|s| s["cast"]["phase"] == "idle");
@@ -3904,7 +3908,7 @@ fn purek_connected_home_rejects_all_connect_inputs_without_another_authorization
     )
     .unwrap();
     host.post("/api/cast/connect", json!({})).unwrap();
-    let active = host.wait(|s| s["purek"]["connected"] == true);
+    let active = host.wait(|s| s["cast_connection"]["connected"] == true);
     for body in [
         json!({}),
         json!({"url":raw}),
@@ -4007,10 +4011,10 @@ fn scan_authorization_rows_survive_preparation_and_failure_and_merge_after_pairi
     let failed = host.wait(|s| {
         s["cast"]["busy"] == false
             && s["cast"]["phase"] != "connecting"
-            && s["purek"]["connected"] != true
+            && s["cast_connection"]["connected"] != true
             && s["cast"]["operation_id"] != 0
     });
-    assert_ne!(failed["purek"]["connected"], true);
+    assert_ne!(failed["cast_connection"]["connected"], true);
     assert_eq!(failed["media_output"]["requested_target"], "local");
     assert_eq!(failed["media_output"]["target"], "local");
     assert_eq!(
@@ -4019,11 +4023,11 @@ fn scan_authorization_rows_survive_preparation_and_failure_and_merge_after_pairi
         "a failed pairing keeps the row"
     );
     receiver.state.lock().unwrap().fault_on = None;
-    if host.snapshot()["purek"]["room_name"].is_null() {
+    if host.snapshot()["cast_connection"]["room_name"].is_null() {
         prepare();
     }
     host.post("/api/cast/connect", json!({})).unwrap();
-    let paired = host.wait(|s| s["purek"]["connected"] == true);
+    let paired = host.wait(|s| s["cast_connection"]["connected"] == true);
     let report = api::dispatch(
         &host.context,
         &host.identity,
@@ -6062,7 +6066,9 @@ fn first_loss_keeps_host_endpoint_closed_on_204() {
         state.uri.clone().unwrap()
     };
     crate::dlna::cast_http::diagnostic_fixture::fail_accept(&uri);
-    host.wait(|s| s["cast"]["phase"] == "idle" && s["purek"]["error_stage"] == "description");
+    host.wait(|s| {
+        s["cast"]["phase"] == "idle" && s["cast_connection"]["error_stage"] == "description"
+    });
     let report = export_session_ends(&host);
     let end = &report["entries"][0];
     assert_eq!(
@@ -6090,7 +6096,9 @@ fn first_loss_manual_recheck_does_not_infer_an_automatic_retry() {
         .unwrap();
     for path in ["initial", "manual_recheck"] {
         host.post("/api/cast/connect", json!({})).unwrap();
-        host.wait(|s| s["cast"]["phase"] == "idle" && s["purek"]["error_stage"] == "description");
+        host.wait(|s| {
+            s["cast"]["phase"] == "idle" && s["cast_connection"]["error_stage"] == "description"
+        });
         let report = export_session_ends(&host);
         let entry = report["entries"].as_array().unwrap().last().unwrap();
         assert_eq!(
@@ -6113,8 +6121,9 @@ fn first_loss_survives_reconnect_description_refusal() {
     let renderer = receiver.renderer();
     round1::start_local_playback(&host);
     receiver.state.lock().unwrap().gated = true;
-    let refused =
-        |s: &Value| s["cast"]["phase"] == "idle" && s["purek"]["error_stage"] == "description";
+    let refused = |s: &Value| {
+        s["cast"]["phase"] == "idle" && s["cast_connection"]["error_stage"] == "description"
+    };
     host.post("/api/cast/connect", json!({"purek_qr":receiver.qr()}))
         .unwrap();
     host.wait(refused);

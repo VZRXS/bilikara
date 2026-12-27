@@ -53,11 +53,11 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
       }
       if(/^\/api\/(catalog\/|d1\/)/.test(url.pathname))return route.fulfill({json:{ok:true,data:{items:[],categories:[],total:0}}});
       if(['/api/player/output','/api/player/control'].includes(url.pathname)) {
-        if(failOutput&&url.pathname==='/api/player/output')return route.fulfill({json:{ok:false,error:'synthetic output failure',code:'purek_output_backend_unavailable'}});
+        if(failOutput&&url.pathname==='/api/player/output')return route.fulfill({json:{ok:false,error:'synthetic output failure',code:'cast_output_backend_unavailable'}});
         const body=route.request().postDataJSON();commands.push({path:url.pathname,body});if(gate)await gate;
         const data=await page.evaluate(({body,path})=>{
           const data=structuredClone(state.data);data.state_revision++;
-          if(body.target)Object.assign(data.media_output,{target:body.target,requested_target:body.target,status:body.target==='purek'?'streaming':'stopped',desired_playing:true,busy:false});
+          if(body.target)Object.assign(data.media_output,{target:body.target,requested_target:body.target,status:body.target==='cast'?'streaming':'stopped',desired_playing:true,busy:false});
           if(body.offset_mode)data.media_output.offset_mode=body.offset_mode;
           if(path==='/api/player/control'){
             if(body.action==='toggle-play')data.media_output.desired_playing=!data.media_output.desired_playing;
@@ -86,7 +86,7 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
     const goSettings=async()=>{await openCastMenu(page);await page.locator('#cast-settings').scrollIntoViewIfNeeded();};
     await goSettings();const settings=page.locator('#cast-settings');
     assert.equal(await settings.locator('.media-output-status').isVisible(),false,'ordinary local/authorized state does not add a redundant caption row');
-    await page.evaluate(()=>{state.data.media_output.status='unverified';state.data.media_output.last_error='purek_protocol_info';render();});
+    await page.evaluate(()=>{state.data.media_output.status='unverified';state.data.media_output.last_error='cast_protocol_info';render();});
     for(const [language,label] of [['zh','还不确定能否播放'],['en','Playback support unknown'],['ja','再生できるか未確認']]){
       await page.evaluate(language=>setLanguage(language),language);
       assert.equal(await settings.locator('.media-output-status').innerText(),label);
@@ -126,7 +126,7 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
     for(let i=0;i<200&&!commands.length;i++)await page.waitForTimeout(10);
     await toggle.dispatchEvent('change');assert.equal(commands.length,1);
     release();gate=null;
-    await page.waitForFunction(()=>state.data.media_output.target==='purek');
+    await page.waitForFunction(()=>state.data.media_output.target==='cast');
     assert.equal(commands[0].body.experimental,true);
     assert.equal(await toggle.isChecked(),true);
     const switchGeometry=n=>{const s=getComputedStyle(n);return Object.fromEntries(['width','height','borderRadius'].map(k=>[k,s[k]]));};
@@ -230,7 +230,7 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
         const accepted=await remote.evaluate(({source,projected})=>{
           const next=structuredClone(source==='public'?projected:state.data);
           next.state_revision=Math.max(currentStateRevision(),currentStateRevision(next))+1;
-          next.media_output={...next.media_output,schema_version:1,target:'purek',status:'streaming',pipeline_level:'L1',can_manage:false,authorized:true,qualified:false,offset_mode:'splice',desired_playing:true,position:4,duration:120,busy:false,measured_adjust_latency_ms:450};
+          next.media_output={...next.media_output,schema_version:1,target:'cast',status:'streaming',pipeline_level:'L1',can_manage:false,authorized:true,qualified:false,offset_mode:'splice',desired_playing:true,position:4,duration:120,busy:false,measured_adjust_latency_ms:450};
           next.player_status={item_id:next.current_item.id,playback_generation:next.playback_generation,is_paused:false,current_time:4,duration:120};
           const accepted=applyStateSnapshot(next);
           render();

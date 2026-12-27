@@ -89,12 +89,12 @@ for (const [kind, size] of [['desktop', {width: 1280, height: 800}], ['desktop',
     for (const connected of [false, true]) for (const theme of THEMES) for (const language of ['zh', 'en', 'ja']) {
       await page.evaluate(([theme, language, connected]) => {
         applyTheme(theme); setLanguage(language);
-        const target = connected ? 'purek' : 'local', data = state.data;
+        const target = connected ? 'cast' : 'local', data = state.data;
         fetchState = async () => {}; state.eventSource?.close();
         state.data = {...data, cast: {...data.cast, phase: connected ? 'active' : 'idle', connected, busy: false},
-          purek: {...data.purek, connected, connection_type: 'dlna', room_name: connected ? 'Living room TV' : null, busy: false},
+          cast_connection: {...data.cast_connection, connected, connection_type: 'dlna', room_name: connected ? 'Living room TV' : null, busy: false},
           media_output: {...data.media_output, available: true, can_manage: true, authorized: connected, busy: false, target, requested_target: target, status: connected ? 'streaming' : 'local'}};
-        BilikaraCast.sync(state.data.purek); syncMediaOutputComponents();
+        BilikaraCast.sync(state.data.cast_connection); syncMediaOutputComponents();
       }, [theme, language, connected]);
       const m = await menu(page), detail = `${size.width} ${theme} ${language} ${JSON.stringify(m)}`;
       assert.ok(m.inside && m.sideways <= 1, detail);
@@ -139,9 +139,9 @@ for (const [kind, size] of [['desktop', {width: 1280, height: 800}], ['desktop',
       ['off', {}, {}, null, 'output-waves', false, false],
       ['ready', {connected: true}, {}, null, 'output-waves', false, false],
       ['connecting', {phase: 'connecting'}, {}, null, 'output-waves', false, true],
-      ['casting', {connected: true}, {target: 'purek', requested_target: 'purek', status: 'streaming'}, null, 'output-waves', true, false],
-      ['connecting', {connected: true, phase: 'recovering'}, {target: 'purek', requested_target: 'purek', status: 'streaming'}, null, 'output-waves', false, true],
-      ['error', {connected: true}, {target: 'purek', requested_target: 'purek', status: 'error'}, null, 'output-alert', false, false],
+      ['casting', {connected: true}, {target: 'cast', requested_target: 'cast', status: 'streaming'}, null, 'output-waves', true, false],
+      ['connecting', {connected: true, phase: 'recovering'}, {target: 'cast', requested_target: 'cast', status: 'streaming'}, null, 'output-waves', false, true],
+      ['error', {connected: true}, {target: 'cast', requested_target: 'cast', status: 'error'}, null, 'output-alert', false, false],
       ['screen', {}, {}, 'active', 'output-play', true, false],
       ['connecting', {}, {}, 'activating', 'output-waves', false, true],
     ];
@@ -201,11 +201,11 @@ test('the narrowest phone keeps both titles of the casting menu on one line besi
   for (const connected of [false, true]) for (const language of ['zh', 'en', 'ja']) {
     const seen = await page.evaluate(([language, connected]) => {
       setLanguage(language);
-      const target = connected ? 'purek' : 'local', data = state.data;
+      const target = connected ? 'cast' : 'local', data = state.data;
       state.data = {...data, cast: {...data.cast, phase: connected ? 'active' : 'idle', connected, busy: false},
-        purek: {...data.purek, connected, connection_type: 'dlna', room_name: connected ? 'Living room TV' : null, busy: false},
+        cast_connection: {...data.cast_connection, connected, connection_type: 'dlna', room_name: connected ? 'Living room TV' : null, busy: false},
         media_output: {...data.media_output, available: true, can_manage: true, authorized: connected, busy: false, target, requested_target: target, status: connected ? 'streaming' : 'local'}};
-      BilikaraCast.sync(state.data.purek); syncMediaOutputComponents();
+      BilikaraCast.sync(state.data.cast_connection); syncMediaOutputComponents();
       const panel = document.getElementById('presentation-settings-panel');
       return [...panel.querySelectorAll('.presentation-panel-heading')].filter(node => node.getClientRects().length).map(heading => {
         const label = heading.querySelector('.cache-panel-label'), range = document.createRange(); range.selectNodeContents(label);
@@ -300,7 +300,7 @@ for (const [width, language, theme] of [[320, 'en', 'dark'], [360, 'ja', 'blue']
     // Casting accents its picture; a lost connection has its action below, under the title.
     // Measured at once: the next snapshot of the real Host has no receiver.
     const casting = await page.evaluate(() => {
-      BilikaraKtvRemote.room({status: 'connected', connected: true, connection_type: 'dlna'}, {target: 'purek'});
+      BilikaraKtvRemote.room({status: 'connected', connected: true, connection_type: 'dlna'}, {target: 'cast'});
       state.remoteConnectionPhase = 'offline'; renderRemoteConnectionStatus();
       const action = document.getElementById('remote-menu-reconnect').getBoundingClientRect(), row = document.getElementById('remote-qr-toggle');
       return {...menuRows(), active: document.getElementById('ktv-menu-toggle').classList.contains('is-active'), word: t('cast.phase.active'), offline: t('remote.connectionOffline'),
@@ -352,8 +352,8 @@ for (const [kind, size] of [['desktop', {width: 900, height: 640}], ['phone', {w
         const data = structuredClone(state.data);
         // A listed TV is disconnected from its own row; a room outside the list needs the actions below.
         data.cast = {...data.cast, phase: connected ? 'active' : 'idle', busy: false, connected, selected: null, renderers, discovery_outcome: 'found'};
-        data.purek = {...data.purek, connected, connection_type: 'purek', room_name: connected ? 'Room 8' : null, busy: false};
-        for (const part of [data, data.purek, data.media_output]) for (const key of ['revision', 'state_revision']) if (part && key in part) part[key] += 1000;
+        data.cast_connection = {...data.cast_connection, connected, connection_type: 'purek', room_name: connected ? 'Room 8' : null, busy: false};
+        for (const part of [data, data.cast_connection, data.media_output]) for (const key of ['revision', 'state_revision']) if (part && key in part) part[key] += 1000;
         state.data = data; render();
         const body = document.getElementById('cast-body'), actions = document.querySelector('.cast-modal-actions'), card = body.closest('.selection-modal-card');
         const last = [...body.querySelectorAll('.cast-device')].at(-1).getBoundingClientRect(), box = body.getBoundingClientRect();

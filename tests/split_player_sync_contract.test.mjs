@@ -5986,7 +5986,7 @@ function fullscreenElement() { return null; }
 elements.playerFrame.querySelectorAll = () => [];
 Object.assign(state.hostPlaybackSession, {phase: 'failed', startWaiting: true});
 renderCurrentPresentationScene();
-state.data.media_output = {target: 'purek'};
+state.data.media_output = {target: 'cast'};
 holdLocalPlaybackForNetworkOutput();
 renderCurrentPresentationScene();
 console.log(JSON.stringify({drawn, phase: state.hostPlaybackSession.phase}));

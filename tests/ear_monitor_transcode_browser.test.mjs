@@ -466,7 +466,7 @@ function assertMeasured(m) {
 }
 
 // A local DLNA MediaRenderer that completes every SOAP action and keeps reporting PLAYING until the test disconnects.
-// While the Host's cast session is active and owns playback (media_output.target "purek"), the ear worker yields to
+// While the Host's cast session is active and owns playback (media_output.target "cast"), the ear worker yields to
 // casting (plan §1.10.5, transcode.rs cast_busy): queued conversions do not start. This is a held barrier, not a timer.
 // Network: the production description validator accepts only a private IPv4 address (purek/room.rs local_address;
 // loopback is a unit-test-only allowance). Same requirement and detection as ktv_assistance_support.receiver, which the
@@ -532,7 +532,7 @@ async function playingRenderer(t) {
 const castState = async host => { const s = await host.api('/api/state');
   return {phase: s.cast?.phase, target: s.media_output?.target, status: s.media_output?.status, error: s.media_output?.last_error ?? null,
     failure: s.media_output?.failure ?? null, castError: s.cast?.error ?? s.cast?.last_error ?? null}; };
-const castHolds = async host => { const s = await castState(host); return s.phase === 'active' && s.target === 'purek'; };
+const castHolds = async host => { const s = await castState(host); return s.phase === 'active' && s.target === 'cast'; };
 
 for (const engine of [chromium, webkit]) {
   const engineName = engine.name();

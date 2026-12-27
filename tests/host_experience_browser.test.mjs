@@ -1163,12 +1163,12 @@ test('Remote pitch and delay are off, with the reason, while a receiver plays th
   const words = key => page.evaluate(key => t(key), key);
   for (const language of ['en', 'zh']) {
     await page.evaluate(language => setLanguage(language), language);
-    for (const output of [{target: 'purek', pipeline_level: 'L0'}, {target: 'purek', pipeline_level: null}]) {
+    for (const output of [{target: 'cast', pipeline_level: 'L0'}, {target: 'cast', pipeline_level: null}]) {
       const help = await words('mediaOutput.dspUnavailable');
       assert.deepEqual(await read(output), Array(2).fill({off: true, on: false, help, described: true, info: false}), JSON.stringify(output));
     }
-    assert.equal((await read({target: 'purek', pipeline_level: 'L0', pipeline_reason: 'long_gop'}))[0].help, await words('mediaOutput.dspUnavailableSource'));
-    for (const output of [{target: 'purek', pipeline_level: 'L1'}, {target: 'purek', pipeline_level: 'L2'}, {target: 'local'}]) {
+    assert.equal((await read({target: 'cast', pipeline_level: 'L0', pipeline_reason: 'long_gop'}))[0].help, await words('mediaOutput.dspUnavailableSource'));
+    for (const output of [{target: 'cast', pipeline_level: 'L1'}, {target: 'cast', pipeline_level: 'L2'}, {target: 'local'}]) {
       const [key, delay] = await read(output);
       assert.deepEqual([key.on, key.help, key.described, delay.on, delay.help], [true, await words('player.keyShiftHint'), false, true, await words('player.avSyncHint')], JSON.stringify(output));
     }

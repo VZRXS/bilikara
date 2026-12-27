@@ -259,9 +259,9 @@ test('CAST-HANDOFF real Host: foreign media pauses with both choices; a failed r
   tv.refuse = true;
   await resume.click();
   const failed = await waitHandoff(host, h => h.error_code && h.state !== 'resuming', 'Rust reports the failed resume', 40000);
-  assert.equal(failed.error_code, 'purek_network');
+  assert.equal(failed.error_code, 'cast_network');
   assert.equal(failed.state, 'foreign', 'a failed resume keeps the protective pause');
-  await until(view, () => document.querySelector('#cast-settings .media-output-handoff-error')?.textContent === t('cast.handoff.error.purek_network'), 'failure reason');
+  await until(view, () => document.querySelector('#cast-settings .media-output-handoff-error')?.textContent === t('cast.handoff.error.cast_network'), 'failure reason');
   await busyFree(view);
   await labelsRestored(view);
   assert.equal(await group.locator('.media-output-handoff-status').innerText(), ZH.foreign, 'playback stays paused');

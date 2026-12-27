@@ -35,7 +35,7 @@
 - `media_output`：目标、状态、待播放意图、位置、音量控制方式、错误与失败阶段。检测本机占用播放时由该管线投影。公网 Remote 收到同一份脱敏投影，不含设备地址、名称、URI 或令牌。
 - `player_control_command`：投屏接管播放时由会话发布到共用 FIFO 的命令；本地播放器不认领、不发布观测、不 ACK。
 - `cast`：Host 专用，设备行与选项、本机能力 `machine`、`self_test`、`handoff_binding`。有活动会话或已保存偏好时才出现。
-- `purek`、`diagnostics.purek`、`ktv_assistance`、`ktv_room`：沿用 next 的名称和词汇，供页面和旧客户端读取。
+- `cast_connection`（当前连接的设备或房间）、`ktv_assistance`、`ktv_room`：供页面读取。诊断里的完整投屏报告是 `cast_report`。
 
 几项容易误用的字段：
 
@@ -43,7 +43,7 @@
 - 其余 `supports_*` 说明正在运行的能力，只在直播 L1 或 L2 期间为真。
 - `position_source=sender_estimate`：位置是发送端估计，不是电视实际出声的位置。
 
-**错误。** 会话内部用 `cast_*` 原始码（`cast.error_code`、诊断），投影映射为 `purek_*` 码和失败阶段。companion 不可用、准备或发布失败只影响输出，不写入 `purek.error_code`。
+**错误。** 会话内部用 `cast_*` 原始码（`cast.error_code`、诊断），投影归并成少数几个给页面用的码，并说明失败阶段。只有二维码和官方授权的错误用 `purek_*`。companion 不可用、准备或发布失败只影响输出，不写入 `cast_connection.error_code`。
 GetProtocolInfo 为空、失败或未列出兼容 MPEG-TS 时为 `unverified`，仍会试播；只有缺少 AVTransport 才是 `unsupported`。
 
 网络 I/O 在 AppState 锁外执行，开始和结束在锁内提交。旧 generation 的回调不能修改新会话，也不能释放新操作的 busy。
@@ -64,7 +64,7 @@ GetProtocolInfo 为空、失败或未列出兼容 MPEG-TS 时为 `unverified`，
 | `POST /api/cast/classify-qr`、`/overlay`、`/yield`、`/resume`、`/self-test/*` | 见“能识别的二维码”、“覆盖层接口”、“让给房台”和“兼容性测试” |
 | `POST /api/cast/mark-problem` | `{}`，在诊断中标记最近一段输出，返回更省力的方式 `safer` |
 | `GET /api/cast/capabilities`、`/report` | 本机投屏能力和固定原因；当前会话的脱敏报告 |
-| `POST /api/player/output` | `target` 为 `purek`、`native`（检测本机）或 `local`。`{"offset_mode":"splice"}` 或 `gradual` 也允许本地 Remote；渐进需要 L1 或 L2 |
+| `POST /api/player/output` | `target` 为 `cast`、`native`（检测本机）或 `local`。`{"offset_mode":"splice"}` 或 `gradual` 也允许本地 Remote；渐进需要 L1 或 L2 |
 | `POST /api/player/cast-recovery`、`/cast-download-pacing` | 见“恢复”和“投屏期间的缓存带宽” |
 | `POST /api/purek/prepare`、`/decode`，`/api/ktv/*` | 扫码与 Remote 协助 |
 

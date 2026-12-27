@@ -4,7 +4,7 @@
 // and every room_handoff / handoff_binding / yield / resume value comes from
 // the native Host. The test steers only the receiver: the TrackURI it reports
 // (foreign media), whether it answers at all (a dropped connection, so a failed
-// resume check reports purek_network; a slow timeout is not exercised), and a
+// resume check reports cast_network; a slow timeout is not exercised), and a
 // gate that holds its answers (to observe the real resuming state).
 // The receiver listens only on the chosen private address, serves only this
 // machine (the Host under test) and fetches only the Host's cast media: this
@@ -145,8 +145,8 @@ export async function startHost(t, binary, media) {
 export async function connectRoom(host, tv) {
   await host.api('/api/purek/prepare', {url: roomQr(tv.base)});
   await host.api('/api/cast/connect', {});
-  await waitFor(async () => (await host.api('/api/state')).purek?.connected, 'KTV room connected', 20000);
-  if ((await host.api('/api/state')).media_output.requested_target !== 'purek') await host.api('/api/player/output', {target: 'purek', experimental: true});
+  await waitFor(async () => (await host.api('/api/state')).cast_connection?.connected, 'KTV room connected', 20000);
+  if ((await host.api('/api/state')).media_output.requested_target !== 'cast') await host.api('/api/player/output', {target: 'cast', experimental: true});
   return waitFor(async () => {
     const s = await host.api('/api/state');
     tv.verify();

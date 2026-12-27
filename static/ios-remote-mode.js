@@ -32,12 +32,12 @@
     && value.connected === false && value.owns_playback === false
     && !value.self_test?.running && !value.pipeline_running;
   const outputIdle = value => castIdle(value.cast) && value.media_output?.busy !== true
-    && !["purek","native"].includes(value.media_output?.target);
+    && !["cast","native"].includes(value.media_output?.target);
   // A check of this phone or of a receiver is no cast: nothing is there to
   // disconnect, so the switch ends it by itself.
   const checking = value => value.cast?.self_test?.running === true || value.cast?.pipeline_running === true
     || value.media_output?.target === "native";
-  const casting = value => !checking(value) && (value.media_output?.target === "purek"
+  const casting = value => !checking(value) && (value.media_output?.target === "cast"
     || value.cast && (value.cast.phase !== "idle" || value.cast.connected === true || value.cast.owns_playback === true));
 
   // A BFCache restoration keeps this JS object but receives a new native

@@ -14,7 +14,7 @@ test('public remux enables a completed supplemental track only for its item inca
   const variant = {id: 'p2', page: 2, label: 'Second'};
   const wire = {
     current_item: {id: 'song', item_incarnation_id: 'current', cache_status: 'ready'},
-    media_output: {target: 'purek', audio_track_switch: 'remux'},
+    media_output: {target: 'cast', audio_track_switch: 'remux'},
     audio_supplements: {song: {item_incarnation_id: 'current', ready: {audio_variants: [variant]}}},
   };
   const button = {dataset: {itemId: 'song', bound: 'true', variantId: 'p2', page: '2'},

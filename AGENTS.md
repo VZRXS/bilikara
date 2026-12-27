@@ -141,9 +141,9 @@ commands. Read it before changing casting.
 - The shared cast session (`rust-runtime/src/native_host/cast_session/`, state in
   `native_session.cast`) is the only authority for receiver discovery, connection,
   Pure K registration, delivery, control, diagnostics and the store self-test.
-  `media_output`, `player_control_command`, `purek`, `ktv_assistance` and
-  `diagnostics.purek` are read-only projections of it with next's field names and
-  vocabulary; never store or recompute them elsewhere.
+  `media_output`, `player_control_command`, `cast_connection`, `ktv_assistance` and
+  `diagnostics.cast_report` are read-only projections of it; never store or recompute them
+  elsewhere.
 - Host management uses `/api/cast/*`; `/api/purek/prepare`, `/api/purek/decode` and
   `/api/ktv/*` remain, and other `/api/purek/*` routes return `410 purek_retired`.
 - A missing or incompatible companion only makes casting and libav media capabilities
@@ -1123,7 +1123,7 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - **Keep documents true**: A change of directories, entry commands, state ownership, platform capabilities, persistence, permissions, component ownership or CI gates updates this file and the guide in the same change. Check every path and command against the code. Historical references stay history.
 - **README Screenshots**: Take them from a real Host with a real song; no test pictures, collages, arrows or retouching. Use Chinese and the light theme, one song, one set of requesters and one paused position in all pictures, and wait until every visible cover is decoded. Desktop, console and audience are 1920×1080 at scale 1, the Remote 440×956 CSS px at scale 3 (1320×2868), Android an ADB capture of 1080×2400 with its status bar; menus keep their real bounds. Show no login data, public address, room password or usable code. Check the page at 1440, 390 and 320px. An emulator or a simulated receiver is not device evidence; say so where it matters.
 - **Product Name**: Lowercase `bilikara` in user-facing text, window titles and documentation. Protocol headers, environment variables, public symbols and compatibility fixtures keep their spelling.
-- **Casting Names**: Name generic casting code (files, functions, ids, classes, tests, npm scripts, translation keys) `cast` or after what it does. Pure K is one receiver brand: use `purek` only for its QR codes, rooms, registration and authorization. Texts that people read never name it, because receivers at home use the same codes: they say device, room, code and register. Routes, snapshot and diagnostics fields, error codes and stored fields that already contain `purek` keep their names, because other versions read them.
+- **Casting Names**: Name generic casting code (files, functions, ids, classes, tests, npm scripts, translation keys) `cast` or after what it does. Pure K is one receiver brand: use `purek` only for its QR codes, rooms, registration and authorization. Texts that people read never name it, because receivers at home use the same codes: they say device, room, code and register. The same holds for fields, values and error codes: what any receiver can cause is `cast_*`. Once a version with casting is released, its routes, fields and codes keep their names, because other versions read them.
 - **Python Retirement**: Find the repository, CI, release-script and test consumers before you remove legacy code. Keep useful source entry points, frozen references and compatibility coverage. Native build tooling must run without the Python application package.
 - **UTF-8**: Python code and tests that read repository text pass `encoding="utf-8"` to `read_text()`, `write_text()`, text-mode `open()` and to `subprocess` text pipes, Node.js harnesses included; `text=True` alone is not enough, because Windows may default to CP1252/GBK. Do not rely on the locale, `PYTHONUTF8` or a CI switch, and do not repair decode errors by ignoring bytes.
 - **Git**: Stay within the user's authorization for tags, releases, merges, remote branches and history. Do not reset or delete unrelated changes, and do not ask again for steps of an already authorized workflow.

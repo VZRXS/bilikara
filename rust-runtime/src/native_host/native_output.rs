@@ -42,7 +42,7 @@ fn snapshot(session: &crate::app_state::native_session::NativeSession) -> Value 
     session.local_output.output.snapshot()
 }
 fn failure(status: u16, code: &str, message: &str) -> ApiError {
-    ApiError::new(status, &format!("purek_{code}"), message)
+    ApiError::new(status, &format!("cast_{code}"), message)
 }
 fn busy() -> ApiError {
     failure(409, "busy", "本机管线操作正在进行")

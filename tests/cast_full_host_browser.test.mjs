@@ -198,7 +198,7 @@ test('production Host restores real media and gain across repeated cast sessions
     assert.ok(requests.some(request=>request.name==='/api/player/control-ack'&&request.body.seq===intent.seq));
   }
   async function takeNetwork(cast) {
-    await update({cast,media_output:{...snapshot.media_output,target:'purek',requested_target:'purek',status:'streaming',desired_playing:true}});
+    await update({cast,media_output:{...snapshot.media_output,target:'cast',requested_target:'cast',status:'streaming',desired_playing:true}});
   }
   function program(id) {
     const item = {id, item_incarnation_id:`${id}-incarnation`, selected_audio_variant_id:'original', artifact_set_id:`${id}-artifact`,

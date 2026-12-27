@@ -844,7 +844,7 @@ fn wifi_wait_only_valid_room_preparation_cancels_retry() {
     let snap = host.snapshot();
     assert_eq!(snap["cast"]["phase"], "idle");
     assert!(snap["cast"]["waiting_network"].is_null());
-    assert!(snap["purek"]["room_name"].is_string());
+    assert!(snap["cast_connection"]["room_name"].is_string());
     assert_eq!(count(&receiver, "Play"), 0);
 }
 
@@ -1561,7 +1561,9 @@ fn l2_first_loss_survives_reconnect_refusal() {
     // is exported and cannot simply report the most recent failure as first.
     receiver.state.lock().unwrap().gated = true;
     diagnostic_fixture::fail_accept(&uri);
-    host.wait(|s| s["cast"]["phase"] == "idle" && s["purek"]["error_stage"] == "description");
+    host.wait(|s| {
+        s["cast"]["phase"] == "idle" && s["cast_connection"]["error_stage"] == "description"
+    });
     let report = export_session_ends(&host);
     let end = &report["entries"][0];
     assert_eq!(

@@ -450,8 +450,11 @@ fn a_seek_begins_at_its_target_under_a_new_address() {
         for field in ["playback_generation", "queue_version"] {
             assert_eq!(on[field], before[field]);
         }
-        let connection = &before["purek"]["output"]["target_room_id"];
-        assert_eq!(&on["purek"]["output"]["target_room_id"], connection);
+        let connection = &before["cast_connection"]["output"]["target_room_id"];
+        assert_eq!(
+            &on["cast_connection"]["output"]["target_room_id"],
+            connection
+        );
         assert_eq!(tv.receiver.state.lock().unwrap().releases, 0);
         let control = tv.control("seek");
         assert_eq!(control["way"], "new_address");

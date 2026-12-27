@@ -16,12 +16,16 @@ fn known_code(code: &str) -> bool {
     // local-pipeline or bridge codes with a more general translated message.
     known_key(&format!("cast.error.{code}"))
         || known_key(&format!("ktv.error.{code}"))
-        || [("purek_", "cast.receiverError"), ("ktv_", "ktv.error")]
-            .iter()
-            .any(|(prefix, scope)| {
-                code.strip_prefix(prefix)
-                    .is_some_and(|suffix| known_key(&format!("{scope}.{suffix}")))
-            })
+        || [
+            ("purek_", "cast.receiverError"),
+            ("cast_", "cast.receiverError"),
+            ("ktv_", "ktv.error"),
+        ]
+        .iter()
+        .any(|(prefix, scope)| {
+            code.strip_prefix(prefix)
+                .is_some_and(|suffix| known_key(&format!("{scope}.{suffix}")))
+        })
         || matches!(
             code,
             "cancelled"
@@ -52,7 +56,6 @@ fn known_code(code: &str) -> bool {
                 | "invalid_time"
                 | "cast_cache_failed"
                 | "cast_native_output_active"
-                | "purek_native_output_active"
                 | "cast_not_waiting"
                 | "cast_recovering"
                 | "cast_not_recovering"
@@ -60,27 +63,27 @@ fn known_code(code: &str) -> bool {
                 | "cast_receiver_volume_failed"
                 | "cast_reconnect_superseded"
                 | "purek_address_confirmation_required"
-                | "purek_cancelled"
-                | "purek_not_authorized"
-                | "purek_output_backend_unavailable"
-                | "purek_output_capabilities_unverified"
-                | "purek_output_interrupted"
-                | "purek_output_no_av_transport"
-                | "purek_output_no_connection_manager"
-                | "purek_output_codec"
-                | "purek_output_foreground_required"
-                | "purek_output_notification_stop"
-                | "purek_output_no_video_format"
-                | "purek_output_not_requested"
-                | "purek_output_request_rejected"
-                | "purek_output_no_delivery"
-                | "purek_output_not_selected"
-                | "purek_output_pipeline"
-                | "purek_output_thermal"
-                | "purek_protocol_info"
-                | "purek_receiver_fault"
-                | "purek_stopped"
-                | "purek_unavailable"
+                | "cast_cancelled"
+                | "cast_not_authorized"
+                | "cast_output_backend_unavailable"
+                | "cast_output_capabilities_unverified"
+                | "cast_output_interrupted"
+                | "cast_output_no_av_transport"
+                | "cast_output_no_connection_manager"
+                | "cast_output_codec"
+                | "cast_output_foreground_required"
+                | "cast_output_notification_stop"
+                | "cast_output_no_video_format"
+                | "cast_output_not_requested"
+                | "cast_output_request_rejected"
+                | "cast_output_no_delivery"
+                | "cast_output_not_selected"
+                | "cast_output_pipeline"
+                | "cast_output_thermal"
+                | "cast_protocol_info"
+                | "cast_receiver_fault"
+                | "cast_stopped"
+                | "cast_unavailable"
                 | "qr_open_failed"
                 | "network_switch_permission"
                 | "network_switch_unsupported"
@@ -147,7 +150,7 @@ pub(super) fn snapshot(session: &NativeSession, current: Option<&PlaylistItem>) 
                 "route_status":cast.wait_route_status(),
                 "cause":wait["cause"].as_str().filter(|code| known_code(code))}))
         },
-        "purek":{"connected":cast.connected,"busy":room["busy"],"error_code":room["error_code"].as_str().filter(|code| known_code(code)),
+        "cast_connection":{"connected":cast.connected,"busy":room["busy"],"error_code":room["error_code"].as_str().filter(|code| known_code(code)),
             "error_stage":stage(&room["error_stage"]),"room_present":cast.room.is_some(),"room_kind":room["room_kind"]},
         "media_output":{"target":output["target"],"status":output["status"],"authorized":output["authorized"],
             "failure":failure.is_object().then(||json!({"stage":stage(&failure["stage"]),"code":failure["code"].as_str().filter(|code| known_code(code))}))},
@@ -163,7 +166,7 @@ mod tests {
     fn recent_errors_preserve_exact_handoff_codes() {
         for (key, code) in [
             ("cast.receiverError.busy", "cast_native_output_active"),
-            ("cast.receiverError.busy", "purek_native_output_active"),
+            ("cast.receiverError.network", "cast_network"),
             ("cast.error.cast_cancelled", "cast_cancelled"),
             ("ktv.error.receiver_connected", "ktv_receiver_connected"),
             ("ktv.error.scan_required", "ktv_scan_required"),

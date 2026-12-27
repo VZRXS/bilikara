@@ -15,8 +15,8 @@ before(async()=>{
   desktop=process.env.BILIKARA_TEST_NATIVE_HOST_BINARY||await buildNativeHost();
   alpha=process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY||await buildNativeAlpha();
 },{timeout:300000});
-const roomState=async server=>(await server.api('/api/state')).purek;
-async function disconnect(server){await server.api('/api/cast/disconnect',{});return waitFor(async()=>{const s=await server.api('/api/state');return s.cast.phase==='idle'&&!s.cast.busy&&s.purek;},'receiver cleanup');}
+const roomState=async server=>(await server.api('/api/state')).cast_connection;
+async function disconnect(server){await server.api('/api/cast/disconnect',{});return waitFor(async()=>{const s=await server.api('/api/state');return s.cast.phase==='idle'&&!s.cast.busy&&s.cast_connection;},'receiver cleanup');}
 function qr(base='http://192.168.123.231',token='synthetic-only-secret'){
   const inner=new URL('https://conn.dolphinstar.cn/Remote');inner.searchParams.set('url',base);inner.searchParams.set('token',token);inner.searchParams.set('name','Fixture room');
   const outer=new URL('https://wx.chunk.cn/projection/login');outer.searchParams.set('projection_url',Buffer.from(inner.href).toString('base64url'));outer.searchParams.set('place_code','fixture');return outer.href;
@@ -60,8 +60,8 @@ test('Pure K API is Host-only, validates offline, and never persists the room to
   const unconfirmed=await waitFor(async()=>{const s=await server.api('/api/state');return s.cast.phase==='idle'&&s.cast.error_code&&s;},'hostname approval failure');
   assert.equal(unconfirmed.cast.error_code,'cast_purek_address_confirmation_required');
   const prepared=await server.api('/api/purek/prepare',{qr_url:qr()});assert.equal(prepared.room_name,'Fixture room');assert.equal(prepared.authorization_url,qr());
-  const snapshot=await server.api('/api/state');assert.equal(snapshot.purek.room_name,'Fixture room');assert.equal(snapshot.purek.connected,false);
-  assert.equal(snapshot.purek.auto_discovery,false);assert.ok(!JSON.stringify(snapshot.purek).includes('secret'));assert.ok(!JSON.stringify(snapshot.purek).includes('projection_url'));
+  const snapshot=await server.api('/api/state');assert.equal(snapshot.cast_connection.room_name,'Fixture room');assert.equal(snapshot.cast_connection.connected,false);
+  assert.equal(snapshot.cast_connection.auto_discovery,false);assert.ok(!JSON.stringify(snapshot.cast_connection).includes('secret'));assert.ok(!JSON.stringify(snapshot.cast_connection).includes('projection_url'));
   const invalid=await server.request('/api/cast/preferences',{auto_discovery:'true'});assert.equal(invalid.status,400);
   await server.api('/api/cast/preferences',{auto_discovery:false});
   const files=readdirSync(path.join(home,'data'));assert.ok(files.includes('native-preferences.json'));
@@ -98,9 +98,9 @@ test('Pure K confirmation compares only UDN and revokes where it registered', {s
     await server.api('/api/purek/prepare',{qr_url:qr(`http://${ip}:${receiver.address().port}/room?secret=qr-only`)});
     const response=await server.request('/api/cast/connect',{});
     assert.equal(response.status,200);
-    const result=await waitFor(async()=>{const s=await server.api('/api/state');return (s.cast.connected||s.cast.error_code)&&!s.purek.busy&&s;},'asynchronous room confirmation');
-    if(changedIdentity){assert.equal(result.cast.error_code,'cast_purek_identity_changed');assert.equal(result.purek.error_code,'purek_identity_changed');assert.equal(result.purek.error_stage,'revalidation');assert.equal(result.purek.connected,false);}
-    else{assert.equal(result.purek.connected,true);assert.equal(registered,true);assert.ok(seen.some(item=>item.action==='GetProtocolInfo'));}
+    const result=await waitFor(async()=>{const s=await server.api('/api/state');return (s.cast.connected||s.cast.error_code)&&!s.cast_connection.busy&&s;},'asynchronous room confirmation');
+    if(changedIdentity){assert.equal(result.cast.error_code,'cast_purek_identity_changed');assert.equal(result.cast_connection.error_code,'cast_identity_changed');assert.equal(result.cast_connection.error_stage,'revalidation');assert.equal(result.cast_connection.connected,false);}
+    else{assert.equal(result.cast_connection.connected,true);assert.equal(registered,true);assert.ok(seen.some(item=>item.action==='GetProtocolInfo'));}
     await disconnect(server);
     assert.equal(registered,false);assert.equal(seen.filter(item=>item.body.includes('<Enable>0</Enable>')).length,1);
     assert.ok(seen.every(item=>!item.path.includes('qr-only')));

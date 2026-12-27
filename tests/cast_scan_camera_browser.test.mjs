@@ -82,7 +82,7 @@ test('the camera stops when the scan view leaves the panel or the device list ta
   await page.waitForTimeout(400);
   assert.deepEqual(await cameras(page), {calls: 4, live: 0, shown: false, bound: false});
   // Managing a listed room opens the list and does not ask for the camera.
-  await page.evaluate(() => fixture.update({purek: {room_name: 'Living room'}}));
+  await page.evaluate(() => fixture.update({cast_connection: {room_name: 'Living room'}}));
   await page.locator('#cast-output-manage').evaluate(button => button.click());
   await page.waitForFunction(() => !document.getElementById('cast-modal').classList.contains('hidden'));
   await page.waitForTimeout(400);
@@ -97,7 +97,7 @@ test('a retained room allows a manual camera scan during a network wait', async 
   await page.locator('#cast-close').click({force:true});
   await liveCount(page, 0);
   await page.evaluate(() => fixture.update({
-    purek:{room_name:'Living room',connected:false},
+    cast_connection:{room_name:'Living room',connected:false},
     cast:{phase:'waiting_network',busy:false,renderers:[],waiting_network:{remaining_ms:600000}}
   }));
   await page.locator('#cast-open').click();

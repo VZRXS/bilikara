@@ -274,7 +274,7 @@ test('retired sessions and network output discard queued local observations',asy
   for(const reason of ['retired','network']){
     const f=statusSender();f.send(1);f.send(2);
     if(reason==='retired')f.state.hostPlaybackSession=null;
-    else f.state.data.media_output.target='purek';
+    else f.state.data.media_output.target='cast';
     f.calls[0].resolve({accepted:true});await f.session.playerStatusRequest;
     assert.equal(f.calls.length,1,reason);assert.equal(f.session.pendingPlayerStatus,null);
   }

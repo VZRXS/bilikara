@@ -327,13 +327,13 @@ fn manual_gated_description_preserves_local_playback_and_reports_authorization()
     );
     assert_eq!(failed["playback_generation"], before["playback_generation"]);
     assert_eq!(
-        failed["purek"]["error_code"],
-        "purek_authorization_required"
+        failed["cast_connection"]["error_code"],
+        "cast_authorization_required"
     );
-    assert_eq!(failed["purek"]["error_stage"], "description");
+    assert_eq!(failed["cast_connection"]["error_stage"], "description");
     assert_eq!(
         failed["media_output"]["failure"],
-        json!({"code":"purek_authorization_required","stage":"description"})
+        json!({"code":"cast_authorization_required","stage":"description"})
     );
     let requests = receiver.join();
     assert_eq!(requests.len(), 1);
@@ -348,12 +348,12 @@ fn assert_output_failed_with_connection(snapshot: &Value, code: &str, stage: &st
     assert_eq!(snapshot["cast"]["owns_playback"], false);
     assert_eq!(snapshot["cast"]["local_media"], "host");
     assert!(snapshot["cast"]["selected"].is_string());
-    assert_eq!(snapshot["purek"]["connected"], true);
-    assert!(snapshot["purek"]["output"]["target_room_id"].is_string());
-    assert_eq!(snapshot["purek"]["error_code"], Value::Null);
-    assert_eq!(snapshot["purek"]["error_stage"], Value::Null);
-    assert_eq!(snapshot["purek"]["output"]["status"], "error");
-    assert_eq!(snapshot["purek"]["output"]["last_error"], code);
+    assert_eq!(snapshot["cast_connection"]["connected"], true);
+    assert!(snapshot["cast_connection"]["output"]["target_room_id"].is_string());
+    assert_eq!(snapshot["cast_connection"]["error_code"], Value::Null);
+    assert_eq!(snapshot["cast_connection"]["error_stage"], Value::Null);
+    assert_eq!(snapshot["cast_connection"]["output"]["status"], "error");
+    assert_eq!(snapshot["cast_connection"]["output"]["last_error"], code);
     assert_eq!(snapshot["media_output"]["target"], "local");
     assert_eq!(snapshot["media_output"]["requested_target"], "local");
     assert_eq!(snapshot["media_output"]["status"], "error");
@@ -441,7 +441,7 @@ fn playing_room_without_cast_backend_keeps_connection_and_local_output() {
             });
             assert_output_failed_with_connection(
                 &failed,
-                "purek_output_backend_unavailable",
+                "cast_output_backend_unavailable",
                 "media_preparation",
             );
             assert_eq!(failed["media_output"]["available"], false);
@@ -455,7 +455,7 @@ fn playing_room_without_cast_backend_keeps_connection_and_local_output() {
                 assert_eq!(attempted["mode"], output_mode);
                 assert_eq!(attempted["reason"], "manual");
             }
-            let connection = failed["purek"]["output"]["target_room_id"].clone();
+            let connection = failed["cast_connection"]["output"]["target_room_id"].clone();
             // Retrying a still unavailable pipeline must fail only the output,
             // without requiring another device admission or revoking Pure K.
             host.post("/api/cast/output", json!({"enabled":true}))
@@ -465,10 +465,13 @@ fn playing_room_without_cast_backend_keeps_connection_and_local_output() {
             });
             assert_output_failed_with_connection(
                 &retried,
-                "purek_output_backend_unavailable",
+                "cast_output_backend_unavailable",
                 "media_preparation",
             );
-            assert_eq!(retried["purek"]["output"]["target_room_id"], connection);
+            assert_eq!(
+                retried["cast_connection"]["output"]["target_room_id"],
+                connection
+            );
             let state = receiver.state.lock().unwrap();
             assert_eq!(state.releases, 0);
             for action in ["Stop", "SetAVTransportURI", "Play", "Pause", "Seek"] {
@@ -531,11 +534,11 @@ fn pipeline_failure_can_retry_on_the_same_registered_connection() {
             });
             assert_output_failed_with_connection(
                 &failed,
-                "purek_output_pipeline",
+                "cast_output_pipeline",
                 "media_preparation",
             );
             assert!(failed["cast"]["auto_reconnect"].is_null());
-            let connection = failed["purek"]["output"]["target_room_id"].clone();
+            let connection = failed["cast_connection"]["output"]["target_room_id"].clone();
             assert_eq!(receiver.state.lock().unwrap().releases, 0);
             std::fs::write(&video, valid_video).unwrap();
             host.post("/api/cast/output", json!({"enabled":true}))
@@ -548,9 +551,12 @@ fn pipeline_failure_can_retry_on_the_same_registered_connection() {
             assert_eq!(recovered["cast"]["error_code"], Value::Null);
             assert_eq!(recovered["media_output"]["last_error"], Value::Null);
             assert_eq!(recovered["media_output"]["failure"], Value::Null);
-            assert_eq!(recovered["purek"]["connected"], true);
-            assert_eq!(recovered["purek"]["output"]["target_room_id"], connection);
-            assert_eq!(recovered["purek"]["error_code"], Value::Null);
+            assert_eq!(recovered["cast_connection"]["connected"], true);
+            assert_eq!(
+                recovered["cast_connection"]["output"]["target_room_id"],
+                connection
+            );
+            assert_eq!(recovered["cast_connection"]["error_code"], Value::Null);
             let state = receiver.state.lock().unwrap();
             assert!(state.bytes > 0);
             assert_eq!(state.releases, 0);
@@ -607,7 +613,7 @@ fn empty_room_connection_and_probe_never_control_unrelated_receiver_playback() {
             )
             .unwrap_err()
             .code,
-            "purek_busy"
+            "cast_busy"
         );
         assert!(!with_app(|app| Ok(app.native().local_output.controller.owns_playback)).unwrap());
         receiver.query_hold.store(false, Ordering::Release);
@@ -621,24 +627,27 @@ fn empty_room_connection_and_probe_never_control_unrelated_receiver_playback() {
         receiver.query_hold.store(true, Ordering::Release);
         host.post("/api/cast/probe", json!({})).unwrap();
         let probing = host.wait(|s| s["media_output"]["status"] == "probing");
-        assert_eq!(probing["purek"]["output"]["status"], "probing");
+        assert_eq!(probing["cast_connection"]["output"]["status"], "probing");
         receiver.query_hold.store(false, Ordering::Release);
         let unverified = host.wait(|s| s["cast"]["busy"] == false);
         assert_eq!(unverified["media_output"]["status"], "unverified");
-        assert_eq!(unverified["purek"]["output"]["status"], "unverified");
         assert_eq!(
-            unverified["purek"]["output"]["capabilities"]["protocol_info_state"],
+            unverified["cast_connection"]["output"]["status"],
+            "unverified"
+        );
+        assert_eq!(
+            unverified["cast_connection"]["output"]["capabilities"]["protocol_info_state"],
             "unavailable"
         );
         assert_eq!(
             unverified["media_output"]["last_error"],
-            "purek_protocol_info"
+            "cast_protocol_info"
         );
         assert_eq!(
-            unverified["purek"]["output"]["last_error"],
-            "purek_protocol_info"
+            unverified["cast_connection"]["output"]["last_error"],
+            "cast_protocol_info"
         );
-        assert_eq!(unverified["purek"]["error_code"], Value::Null);
+        assert_eq!(unverified["cast_connection"]["error_code"], Value::Null);
         let measured =
             with_app(|app| Ok(crate::native_host::network_diagnostics::read(app.native())))
                 .unwrap();
@@ -682,9 +691,12 @@ fn empty_room_connection_and_probe_never_control_unrelated_receiver_playback() {
                 rejected["cast"]["error_code"],
                 "cast_purek_authorization_rejected"
             );
-            assert_eq!(rejected["purek"]["error_code"], "purek_authorization");
-            assert_eq!(rejected["purek"]["error_stage"], "authorization");
-            assert_eq!(rejected["purek"]["connected"], false);
+            assert_eq!(
+                rejected["cast_connection"]["error_code"],
+                "purek_authorization"
+            );
+            assert_eq!(rejected["cast_connection"]["error_stage"], "authorization");
+            assert_eq!(rejected["cast_connection"]["connected"], false);
             let actions = receiver.state.lock().unwrap().actions.clone();
             let repeat = host
                 .post("/api/purek/prepare", json!({"qr_url":receiver.qr()}))
@@ -695,13 +707,19 @@ fn empty_room_connection_and_probe_never_control_unrelated_receiver_playback() {
             );
             assert_eq!(receiver.state.lock().unwrap().actions, actions);
             assert_eq!(
-                host.snapshot()["purek"]["error_code"],
+                host.snapshot()["cast_connection"]["error_code"],
                 "purek_authorization"
             );
             host.post("/api/purek/prepare", json!({"qr_url":receiver.next_qr()}))
                 .unwrap();
-            assert_eq!(host.snapshot()["purek"]["error_code"], Value::Null);
-            assert_eq!(host.snapshot()["purek"]["error_stage"], Value::Null);
+            assert_eq!(
+                host.snapshot()["cast_connection"]["error_code"],
+                Value::Null
+            );
+            assert_eq!(
+                host.snapshot()["cast_connection"]["error_stage"],
+                Value::Null
+            );
         }
     }
 }
@@ -1073,13 +1091,14 @@ fn reconnecting_a_retained_purek_room_registers_again_after_release() {
     let receiver = Receiver::new();
     host.post("/api/cast/connect", json!({"purek_qr":receiver.qr()}))
         .unwrap();
-    let first = host.wait(|s| s["cast"]["connected"] == true && s["purek"]["busy"] == false);
+    let first =
+        host.wait(|s| s["cast"]["connected"] == true && s["cast_connection"]["busy"] == false);
     let key = first["cast"]["selected"].as_str().unwrap();
-    let first_connection = first["purek"]["output"]["target_room_id"].clone();
+    let first_connection = first["cast_connection"]["output"]["target_room_id"].clone();
     host.post("/api/cast/disconnect", json!({"retain_room":true}))
         .unwrap();
     let disconnected = host.wait(|s| s["cast"]["phase"] == "idle" && s["cast"]["busy"] == false);
-    assert_eq!(disconnected["purek"]["connection_type"], "purek");
+    assert_eq!(disconnected["cast_connection"]["connection_type"], "purek");
     assert_eq!(receiver.state.lock().unwrap().releases, 1);
 
     // Ordinary Disconnect retains authorized room metadata. Entering Remote
@@ -1100,9 +1119,13 @@ fn reconnecting_a_retained_purek_room_registers_again_after_release() {
 
     host.post("/api/cast/connect", json!({"device_key":key}))
         .unwrap();
-    let next = host.wait(|s| s["cast"]["connected"] == true && s["purek"]["busy"] == false);
-    assert_ne!(next["purek"]["output"]["target_room_id"], first_connection);
-    assert_eq!(next["purek"]["connection_type"], "purek");
+    let next =
+        host.wait(|s| s["cast"]["connected"] == true && s["cast_connection"]["busy"] == false);
+    assert_ne!(
+        next["cast_connection"]["output"]["target_room_id"],
+        first_connection
+    );
+    assert_eq!(next["cast_connection"]["connection_type"], "purek");
     let observed = receiver.state.lock().unwrap();
     assert_eq!(observed.releases, 1);
     assert_eq!(
@@ -1133,7 +1156,7 @@ fn live_receiver_refusal_keeps_registered_room_and_allows_file_delivery() {
     let first =
         host.wait(|s| s["media_output"]["status"] == "streaming" && s["cast"]["busy"] == false);
     let key = first["cast"]["selected"].as_str().unwrap();
-    let connection = first["purek"]["output"]["target_room_id"].clone();
+    let connection = first["cast_connection"]["output"]["target_room_id"].clone();
     assert!(receiver.state.lock().unwrap().file_uri);
     receiver.state.lock().unwrap().fault_on = Some("SetAVTransportURI");
     mode(&host, key, "live");
@@ -1147,7 +1170,10 @@ fn live_receiver_refusal_keeps_registered_room_and_allows_file_delivery() {
         failed["media_output"]["failure"],
         json!({"code":"cast_live_rejected","stage":"before_play"})
     );
-    assert_eq!(failed["purek"]["output"]["target_room_id"], connection);
+    assert_eq!(
+        failed["cast_connection"]["output"]["target_room_id"],
+        connection
+    );
 
     receiver.state.lock().unwrap().fault_on = None;
     mode(&host, key, "file");
@@ -1155,7 +1181,10 @@ fn live_receiver_refusal_keeps_registered_room_and_allows_file_delivery() {
         .unwrap();
     let recovered =
         host.wait(|s| s["media_output"]["status"] == "streaming" && s["cast"]["busy"] == false);
-    assert_eq!(recovered["purek"]["output"]["target_room_id"], connection);
+    assert_eq!(
+        recovered["cast_connection"]["output"]["target_room_id"],
+        connection
+    );
     let observed = receiver.state.lock().unwrap();
     assert!(observed.file_uri);
     assert_eq!(observed.releases, 0);
@@ -1354,7 +1383,7 @@ fn manual_live_range_churn_after_auto_reconnect_keeps_the_connection() {
         assert_eq!(failed["cast"]["resume"]["is_paused"], true);
         // Recovery registers the Pure K room again: the re-admitted room is
         // the baseline that must survive the switch to file delivery.
-        let room = failed["purek"]["output"]["target_room_id"].clone();
+        let room = failed["cast_connection"]["output"]["target_room_id"].clone();
         if purek {
             assert!(room.is_string(), "{failed}");
         }
@@ -1390,7 +1419,10 @@ fn manual_live_range_churn_after_auto_reconnect_keeps_the_connection() {
             recovered["cast"]
         );
         if purek {
-            assert_eq!(recovered["purek"]["output"]["target_room_id"], room);
+            assert_eq!(
+                recovered["cast_connection"]["output"]["target_room_id"],
+                room
+            );
         }
         let state = receiver.state.lock().unwrap();
         assert_eq!(state.releases, releases, "purek={purek}");
@@ -1504,7 +1536,7 @@ fn manual_live_range_churn_keeps_the_purek_room() {
     let failed = host
         .wait(|s| s["cast"]["error_code"] == "cast_live_unsupported" && s["cast"]["busy"] == false);
     let key = failed["cast"]["selected"].as_str().unwrap().to_owned();
-    let connection = failed["purek"]["output"]["target_room_id"].clone();
+    let connection = failed["cast_connection"]["output"]["target_room_id"].clone();
     assert!(!connection.is_null(), "{failed}");
     assert_eq!(failed["cast"]["connected"], true);
     assert_eq!(failed["cast"]["output_enabled"], false);
@@ -1522,7 +1554,10 @@ fn manual_live_range_churn_keeps_the_purek_room() {
         .unwrap();
     let recovered =
         host.wait(|s| s["media_output"]["status"] == "streaming" && s["cast"]["busy"] == false);
-    assert_eq!(recovered["purek"]["output"]["target_room_id"], connection);
+    assert_eq!(
+        recovered["cast_connection"]["output"]["target_room_id"],
+        connection
+    );
     assert_eq!(recovered["media_output"]["delivery_mode"], "file");
     let observed = receiver.state.lock().unwrap();
     assert!(observed.file_uri);
@@ -2227,7 +2262,7 @@ fn playlist_program_changes_keep_receiver_session() {
     host.queue_song("next-pending", 120);
     host.connect(receiver.renderer());
     let active = host.snapshot();
-    let connection = &active["purek"]["output"]["target_room_id"];
+    let connection = &active["cast_connection"]["output"]["target_room_id"];
     assert!(connection.is_string());
     host.post(
         "/api/playlist/remove",
@@ -2236,7 +2271,10 @@ fn playlist_program_changes_keep_receiver_session() {
     .unwrap();
     let waiting = host.wait(|s| s["media_output"]["waiting_reason"] == "cache");
     assert_eq!(waiting["current_item"]["id"], "uncached");
-    assert_eq!(&waiting["purek"]["output"]["target_room_id"], connection);
+    assert_eq!(
+        &waiting["cast_connection"]["output"]["target_room_id"],
+        connection
+    );
     let incarnation = waiting["current_item"]["item_incarnation_id"]
         .as_str()
         .unwrap();
@@ -2274,7 +2312,10 @@ fn playlist_program_changes_keep_receiver_session() {
         s["media_output"]["status"] == "streaming" && !s["cast"]["busy"].as_bool().unwrap()
     });
     assert_eq!(resumed["current_item"]["id"], next["current_item"]["id"]);
-    assert_eq!(&resumed["purek"]["output"]["target_room_id"], connection);
+    assert_eq!(
+        &resumed["cast_connection"]["output"]["target_room_id"],
+        connection
+    );
     assert!(resumed["media_output"]["last_error"].is_null());
 
     host.queue_song("replace-while-waiting", 120);
@@ -2284,7 +2325,10 @@ fn playlist_program_changes_keep_receiver_session() {
     let replacement = Receiver::new();
     host.connect(replacement.renderer());
     let moved = host.wait(|s| s["media_output"]["waiting_reason"] == "cache");
-    assert_ne!(&moved["purek"]["output"]["target_room_id"], connection);
+    assert_ne!(
+        &moved["cast_connection"]["output"]["target_room_id"],
+        connection
+    );
     host.cache_song("replace-while-waiting", false);
     host.wait(|s| s["media_output"]["status"] == "streaming" && s["cast"]["busy"] == false);
     assert!(replacement.state.lock().unwrap().uri.is_some());

@@ -5,7 +5,7 @@ window.BilikaraPerformanceRecording = (() => {
   const bucketUpperMs = [8, 12, 16, 17, 20, 25, 33, 34, 42, 50, 67, 100, 250];
   const round = n => Math.round(n * 100) / 100;
   function mediaOutput(value) {
-    return {target:["local","purek","native"].includes(value?.target) ? value.target : null,
+    return {target:["local","cast","native"].includes(value?.target) ? value.target : null,
       pipeline_level:["L0","L1","L2"].includes(value?.pipeline_level) ? value.pipeline_level : null};
   }
   function ring(limit) {

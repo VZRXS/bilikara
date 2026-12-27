@@ -16,7 +16,7 @@ const savedPlayback = () => readPlaybackCheckpoint(home);
 const f=await fixture({vendor:true,maxMediaBytes:64*1024*1024});
 try{
   await f.connect();let s=await f.status('streaming');
-  const connection=s.purek.output.target_room_id,device=s.cast.selected;
+  const connection=s.cast_connection.output.target_room_id,device=s.cast.selected;
   assert.equal(s.cast.picture,'pure');assert.equal(s.media_output.picture,'pure');
   assert.equal(s.media_output.composite_encoder,null);
   // The receiver declared video/MP2T without a profile: either codec.
@@ -39,8 +39,8 @@ try{
   assert.equal(report.delivery.pipeline_reason,expectedFallback);
   assert.match(report.delivery.composite_encoder,/^(companion_mpeg2|mpeg2_software)$/);
   assert.equal(s.media_output.composite_reason,null);
-  assert.equal(s.purek.output.target_room_id,connection);assert.equal(f.registrations,1);
-  for(const key of ['supports_pitch_shift','supports_runtime_av_offset','supports_track_switch'])assert.equal(s.purek.output.capabilities[key],true,key);
+  assert.equal(s.cast_connection.output.target_room_id,connection);assert.equal(f.registrations,1);
+  for(const key of ['supports_pitch_shift','supports_runtime_av_offset','supports_track_switch'])assert.equal(s.cast_connection.output.capabilities[key],true,key);
   const uri=f.uri,setActions=()=>f.actions.filter(a=>a==='SetAVTransportURI').length,sets=setActions();
   // The Host's notices and the card labels; invalid models are refused.
   await assert.rejects(f.client.api('/api/cast/overlay',{toast:{key:'k',label:'x',title:'t',expires_at:Date.now()+3_600_000}}),
@@ -154,7 +154,7 @@ try{
   assert.equal(s.media_output.composite_encoder,null);assert.equal(s.cast.devices[device].picture,'pure');
   const {headers}=await transfer(f.uri,{method:'HEAD'});
   assert.equal(headers['accept-ranges'],'none','pure media uses the saved live delivery mode instead of the mode at connect time');
-  assert.equal(s.purek.output.target_room_id,connection);assert.equal(f.registrations,1);
+  assert.equal(s.cast_connection.output.target_room_id,connection);assert.equal(f.registrations,1);
   for(const [name,address] of [['composited-opening',uri],['composited',sought],['composited-next',chosen]]){
     const show=await waitFor(()=>f.media.find(m=>m.uri===address),`complete ${name} capture`,30000);
     writeFileSync(path.join(process.env.BILIKARA_TEST_CAST_HOME,`${name}.ts`),show.bytes);

@@ -236,7 +236,7 @@ test('a song changed on the receiver and lost while paused remounts that song pa
   const second = await waitFor(async () => {
     const s = await host.api('/api/state');
     return s.playback_generation > first.playback_generation && s.current_item.id !== first.current_item.id
-      && s.media_output.target === 'purek' && s.cast.owns_playback && s.cast.is_paused === false && s;
+      && s.media_output.target === 'cast' && s.cast.owns_playback && s.cast.is_paused === false && s;
   }, 'the receiver plays the next song', 60000);
   assert.equal(await page.evaluate(() => Boolean(__fakeEngine.current())), false, 'no local engine during the song change');
   await seekCast(host, 14);
@@ -565,8 +565,8 @@ test('a paused seek reported before its ACK is what the next cast resumes from',
   await waitFor(async () => !(await host.api('/api/state')).player_control_command, 'the seek drains', 15000);
   await page.waitForTimeout(2000);
   // The receiver output comes back; it must continue from 30s, not the old handback.
-  await host.api('/api/player/output', {target: 'purek', experimental: true});
-  const resumed = await waitFor(async () => { const s = await host.api('/api/state'); return s.cast.owns_playback && s.media_output.target === 'purek' && s; },
+  await host.api('/api/player/output', {target: 'cast', experimental: true});
+  const resumed = await waitFor(async () => { const s = await host.api('/api/state'); return s.cast.owns_playback && s.media_output.target === 'cast' && s; },
     'the receiver takes playback again', 30000);
   await waitFor(async () => Math.abs((await host.api('/api/state')).cast.position - 30) <= 2, 'the receiver continues from the paused seek', 15000)
     .catch(async error => { const s = await host.api('/api/state'); throw new Error(`receiver at ${s.cast.position} (resume ${JSON.stringify(s.cast.resume)})`, {cause: error}); });

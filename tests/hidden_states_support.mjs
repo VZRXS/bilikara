@@ -19,9 +19,9 @@ const HOST = {
   'network check': [[`if (window.BilikaraHostLayout?.isPortrait()) ${press('[data-android-page="playback"]')}`, '#network-status:not([hidden]) #network-status-summary:not(:empty)']],
   'phone access': [['setRemoteQrPinned(true);', '#remote-mini-popover .is-management-layout #internet-remote-current-password']],
   casting: [[`state.data = {...state.data, cast: {...state.data.cast, phase: 'active', connected: true, busy: false},
-      purek: {...state.data.purek, connected: true, room_name: 'Receiver', connection_type: 'dlna', busy: false},
-      media_output: {...state.data.media_output, available: true, can_manage: true, authorized: true, busy: false, target: 'purek', requested_target: 'purek', status: 'streaming'}};
-    BilikaraCast.sync(state.data.purek); syncMediaOutputComponents(); ${press('#presentation-settings-toggle')}`, '#presentation-settings-panel:not(.hidden)']],
+      cast_connection: {...state.data.cast_connection, connected: true, room_name: 'Receiver', connection_type: 'dlna', busy: false},
+      media_output: {...state.data.media_output, available: true, can_manage: true, authorized: true, busy: false, target: 'cast', requested_target: 'cast', status: 'streaming'}};
+    BilikaraCast.sync(state.data.cast_connection); syncMediaOutputComponents(); ${press('#presentation-settings-toggle')}`, '#presentation-settings-panel:not(.hidden)']],
   'casting recovers': [[recovery, '#cast-recovery-dialog[open]']],
   displays: [[`state.presentationDisplayInfo = {displays: [{id: 'a', name: 'Screen', width: 1920, height: 1080, identityStable: true, identityQuality: 'stable', selectable: true}]};
     state.presentationSelectedDisplayId = 'a'; renderPresentationDisplayList();`, '.presentation-display-option .presentation-display-state:not(:empty)']],

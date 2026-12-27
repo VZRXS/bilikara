@@ -13,8 +13,8 @@ async function check(phone,binding){
   return waitFor(async()=>{const view=await phone.send('ktv.status.get');return ['completed','error'].includes(view.session?.status)&&view;},'actual asynchronous receiver verification');
 }
 
-const roomState=async server=>(await server.api('/api/state')).purek;
-async function disconnect(server){await server.api('/api/cast/disconnect',{});return waitFor(async()=>{const s=await server.api('/api/state');return s.cast.phase==='idle'&&!s.cast.busy&&s.purek;},'awaited receiver disconnect');}
+const roomState=async server=>(await server.api('/api/state')).cast_connection;
+async function disconnect(server){await server.api('/api/cast/disconnect',{});return waitFor(async()=>{const s=await server.api('/api/state');return s.cast.phase==='idle'&&!s.cast.busy&&s.cast_connection;},'awaited receiver disconnect');}
 async function probe(server){
   await waitFor(async()=>{const s=await server.api('/api/state');return s.cast.phase==='active'&&!s.cast.busy;},'receiver ready for capability refresh');
   await server.api('/api/cast/probe',{});
@@ -62,11 +62,11 @@ test('Remote-assisted KTV cancels discovery and waits for an explicit retry afte
   assert.equal(failed.candidate_owned,true,'the current grant can explicitly retry');
   const blocked=await waitFor(async()=>{
     const current=await server.api('/api/state');
-    return current.cast.phase==='idle'&&!current.purek.busy&&current;
+    return current.cast.phase==='idle'&&!current.cast_connection.busy&&current;
   },'gated connection has settled');
   assert.equal(blocked.cast.error_code,'cast_purek_authorization_required');
-  assert.equal(blocked.purek.error_code,'purek_authorization');
-  assert.equal(blocked.purek.error_stage,'description');
+  assert.equal(blocked.cast_connection.error_code,'purek_authorization');
+  assert.equal(blocked.cast_connection.error_stage,'description');
   assert.equal(blocked.cast.discovery_outcome,'cancelled','the old discovery cannot publish after the connection starts');
   assert.deepEqual(tv.state.actions,[],'a gated description receives no registration or revoke POST');
 
@@ -136,7 +136,7 @@ for(const transport of ['internet','lan'])test(`${transport} requests require Ho
   const initial=await phone.send('ktv.scan.request');assert.equal(initial.session.status,'approval_pending');const binding={request_id:initial.session.request_id,host_epoch:initial.host_epoch};
   await assert.rejects(phone.send('ktv.scan.submit',{...binding,url:roomQr(tv.base)}),e=>e.code==='ktv_stale');assert.equal((await roomState(server)).room_name,null);
   await server.api('/api/ktv/host',{operation:'approve',...binding});
-  await assert.rejects(phone.send('ktv.scan.submit',{...binding,url:roomQr(tv.base).replace('wx.chunk.cn','evil.invalid')}),e=>e.code==='purek_description_invalid');
+  await assert.rejects(phone.send('ktv.scan.submit',{...binding,url:roomQr(tv.base).replace('wx.chunk.cn','evil.invalid')}),e=>e.code==='cast_description_invalid');
   const prepared=await phone.send('ktv.scan.submit',{...binding,url:roomQr(tv.base)});assert.equal(prepared.authorization_url,roomQr(tv.base));assert.equal(prepared.session.status,'authorization_pending');
   assert.equal(tv.state.actions.length,0,'scanning/authorization navigation never registers the receiver');
   for(const projection of [await server.api('/api/state'),await server.api('/api/internet-remote/state')])for(const secret of ['synthetic-ktv-private','projection_url',tv.description])assert.ok(!JSON.stringify(projection).includes(secret));

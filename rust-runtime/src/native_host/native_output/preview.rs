@@ -380,7 +380,7 @@ pub(crate) fn endpoint(identity: &Identity, body: Option<&Value>) -> Result<Valu
                     .native()
                     .local_output
                     .controller
-                    .fail("purek_output_preview_decode"),
+                    .fail("cast_output_preview_decode"),
                 _ => return Err(ApiError::invalid("invalid output preview observation")),
             }
             app.native().revision += 1;

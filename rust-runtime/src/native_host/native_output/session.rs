@@ -44,9 +44,9 @@ impl OutputSession {
     }
     pub(super) fn pipeline_error(&mut self) {
         self.status = Status::Error;
-        self.last_error = Some("purek_output_pipeline".into());
+        self.last_error = Some("cast_output_pipeline".into());
         if let Some(running) = &self.running {
-            running.trace.terminal(Some("purek_output_pipeline"));
+            running.trace.terminal(Some("cast_output_pipeline"));
         }
     }
     pub(super) fn end(&mut self, generation: u64, paused: bool, error: Option<&str>) {

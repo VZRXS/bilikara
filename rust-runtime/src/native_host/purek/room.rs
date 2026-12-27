@@ -1,5 +1,5 @@
 //! What the Host connects to: a scanned code or a typed DLNA description.
-use super::{ApiError, authorization_error, failure, t9};
+use super::{ApiError, authorization_error, t9};
 use crate::dlna::dlna_policy::AddressScope;
 use std::net::Ipv4Addr;
 use t9::{PureKError, PureKErrorCode, RoomKind};
@@ -47,9 +47,9 @@ impl Room {
                     && local_address(url).is_some()
             })
             .ok_or_else(|| {
-                failure(
+                ApiError::new(
                     400,
-                    "description_invalid",
+                    "cast_description_invalid",
                     "请填写局域网 DLNA 设备的描述地址",
                 )
             })?;
