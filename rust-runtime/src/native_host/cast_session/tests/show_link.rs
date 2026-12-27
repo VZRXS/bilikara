@@ -31,6 +31,7 @@ fn open(host: &Host) -> Fixture {
     })
     .unwrap();
     let shared = Arc::new(Shared::default());
+    follow(&shared);
     let (stream, producer) = LiveStream::external(LiveOptions::default()).unwrap();
     let link = Link::open(
         host.context.clone(),
@@ -94,6 +95,14 @@ fn quickly<T>(what: &str, mut action: impl FnMut() -> T) -> T {
         late.push(took);
     }
     panic!("{what} took {late:?}");
+}
+/// The worker lets the show go on with what the Host is at.
+fn follow(shared: &Shared) {
+    with_app(|app| {
+        shared.go_on(super::show::on_now(app)?);
+        Ok(())
+    })
+    .unwrap();
 }
 /// The queue moves to another song, as after a Next.
 fn move_on(app: &mut crate::app_state::AppState) {
@@ -337,6 +346,43 @@ fn transitions_are_few_and_saved_in_order_without_holding_the_show() {
     assert_eq!(after["current_item"]["id"], "song-two");
     assert_eq!(after["playlist"].as_array().unwrap().len(), 1);
     assert_eq!(played(), [("song-one".to_owned(), true)]);
+}
+
+/// A chosen song usually gets an address of its own. The old stream may have
+/// begun to compose it by then, but nobody will see that.
+#[test]
+fn a_chosen_song_has_not_started_before_the_worker_follows() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for same_stream in [false, true] {
+        let host = Host::new();
+        let show = open(&host);
+        let first = show.link.view().program;
+        with_app(|app| {
+            move_on(app);
+            Ok(())
+        })
+        .unwrap();
+        eventually("a copy of the chosen song", || {
+            show.link.refresh();
+            show.link.view().program != first
+        });
+        let chosen = show.link.view().program;
+        show.link.started(chosen, "song-two").unwrap();
+        thread::sleep(Duration::from_millis(300));
+        assert!(!show.link.ever_started());
+        assert_eq!(played(), []);
+        if same_stream {
+            follow(&show.shared);
+            eventually("the start", || show.link.ever_started());
+            assert_eq!(played(), [("song-two".to_owned(), false)]);
+        } else {
+            show.cancel.cancel();
+            drop(show);
+            assert_eq!(played(), []);
+        }
+    }
 }
 
 #[test]

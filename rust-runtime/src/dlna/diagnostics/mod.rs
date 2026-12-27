@@ -810,6 +810,16 @@ impl SessionTrace {
             o.composite_timing = Some(facts);
         }
     }
+    pub(crate) fn composite_control(&self, output: u64, control: CompositeControl) {
+        const KEPT: usize = 16;
+        if let Some(o) = self.lock().outputs.iter_mut().find(|o| o.id == output) {
+            let controls = o.composite_controls.get_or_insert_default();
+            if controls.len() == KEPT {
+                controls.remove(0);
+            }
+            controls.push(control);
+        }
+    }
     /// Components, stage times and failures of a composited output.
     pub(crate) fn composite_pipeline(
         &self,

@@ -187,8 +187,15 @@ commands. Read it before changing casting.
   executes the named pair. Every wait is bounded and a failed pair is fully released before the
   next attempt. A song that cannot be decoded is passed over; a broken pipeline first resumes the
   same song. Only generated program media clears the consecutive-failure count.
+- What a person asks for during a show goes to the receiver through `worker/show_control.rs`: its own
+  Pause and Play, and a new address for a seek or another song by hand. Songs that follow each other,
+  and the first one after an empty queue, stay in the one stream without any command. A receiver that
+  does not take part gets a still picture or the change in its stream; `live_pause` keeps what is known
+  about its pauses, also from pure media. No clock of the show counts the time that the receiver stood
+  still, and the Host's own clock waits at the target until a new address plays.
 - Segments of one published URI prefer its encoder and keep its H.264 profile at no higher
-  level, or fail. Only where songs pass undecoded does every segment stand alone.
+  level, or fail. Only where songs pass undecoded does every segment stand alone. A new address for a
+  control keeps the encoder and the levels of the last one, without another probe.
 - A picture between the stages follows `experimental_libav/live_audio/frame.rs`
   (`BmFrame` in the companion). A new hardware path adds a storage kind with its
   owner, readable and reusable rules and counts its explicit copies in `counters.copies`.

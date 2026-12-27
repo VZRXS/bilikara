@@ -1,7 +1,8 @@
-// The continuous composited cast (L2) over the actual HTTP endpoint: one
-// SetAVTransportURI for the whole show, while the Host pauses, seeks, edits
-// pitch and moves to the next song. The receiver only captures bytes; the
-// outer test decodes them (video and audio) with FFmpeg.
+// The continuous composited cast (L2) over the actual HTTP endpoint. Edits, a
+// pause that the receiver refuses and the song after this one stay in one
+// stream; a seek and another song by hand begin a new address. The receiver
+// only captures bytes; the outer test decodes them (video and audio) with
+// FFmpeg.
 import assert from 'node:assert/strict';
 import {writeFileSync} from 'node:fs';
 import path from 'node:path';
@@ -21,13 +22,11 @@ try{
   // The receiver declared video/MP2T without a profile: either codec.
   assert.deepEqual(s.media_output.receiver_capabilities.missing,{pure:[],composited:[]});
   await f.client.api('/api/player/advance-delay',{delay_seconds:3});
-  const timeline=[],mark=label=>timeline.push([label,Date.now()]);
   // Choosing the composited picture hands the receiver one live URI.
   const before=f.uri;
   s=await f.state();
   await f.client.api('/api/cast/command',{command:'cast.set_device_picture',device_key:device,revision:s.revision,picture:'composited'});
   s=await waitFor(async()=>{const s=await f.state();return s.media_output.pipeline_level==='L2'&&f.uri!==before&&!s.media_output.busy&&s;},'composited show',30000);
-  mark('show');
   assert.equal(s.cast.picture,'composited');assert.equal(s.cast.effective_mode,'live');
   assert.equal(s.media_output.picture,'composited');
   const expectedFallback = process.env.BILIKARA_TEST_CAST_SHOW_H264_UNAVAILABLE
@@ -58,22 +57,27 @@ try{
   const opening = (await f.client.api('/api/cast/report')).diagnostics.cast.output.composite_timing;
   assert.equal(opening.segments_finished,0,'the opening must be one uninterrupted segment before edits');
   // A pitch edit is rendered live, without touching the receiver.
-  await f.remote.api('/api/player/key-shift',{key_shift:2});mark('pitch');
+  await f.remote.api('/api/player/key-shift',{key_shift:2});
   await delay(2000);
-  // Pause holds the picture (silence) and play continues from there; the
-  // receiver is never paused or reloaded.
-  await f.command('pause');s=await f.status('paused');mark('pause');
+  // A receiver that refuses Pause is not asked for anything else: its stream
+  // holds the picture (silence), and play continues from there.
+  f.refusePause=true;
+  await f.command('pause');s=await f.status('paused');
   assert.equal(s.player_status.is_paused,true);
   await delay(2500);
-  mark('resume');await f.command('play');await f.status('streaming');mark('play');
+  await f.command('play');await f.status('streaming');
   await delay(1500);
-  // A seek near the end: the song ends, the 3 s card, then the next song. The
+  assert.equal(f.uri,uri);assert.equal(setActions(),sets,'edits and a pause keep the address');
+  // A seek near the end, under a new address: the song ends, the 3 s card, then the next song. The
   // songs last 30 s: about 20 s of delays fit in before the first one would
   // end by itself, show a card of its own and be re-entered by this seek.
   const first=(await f.state()).current_item.id;
   const open = await waitFor(() => savedPlayback()?.played.find(entry =>
     entry.item_id === first && entry.ended_at == null), 'outgoing playback was persisted');
-  await f.command('seek-absolute',{target_seconds:27});mark('seek');
+  await f.command('seek-absolute',{target_seconds:27});
+  const sought=await waitFor(()=>f.uri!==uri&&f.uri,'the address of the seek');
+  s=await f.state();
+  assert.ok(s.cast.position>=27&&s.cast.position<28.5,`the Host is at the target: ${s.cast.position}`);
   const ended = await waitFor(() => {
     const saved = savedPlayback();
     if (!saved) return false;
@@ -87,8 +91,8 @@ try{
   // seconds, and with them the part of the song that makes it count as played.
   const times = ({threshold_reached, ...entry}) => entry;
   s=await waitFor(async()=>{const s=await f.state();return s.current_item?.id!==first&&s;},'the show advances to the next song',30000);
-  mark('next-song');
   assert.equal(s.media_output.pipeline_level,'L2');
+  assert.equal(f.uri,sought,'the next song follows in the same stream');
   const [started] = await Promise.all([
     waitFor(() => {
       const saved = savedPlayback();
@@ -104,32 +108,45 @@ try{
   const second = s.current_item.id, third = s.playlist[0].id;
   await f.command('next-track', {expected_queue_version:(await f.state()).queue_version});
   await waitFor(async()=> (await f.state()).current_item?.id === third,'manual Next promotes the waiting head');
+  const chosen=await waitFor(()=>f.uri!==sought&&f.uri,'the address of the chosen song');
   await waitFor(()=>savedPlayback()?.played.some(entry => entry.item_id === third),
     'the manually promoted song starts after its card');
   assert.ok(savedPlayback()?.played.some(entry => entry.item_id === second && entry.ended_at != null));
   assert.equal((await f.state()).current_item.id, third, 'the card does not advance the queue twice');
-  await delay(1500);
-  assert.equal(f.uri,uri);assert.equal(setActions(),sets,'one URI for the whole show');
+  await delay(2500);
+  assert.equal(f.uri,chosen);assert.equal(setActions(),sets+2,'one address for the seek and one for Next');
   const cast=(await f.client.api('/api/cast/report')).diagnostics.cast;
-  const timing=cast.output.composite_timing;
-  assert.deepEqual(cast.recent_outputs.at(-1).composite_timing,timing);
-  assert.deepEqual(Object.keys(timing).sort(),['last_audio_gap_us','last_silence_fill_us','lead_ms','min_lead_ms',
-    'segments_finished','silent_cuts','total_audio_gap_us','total_silence_fill_us']);
-  assert.ok(timing.silent_cuts>=3&&timing.last_silence_fill_us>=0&&timing.total_silence_fill_us>=timing.last_silence_fill_us);
-  assert.ok(Object.values(timing).every(Number.isSafeInteger));
-  assert.ok(timing.min_lead_ms<=timing.lead_ms&&timing.segments_finished>=6);
-  assert.equal(timing.last_audio_gap_us,0);
-  assert.equal(timing.total_audio_gap_us,0);
-  for(const action of ['Pause','Seek'])assert.ok(!f.actions.includes(action),`${action} never reaches the receiver`);
+  const outputs=cast.recent_outputs.filter(o=>o.composite_timing);
+  assert.deepEqual(outputs.at(-1).composite_timing,cast.output.composite_timing);
+  assert.deepEqual(outputs.at(-1).composite_controls,cast.output.composite_controls);
+  const shows=outputs.slice(-3),total=name=>shows.reduce((sum,o)=>sum+o.composite_timing[name],0);
+  assert.deepEqual(shows.map(o=>o.composite_controls.map(c=>[c.kind,c.way])),
+    [[['pause','in_stream'],['resume','in_stream']],[['seek','new_address']],[['change','new_address']]]);
+  for(const control of shows.flatMap(o=>o.composite_controls)){
+    assert.deepEqual(Object.keys(control).sort(),['confirmed_ms','kind','receiver_lag_ms','way']);
+    assert.equal(control.confirmed_ms!==null,control.way==='new_address');
+  }
+  for(const {composite_timing:timing} of shows){
+    assert.deepEqual(Object.keys(timing).sort(),['last_audio_gap_us','last_silence_fill_us','lead_ms','min_lead_ms',
+      'segments_finished','silent_cuts','total_audio_gap_us','total_silence_fill_us']);
+    assert.ok(timing.last_silence_fill_us>=0&&timing.total_silence_fill_us>=timing.last_silence_fill_us);
+    assert.ok(Object.values(timing).every(Number.isSafeInteger));
+    assert.ok(timing.min_lead_ms<=timing.lead_ms);
+    assert.equal(timing.last_audio_gap_us,0);
+    assert.equal(timing.total_audio_gap_us,0);
+  }
+  assert.ok(total('silent_cuts')>=3&&total('segments_finished')>=6);
+  assert.equal(f.actions.filter(a=>a==='Pause').length,1);
+  assert.ok(!f.actions.includes('Seek'),'a live stream is never sought');
   // Back to pure media: the show ends (its capture completes) and the
   // per-song pipeline publishes the current song again.
   s=await f.state();
   await f.client.api('/api/cast/command',{command:'cast.set_device_mode',device_key:device,revision:s.revision,mode:'live'});
   s=await f.state();
-  assert.equal(f.uri,uri,'changing the pure delivery preference does not restart a composited show');
+  assert.equal(f.uri,chosen,'changing the pure delivery preference does not restart a composited show');
   // An encoder keeps the rate it began with: another rate is another show.
   await f.client.api('/api/cast/command',{command:'cast.set_device_bit_rate',device_key:device,revision:s.revision,bit_rate:4000});
-  s=await waitFor(async()=>{const s=await f.state();return f.uri!==uri&&s.media_output.pipeline_level==='L2'&&!s.media_output.busy&&s;},'a show with the chosen bit rate',30000);
+  s=await waitFor(async()=>{const s=await f.state();return f.uri!==chosen&&s.media_output.pipeline_level==='L2'&&!s.media_output.busy&&s;},'a show with the chosen bit rate',30000);
   assert.equal(s.current_item.id,third,'the song goes on');
   const slower=f.uri;
   await f.client.api('/api/cast/command',{command:'cast.set_device_picture',device_key:device,revision:s.revision,picture:'pure'});
@@ -138,11 +155,10 @@ try{
   const {headers}=await transfer(f.uri,{method:'HEAD'});
   assert.equal(headers['accept-ranges'],'none','pure media uses the saved live delivery mode instead of the mode at connect time');
   assert.equal(s.purek.output.target_room_id,connection);assert.equal(f.registrations,1);
-  const show=await waitFor(()=>f.media.find(m=>m.uri===uri),'complete show capture',30000);
-  writeFileSync(path.join(process.env.BILIKARA_TEST_CAST_HOME,'composited.ts'),show.bytes);
-  const origin=timeline[0][1];
-  writeFileSync(path.join(process.env.BILIKARA_TEST_CAST_HOME,'composited-timeline.json'),
-    JSON.stringify(timeline.map(([label,at])=>[label,(at-origin)/1000])));
+  for(const [name,address] of [['composited-opening',uri],['composited',sought],['composited-next',chosen]]){
+    const show=await waitFor(()=>f.media.find(m=>m.uri===address),`complete ${name} capture`,30000);
+    writeFileSync(path.join(process.env.BILIKARA_TEST_CAST_HOME,`${name}.ts`),show.bytes);
+  }
   await f.disconnect();assert.equal(f.releases,1);
   process.stdout.write('node-receiver-ok\n');
 }finally{await f.close();}

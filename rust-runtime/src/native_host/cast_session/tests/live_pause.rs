@@ -20,6 +20,11 @@ async fn pacing_releases_only_during_pure_live_pause() {
     session.cast.paused = true;
     session.cast.composited = Some("h264");
     assert!(session.pacing_observation((7, 1), None).is_some());
+    // A composited cast as well, if the receiver itself stands still.
+    session.cast.pause_show(true);
+    assert!(session.pacing_observation((7, 1), None).is_none());
+    session.cast.pause_show(false);
+    assert!(session.pacing_observation((7, 1), None).is_some());
     session.cast.composited = None;
     session.cast.mode = Mode::File;
     assert!(session.pacing_observation((7, 1), None).is_some());
@@ -42,7 +47,7 @@ fn setup(timeout: u64) -> (Host, Receiver) {
 
 // Compare the samples bracketing the actual HTTP pause boundary. Video
 // reorder can make PTS go backwards briefly, but never by the hold duration.
-fn assert_contiguous(ts: &[u8], boundary: usize) {
+pub(super) fn assert_contiguous(ts: &[u8], boundary: usize) {
     let mut pts = Vec::new();
     let mut pcr = Vec::new();
     for (index, p) in ts.chunks_exact(188).enumerate() {
@@ -460,7 +465,7 @@ fn actions(receiver: &Receiver, action: &str) -> usize {
         .count()
 }
 
-fn support(key: &str) -> crate::app_state::cast::LivePause {
+pub(super) fn support(key: &str) -> crate::app_state::cast::LivePause {
     with_app(|app| Ok(app.cast_preferences()?.devices.get(key).unwrap().live_pause)).unwrap()
 }
 

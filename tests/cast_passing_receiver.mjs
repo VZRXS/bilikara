@@ -1,5 +1,5 @@
-// Songs in their own pictures inside one composited stream, over the actual
-// Host and endpoint. The receiver only captures bytes; tests/cast_l1.test.mjs
+// Songs in their own pictures inside a composited stream, over the actual Host
+// and endpoint. A seek and a chosen song begin a new one. The receiver only captures bytes; tests/cast_l1.test.mjs
 // compares the pictures in them with the song's.
 import assert from 'node:assert/strict';
 import {writeFileSync} from 'node:fs';
@@ -30,23 +30,32 @@ try {
   const report = async () => (await f.client.api('/api/cast/report')).diagnostics.cast.output;
   const captured = {};
 
-  const songs = await choose('transitions');
+  const opened = await choose('transitions');
   await delay(1500);
   await f.command('seek-absolute', {target_seconds: 3.3}); // between two key pictures
+  const songs = await waitFor(() => f.uri !== opened && f.uri, 'the address of the seek');
+  await f.status('streaming');
   await delay(2500);
+  // The receiver's own pause leaves no trace in the stream.
   await f.command('pause'); await f.status('paused');
   await delay(1200);
   await f.command('play'); await f.status('streaming');
-  await delay(1500);
+  await delay(2000); // and still before the place where the file breaks off
+  assert.equal(f.uri, songs);
+  assert.deepEqual((await report()).composite_controls.map(c => [c.kind, c.way]),
+    [['seek', 'new_address'], ['pause', 'receiver_command'], ['resume', 'receiver_command']]);
+  captured.transitions = (await report()).composite_pipeline;
   const first = (await f.state()).current_item.id;
   await f.command('next-track', {expected_queue_version: (await f.state()).queue_version});
   await waitFor(async () => (await f.state()).current_item?.id !== first, 'the next song');
+  const chosen = await waitFor(() => f.uri !== songs && f.uri, 'the address of the chosen song');
+  await f.status('streaming');
   await delay(5000);
-  captured.transitions = (await report()).composite_pipeline;
+  captured['transitions-next'] = (await report()).composite_pipeline;
 
   // The same receiver with notices: composed only while one is on the screen.
   const notices = await choose('composited');
-  assert.notEqual(notices, songs);
+  assert.notEqual(notices, chosen);
   await delay(1000);
   await f.client.api('/api/cast/overlay', {toast: {key: 'k', label: '新点歌', title: 'Passing fixture', expires_at: Date.now() + 1500}, feedback: []});
   // At 17 seconds: a slow machine is still before it when this show begins.
@@ -55,7 +64,7 @@ try {
   captured.composited = (await report()).composite_pipeline;
   assert.equal(f.registrations, 1);
   await f.disconnect();
-  for (const [name, uri] of [['transitions', songs], ['composited', notices]]) {
+  for (const [name, uri] of [['transitions', songs], ['transitions-next', chosen], ['composited', notices]]) {
     const show = await waitFor(() => f.media.find(m => m.uri === uri), `the complete ${name} capture`, 30000);
     writeFileSync(path.join(home, `${name}.ts`), show.bytes);
   }

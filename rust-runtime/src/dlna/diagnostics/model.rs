@@ -306,6 +306,36 @@ pub(crate) struct CompositeTiming {
     pub total_audio_gap_us: i64,
 }
 
+choices!(CompositeControlKind {
+    Pause,
+    Resume,
+    Seek,
+    // Another song, by hand.
+    Change,
+    // Someone used the receiver's own remote control.
+    ReceiverPause,
+    ReceiverResume,
+});
+choices!(CompositeControlWay {
+    // The receiver's own Pause or Play.
+    ReceiverCommand,
+    NewAddress,
+    // Drawn into the stream that goes on.
+    InStream,
+});
+
+/// One control during a composited cast and how it reached the receiver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct CompositeControl {
+    pub kind: CompositeControlKind,
+    /// `None` where nothing was sent: the receiver did it itself.
+    pub way: Option<CompositeControlWay>,
+    /// Until the receiver confirmed the command or fetched the new address.
+    pub confirmed_ms: Option<u64>,
+    /// How far it was behind the session clock then, by its own.
+    pub receiver_lag_ms: Option<u64>,
+}
+
 /// How a file output reached its start position after a restart: plain
 /// seconds and fixed codes, no paths or titles.
 #[derive(Clone, Copy, Debug, Default, Serialize)]

@@ -224,7 +224,7 @@ test('songs pass through a composited stream unchanged',{timeout:180000,skip:pro
   };
   const own=new Set(await slices(env.BILIKARA_TEST_CAST_VIDEO));
   const report=JSON.parse(readFileSync(path.join(env.BILIKARA_TEST_CAST_HOME,'passing.json'),'utf8'));
-  for(const [name,least] of [['transitions',150],['composited',60]]){
+  for(const [name,least] of [['transitions',100],['transitions-next',100],['composited',60]]){
     const file=path.join(env.BILIKARA_TEST_CAST_HOME,`${name}.ts`),stream=await observeFile(file),pictures=await slices(file);
     checkDecodingTimes(readFileSync(file),name);
     const passed=pictures.filter(slice=>own.has(slice)).length,facts=report[name];
@@ -240,14 +240,16 @@ test('songs pass through a composited stream unchanged',{timeout:180000,skip:pro
     assert.ok(Math.max(...steps)<=130,`${name}: pictures are missing: ${Math.max(...steps)} ms`);
     if(name==='composited')assert.ok(steps.filter(step=>step>41).length<=1,`${name}: a picture is missing: ${steps.filter(step=>step>41)}`);
     // The show goes on after the report was read.
-    assert.ok(facts.passed_segments>=1&&facts.composed_pictures>=20,JSON.stringify(facts));
+    // A song from its beginning needs no composed part.
+    assert.ok(facts.passed_segments>=1&&(name==='transitions-next'?facts.composed_pictures===0:facts.composed_pictures>=20),JSON.stringify(facts));
     // A decoder without any special care plays it to the end.
     const decoded=await run(['-i',file,'-map','0:v:0','-f','null','-']);
     assert.doesNotMatch(decoded.stderr,/error while decoding|non-existing|missing picture|concealing/i,name);
   }
   // A start between key pictures and nothing else; one notice.
-  assert.equal(report.transitions.composed_parts,2,'the seek and Play after the pause');
-  assert.deepEqual([report.transitions.not_passed,report.composited.not_passed],[{},{broke:1}],'the broken song goes on composed');
+  assert.equal(report.transitions.composed_parts,1,'the seek; the receiver itself stands still for the pause');
+  assert.equal(report['transitions-next'].composed_parts,0,'a song from its beginning');
+  assert.deepEqual([report.transitions.not_passed,report['transitions-next'].not_passed,report.composited.not_passed],[{},{},{broke:1}],'the broken song goes on composed');
   assert.ok(report.composited.composed_parts>=1&&report.composited.composed_parts<=3,JSON.stringify(report.composited));
 });
 
@@ -255,7 +257,7 @@ test('songs pass through a composited stream unchanged',{timeout:180000,skip:pro
 // under the Host's overlay. Linux packages no H.264 encoder, so this is the
 // companion's software MPEG-2 transcode; platform hardware encoders share
 // the muxer, overlay and session contract but need their own devices.
-test('continuous composited cast (L2): one stream through pause, seek, a card and the next song',{timeout:300000},async t=>{
+test('continuous composited cast (L2): a pause and the next song in one stream, a seek and a chosen song in new ones',{timeout:300000},async t=>{
   const companion=process.env.BILIKARA_TEST_LIBAV_COMPANION;
   assert.ok(companion&&path.isAbsolute(companion)&&existsSync(companion),'actual L2 companion is required');
   const home=mkdtempSync(path.join(tmpdir(),'bilikara-cast-l2-'));t.after(()=>rmSync(home,{recursive:true,force:true}));
@@ -317,134 +319,152 @@ test('continuous composited cast (L2): one stream through pause, seek, a card an
   env.BILIKARA_TEST_NODE=process.execPath;env.BILIKARA_CF_API_URL='';env.BILIKARA_CATALOG_SHEETS_URL='';
   const cast=await runNative(binary,['--exact','native_host::node_receiver_tests::node_receiver_live_output_integration','--ignored','--nocapture'],env,180000,root);
   assert.equal(cast.status,0,cast.stdout+cast.stderr);assert.match(cast.stdout,/1 passed; 0 failed; 0 ignored/);
-  const ts=path.join(env.BILIKARA_TEST_CAST_HOME,'composited.ts');
-  // Demux first, so an older muxer grouping several ADTS frames per PES
-  // cannot produce a false positive for the actual cancellation gap.
-  const packets=await runNative(process.env.BILIKARA_TEST_FIXTURE_FFPROBE||'ffprobe',
-    ['-v','error','-select_streams','a:0','-show_entries','packet=pts','-of','json',ts],process.env,30000);
-  assert.equal(packets.status,0,packets.stderr);
-  const aac=JSON.parse(packets.stdout).packets;
-  const probe=await runNative(process.env.BILIKARA_TEST_FIXTURE_FFPROBE||'ffprobe',['-v','error','-show_entries','stream=codec_name,width,height,start_time','-of','json',ts],process.env,30000);
-  assert.equal(probe.status,0,probe.stderr);
-  const streams=JSON.parse(probe.stdout).streams;
-  assert.deepEqual(streams.map(s=>s.codec_name).sort(),['aac','mpeg2video']);
-  assert.deepEqual(streams.filter(s=>s.width).map(s=>[s.width,s.height]),[[320,180]]);
-  // One decodable stream: frame times only increase, without holes.
-  // Read JSON, not CSV: MPEG-2 frames carry pan-scan and GOP timecode side
-  // data, which ffprobe still emits as empty CSV fields ("1.041711,").
-  const times=await runNative(process.env.BILIKARA_TEST_FIXTURE_FFPROBE||'ffprobe',['-v','error','-select_streams','v:0','-show_entries','frame=best_effort_timestamp_time','-of','json',ts],process.env,60000);
-  assert.equal(times.status,0,times.stderr);
-  const pts=JSON.parse(times.stdout).frames.map(frame=>Number(frame.best_effort_timestamp_time));
-  assert.ok(pts.length>0,'decoded video frames');
-  pts.forEach((time,i)=>assert.ok(Number.isFinite(time),`frame ${i} has a timestamp: ${time}`));
-  for(let i=1;i<pts.length;i++){
-    assert.ok(pts[i]>pts[i-1],`frame ${i} time ${pts[i]} after ${pts[i-1]}`);
-    assert.ok(pts[i]-pts[i-1]<0.2,`no hole at frame ${i}: ${pts[i-1]} -> ${pts[i]}`);
-  }
-  const rgb=path.join(home,'composited.rgb');
-  const frames=await runNative(process.env.BILIKARA_TEST_FIXTURE_FFMPEG||'ffmpeg',['-hide_banner','-loglevel','error','-y','-i',ts,'-map','0:v:0','-vsync','passthrough','-f','rawvideo','-pix_fmt','rgb24',rgb],process.env,60000);
-  assert.equal(frames.status,0,frames.stderr);
-  const pixels=readFileSync(rgb),size=320*180*3,count=pixels.length/size;
-  assert.equal(count,pts.length,'every frame decodes');
-  // Share of a region that is the source's blue.
-  const blue=(frame,[x0,y0,x1,y1])=>{
-    let shown=0;
-    for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++){const i=frame*size+(y*320+x)*3;if(pixels[i+2]>150&&pixels[i]<100)shown++;}
-    return shown/((x1-x0)*(y1-y0));
-  };
-  const corner=[8,150,40,172],toast=[6,8,60,16];
-  // Where the moving mark is, or null under a card.
-  const mark=frame=>{
-    if(blue(frame,corner)<0.1)return null;
-    let sum=0,shown=0;
-    for(let y=42;y<46;y++)for(let x=60;x<284;x++)if(pixels[frame*size+(y*320+x)*3]>150){sum+=x;shown++;}
-    return shown?sum/shown:null;
-  };
-  const marks=Array.from({length:count},(_,frame)=>mark(frame)),runs=[];
-  for(let i=0;i<count;i++){
-    const still=i>0&&marks[i]!==null&&marks[i-1]!==null&&Math.abs(marks[i]-marks[i-1])<1;
-    const k=marks[i]===null?'card':still?'held':'video';
-    if(runs.at(-1)?.kind===k)runs.at(-1).end=i;else runs.push({kind:k,start:i,end:i});
-  }
-  // The up-next screen fades in over the first picture of its song.
-  for(let i=runs.length-1;i>0;i--)if(runs[i].kind==='card'&&runs[i-1].kind==='held'){runs[i].start=runs[i-1].start;runs.splice(i-1,1);}
-  const seconds=run=>pts[run.end]-pts[run.start]+(pts[run.end+1]??pts[run.end]+1/30)-pts[run.end];
-  assert.deepEqual(runs.map(r=>r.kind),['video','held','video','card','video','card','video'],JSON.stringify(runs.map(r=>[r.kind,seconds(r).toFixed(2)])));
-  const [opening,held,resumed,card,next,manualCard]=runs;
-  // It also fades out over the song that already plays, and a song goes on with
-  // the picture it was held at. Every new AAC encoder emits one priming frame
-  // before its first picture, which tells where Play starts.
-  for(const silent of [held,card,manualCard]){
-    const shown=silent.end;
-    let first=shown+1;
-    while(!aac.some(p=>Math.abs(p.pts-(Math.round(pts[first]*90000)-1920))<=1)){
-      first--;assert.ok(first>shown-15,`no start of Play near ${pts[shown]} s`);
+  // What the receiver read from one address, as it was shown and heard. `kinds`:
+  // the video, the held picture and the cards that have to follow each other.
+  const watch=async(name,kinds)=>{
+    const ts=path.join(env.BILIKARA_TEST_CAST_HOME,`${name}.ts`);
+    // Demux first, so an older muxer grouping several ADTS frames per PES
+    // cannot produce a false positive for the actual cancellation gap.
+    const packets=await runNative(process.env.BILIKARA_TEST_FIXTURE_FFPROBE||'ffprobe',
+      ['-v','error','-select_streams','a:0','-show_entries','packet=pts','-of','json',ts],process.env,30000);
+    assert.equal(packets.status,0,packets.stderr);
+    const aac=JSON.parse(packets.stdout).packets;
+    const probe=await runNative(process.env.BILIKARA_TEST_FIXTURE_FFPROBE||'ffprobe',['-v','error','-show_entries','stream=codec_name,width,height,start_time','-of','json',ts],process.env,30000);
+    assert.equal(probe.status,0,probe.stderr);
+    const streams=JSON.parse(probe.stdout).streams;
+    assert.deepEqual(streams.map(s=>s.codec_name).sort(),['aac','mpeg2video']);
+    assert.deepEqual(streams.filter(s=>s.width).map(s=>[s.width,s.height]),[[320,180]]);
+    // One decodable stream: frame times only increase, without holes.
+    // Read JSON, not CSV: MPEG-2 frames carry pan-scan and GOP timecode side
+    // data, which ffprobe still emits as empty CSV fields ("1.041711,").
+    const times=await runNative(process.env.BILIKARA_TEST_FIXTURE_FFPROBE||'ffprobe',['-v','error','-select_streams','v:0','-show_entries','frame=best_effort_timestamp_time','-of','json',ts],process.env,60000);
+    assert.equal(times.status,0,times.stderr);
+    const pts=JSON.parse(times.stdout).frames.map(frame=>Number(frame.best_effort_timestamp_time));
+    assert.ok(pts.length>0,'decoded video frames');
+    pts.forEach((time,i)=>assert.ok(Number.isFinite(time),`frame ${i} has a timestamp: ${time}`));
+    for(let i=1;i<pts.length;i++){
+      assert.ok(pts[i]>pts[i-1],`frame ${i} time ${pts[i]} after ${pts[i-1]}`);
+      assert.ok(pts[i]-pts[i-1]<0.2,`no hole at frame ${i}: ${pts[i-1]} -> ${pts[i]}`);
     }
-    silent.end=first-1;
-    if(silent===held)assert.ok(first>=shown,`held to the end: ${shown-first} pictures`);
-    // Its eased exit lets the blue through after four or five; a cut, at once.
-    else assert.ok(shown-first>=2,`the song plays under the leaving screen: ${shown-first+1} pictures`);
-  }
-  // Use the decoded pixels to identify each silent segment independently of
-  // the producer. Compare in 90 kHz ticks. Each new AAC encoder emits one
-  // priming frame before the first picture, including on the following Play.
-  const failures=[];
-  for(const silent of [held,card,manualCard]){
-    const start=Math.round(pts[silent.start]*90000);
-    // A held picture keeps its source's 24000/1001 cadence, also behind a card.
-    const last=Math.round(pts[silent.end]*90000);
-    const duration=last-Math.round(pts[silent.end-1]*90000);
-    assert.ok(Math.abs(duration-90000*1001/24000)<=1,`${silent.kind} cadence ${duration}`);
-    const videoEnd=last+duration;
-    const nextAudio=Math.round(pts[silent.end+1]*90000)-1920;
-    const boundary=aac.findIndex(p=>p.pts>=nextAudio-1);
-    assert.ok(boundary>0&&Math.abs(aac[boundary].pts-nextAudio)<=1,'next Play priming AAC');
-    const audioEnd=aac[boundary-1].pts+1920;
-    const gap=aac[boundary].pts-audioEnd;
-    const tail=audioEnd-videoEnd;
-    t.diagnostic(`${silent.kind} at ${start} ticks: AAC gap ${gap/90} ms, audio minus picture ${tail/90} ms`);
-    if(gap!==0||tail< -1||tail>1920){
-      failures.push({kind:silent.kind,start,gapMs:gap/90,audioMinusVideoMs:tail/90});
+    const rgb=path.join(home,`${name}.rgb`);
+    const frames=await runNative(process.env.BILIKARA_TEST_FIXTURE_FFMPEG||'ffmpeg',['-hide_banner','-loglevel','error','-y','-i',ts,'-map','0:v:0','-vsync','passthrough','-f','rawvideo','-pix_fmt','rgb24',rgb],process.env,60000);
+    assert.equal(frames.status,0,frames.stderr);
+    const pixels=readFileSync(rgb),size=320*180*3,count=pixels.length/size;
+    assert.equal(count,pts.length,'every frame decodes');
+    // Share of a region that is the source's blue.
+    const blue=(frame,[x0,y0,x1,y1])=>{
+      let shown=0;
+      for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++){const i=frame*size+(y*320+x)*3;if(pixels[i+2]>150&&pixels[i]<100)shown++;}
+      return shown/((x1-x0)*(y1-y0));
+    };
+    const corner=[8,150,40,172],toast=[6,8,60,16];
+    // Where the moving mark is, or null under a card.
+    const mark=frame=>{
+      if(blue(frame,corner)<0.1)return null;
+      let sum=0,shown=0;
+      for(let y=42;y<46;y++)for(let x=60;x<284;x++)if(pixels[frame*size+(y*320+x)*3]>150){sum+=x;shown++;}
+      return shown?sum/shown:null;
+    };
+    const marks=Array.from({length:count},(_,frame)=>mark(frame)),runs=[];
+    for(let i=0;i<count;i++){
+      const beside=marks[i-1]===undefined?marks[1]:marks[i-1];
+      // A capture can begin with the one picture that its first screen fades in over.
+      const still=marks[i]!==null&&(beside===null?i===0:Math.abs(marks[i]-beside)<1);
+      const k=marks[i]===null?'card':still?'held':'video';
+      if(runs.at(-1)?.kind===k)runs.at(-1).end=i;else runs.push({kind:k,start:i,end:i});
     }
+    // The up-next screen fades in over the first picture of its song.
+    for(let i=runs.length-1;i>0;i--)if(runs[i].kind==='card'&&runs[i-1].kind==='held'){runs[i].start=runs[i-1].start;runs.splice(i-1,1);}
+    const seconds=run=>pts[run.end]-pts[run.start]+(pts[run.end+1]??pts[run.end]+1/30)-pts[run.end];
+    assert.deepEqual(runs.map(r=>r.kind),kinds,JSON.stringify([name,...runs.map(r=>[r.kind,seconds(r).toFixed(2)])]));
+    // It also fades out over the song that already plays, and a song goes on with
+    // the picture it was held at. Every new AAC encoder emits one priming frame
+    // before its first picture, which tells where Play starts.
+    const silences=runs.filter(run=>run.kind!=='video');
+    for(const silent of silences){
+      const shown=silent.end;
+      let first=shown+1;
+      while(!aac.some(p=>Math.abs(p.pts-(Math.round(pts[first]*90000)-1920))<=1)){
+        first--;assert.ok(first>shown-15,`no start of Play near ${pts[shown]} s`);
+      }
+      silent.end=first-1;
+      if(silent.kind==='held')assert.ok(first>=shown,`held to the end: ${shown-first} pictures`);
+      // Its eased exit lets the blue through after four or five; a cut, at once.
+      else assert.ok(shown-first>=2,`the song plays under the leaving screen: ${shown-first+1} pictures`);
+    }
+    // Use the decoded pixels to identify each silent segment independently of
+    // the producer. Compare in 90 kHz ticks. Each new AAC encoder emits one
+    // priming frame before the first picture, including on the following Play.
+    const failures=[];
+    for(const silent of silences){
+      const start=Math.round(pts[silent.start]*90000);
+      // A held picture keeps its source's 24000/1001 cadence, also behind a card.
+      const last=Math.round(pts[silent.end]*90000);
+      const duration=last-Math.round(pts[silent.end-1]*90000);
+      assert.ok(Math.abs(duration-90000*1001/24000)<=1,`${silent.kind} cadence ${duration}`);
+      const videoEnd=last+duration;
+      const nextAudio=Math.round(pts[silent.end+1]*90000)-1920;
+      const boundary=aac.findIndex(p=>p.pts>=nextAudio-1);
+      assert.ok(boundary>0&&Math.abs(aac[boundary].pts-nextAudio)<=1,'next Play priming AAC');
+      const audioEnd=aac[boundary-1].pts+1920;
+      const gap=aac[boundary].pts-audioEnd;
+      const tail=audioEnd-videoEnd;
+      t.diagnostic(`${name}: ${silent.kind} at ${start} ticks: AAC gap ${gap/90} ms, audio minus picture ${tail/90} ms`);
+      if(gap!==0||tail< -1||tail>1920){
+        failures.push({kind:silent.kind,start,gapMs:gap/90,audioMinusVideoMs:tail/90});
+      }
+    }
+    assert.deepEqual(failures,[],'cancelled silent segments must cover the last picture and join without a gap');
+    for(let i=1;i<aac.length;i++){
+      const delta=aac[i].pts-aac[i-1].pts;
+      assert.equal(delta,1920,`AAC frame ${i} at ${aac[i].pts}: ${(delta-1920)/90} ms gap`);
+    }
+    checkCompositedSplices(readFileSync(ts));
+    const audioStart=Number(streams.find(s=>s.codec_name==='aac').start_time);
+    const tone=await decodeTone(env.BILIKARA_TEST_CAST_HOME,name);
+    const at=(frame,offset,length)=>{const start=pts[frame]+offset-audioStart;assert.ok(start>=0,'audio window inside the capture');return tone(start,start+length);};
+    for(const run of silences){
+      const quiet=at(run.start,0.3,Math.max(0.2,seconds(run)-0.6));
+      assert.ok(quiet.rms<0.01,`${name}: ${run.kind} silence ${JSON.stringify(quiet)}`);
+    }
+    // Host notices ride on the video, also after the next song began.
+    const last=runs.at(-1);
+    assert.ok(blue(runs.find(run=>run.kind==='video').end,toast)<0.2&&blue(last.end,toast)<0.2,`${name}: request toast`);
+    // A single card stands in the first slot, whose lower edge is above the middle.
+    assert.ok(blue(last.end,[297,64,312,86])<0.2,`${name}: right-edge operation feedback`);
+    assert.ok(blue(last.end,[120,120,200,170])>0.95,`${name}: video elsewhere`);
+    return {runs,seconds,at};
+  };
+  // Audio on the same clock: 440 Hz, then +2 semitones, also under the next
+  // address. The next song starts at its own (neutral) key. Each new segment
+  // fades its audio in over a few hundred milliseconds.
+  const sounds=(name,{at},run,frequency)=>{
+    const heard=at(run.start,0.8,0.5);
+    assert.ok(heard.rms>0.05&&Math.abs(heard.frequency-frequency)<4,`${name} at ${frequency} Hz ${JSON.stringify(heard)}`);
+  };
+  const raised=440*2**(2/12);
+  {
+    const show=await watch('composited-opening',['video','held','video']),[opening,held,resumed]=show.runs;
+    assert.ok(show.seconds(held)>1.8&&show.seconds(held)<3.6,`held picture ${show.seconds(held)}`);
+    const begin=show.at(opening.start,0.6,0.4);
+    assert.ok(Math.abs(begin.frequency-440)<4,`opening 440 Hz ${JSON.stringify(begin)}`);
+    sounds('after the pause',show,resumed,raised);
   }
-  assert.deepEqual(failures,[],'cancelled silent segments must cover the last picture and join without a gap');
-  for(let i=1;i<aac.length;i++){
-    const delta=aac[i].pts-aac[i-1].pts;
-    assert.equal(delta,1920,`AAC frame ${i} at ${aac[i].pts}: ${(delta-1920)/90} ms gap`);
+  {
+    // It begins at the target: the last 3 s of the song, not the rest of its
+    // 30 s. The interval of 3 s and, as on the page, half a second on either side.
+    const show=await watch('composited',['video','card','video']),[ending,card,next]=show.runs;
+    assert.ok(show.seconds(ending)>2.5&&show.seconds(ending)<3.5,`seeked song ${show.seconds(ending)}`);
+    assert.ok(Math.abs(show.seconds(card)-4)<0.2,`3 s card ${show.seconds(card)}`);
+    assert.ok(show.seconds(next)>2,`next song ${show.seconds(next)}`);
+    sounds('the seeked song',show,ending,raised);
+    sounds('the next song',show,next,440);
   }
-  checkCompositedSplices(readFileSync(ts));
-  assert.ok(seconds(held)>1.8&&seconds(held)<3.6,`held picture ${seconds(held)}`);
-  // The interval of 3 s and, as on the page, half a second on either side.
-  assert.ok(Math.abs(seconds(card)-4)<0.2,`3 s card ${seconds(card)}`);
-  assert.ok(Math.abs(seconds(manualCard)-4)<0.2,`3 s manual Next card ${seconds(manualCard)}`);
-  assert.ok(seconds(next)>2,`next song ${seconds(next)}`);
-  // The seek skipped ahead: the resumed song shows what passed between the two
-  // requests and then its last 3 s, not the rest of its 30 s.
-  const timeline=new Map(JSON.parse(readFileSync(path.join(env.BILIKARA_TEST_CAST_HOME,'composited-timeline.json'),'utf8')));
-  const untilSeek=timeline.get('seek')-timeline.get('resume');
-  assert.ok(seconds(resumed)<untilSeek+3+0.5,`seeked song ${seconds(resumed)} after ${untilSeek} s`);
-  // Host notices ride on the video, also after the next song began.
-  assert.ok(blue(opening.end,toast)<0.2&&blue(next.end,toast)<0.2,'request toast');
-  // A single card stands in the first slot, whose lower edge is above the middle.
-  assert.ok(blue(opening.end,[297,64,312,86])<0.2,'right-edge operation feedback');
-  assert.ok(blue(next.end,[120,120,200,170])>0.95,'video elsewhere');
-  // Audio on the same clock: 440 Hz, then +2 semitones, silence while held
-  // and on the card, and the next song.
-  const audioStart=Number(streams.find(s=>s.codec_name==='aac').start_time);
-  const tone=await decodeTone(env.BILIKARA_TEST_CAST_HOME,'composited');
-  const at=(frame,offset,length)=>{const start=pts[frame]+offset-audioStart;assert.ok(start>=0,'audio window inside the capture');return tone(start,start+length);};
-  const begin=at(opening.start,0.6,0.4);
-  assert.ok(Math.abs(begin.frequency-440)<4,`opening 440 Hz ${JSON.stringify(begin)}`);
-  // Each new segment fades its audio in over a few hundred milliseconds.
-  const shifted=at(resumed.start,0.8,0.5);
-  assert.ok(Math.abs(shifted.frequency-440*2**(2/12))<4,`+2 semitones after the pause ${JSON.stringify(shifted)}`);
-  for(const [name,run] of [['held',held],['card',card]]){
-    const quiet=at(run.start,0.3,Math.max(0.2,seconds(run)-0.6));
-    assert.ok(quiet.rms<0.01,`${name} silence ${JSON.stringify(quiet)}`);
+  {
+    const show=await watch('composited-next',['card','video']),[card,chosen]=show.runs;
+    assert.ok(Math.abs(show.seconds(card)-4)<0.2,`3 s manual Next card ${show.seconds(card)}`);
+    sounds('the chosen song',show,chosen,440);
   }
-  const later=at(next.start,0.8,0.5);
-  // The next song starts at its own (neutral) key.
-  assert.ok(later.rms>0.05&&Math.abs(later.frequency-440)<4,`next song audio ${JSON.stringify(later)}`);
 });
 
 test('L1 rejects actual decoded PCM timestamp holes instead of concealing them',{timeout:240000},async t=>{

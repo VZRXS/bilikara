@@ -53,9 +53,9 @@ for every generation; a cancelled stream cannot be reused.
 Rules for producers:
 
 - The media clock of an `external` stream starts with Start. The Host's paced L0/L1
-  media uses `LiveStream::playback()`: Start only publishes the timestamp basis, the
-  producer prepares its normal lead (up to 5 seconds for L0, 1.9 for L1) and then
-  waits, and the first successful HTTP body write starts the clock. HEAD, header-only
+  media and its composited cast use `LiveStream::playback()`: Start only publishes the
+  timestamp basis, the producer prepares its normal lead (up to 5 seconds for L0, 1.9
+  for L1, 2.5 composited) and then waits, and the first successful HTTP body write starts the clock. HEAD, header-only
   probes, join selection and null keepalives do not. The opening GOP therefore stays
   inside the ten-second retention window.
 - Supply the actual source and timestamp basis
@@ -128,13 +128,13 @@ their tables can be the same in every byte.
 
 **Stalls and pause.** Writes wait on socket readiness on every platform. Each
 successful write resets the deadline; 15 seconds without progress end the read with
-`write_stall`. When the session confirms a pure live Pause, producer deadlines,
-retention, reader pacing and lag checks freeze together, and Play shifts the clock
-origin by the held time. A blocked write gets a fresh stall window after resume. For
+`write_stall`. When the session confirms a Pause of a live stream, pure or composited,
+producer deadlines, retention, reader pacing and lag checks freeze together, and Play
+shifts the clock origin by the held time. Both can have happened up to two seconds ago,
+because a pause at the receiver is only seen by a later question. A blocked write gets a fresh stall window after resume. For
 a receiver that is known to close idle connections, one TS null packet per second is
 sent between complete units while paused; it never counts as media progress.
-Cancellation still wakes frozen producers and readers. File and composited output do
-not freeze.
+Cancellation still wakes frozen producers and readers. File output does not freeze.
 
 ## Limits
 

@@ -509,6 +509,8 @@ mod endpoint;
 mod live_pause;
 #[path = "tests/pipeline_faults.rs"]
 mod pipeline_faults;
+#[path = "tests/show_control.rs"]
+mod show_control;
 #[path = "tests/show_link.rs"]
 mod show_link;
 #[path = "tests/show_state.rs"]
@@ -2274,6 +2276,17 @@ impl Host {
         );
     }
     fn cache_song(&self, id: &str, alternate: bool) {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/bbdown");
+        self.cache_files(
+            id,
+            alternate,
+            [
+                &fixtures.join("video-reordered-start.mp4"),
+                &fixtures.join("audio.m4a"),
+            ],
+        );
+    }
+    fn cache_files(&self, id: &str, alternate: bool, files: [&Path; 2]) {
         let snap = with_app(|app| app.native_core_snapshot()).unwrap();
         let item = snap
             .current_item
@@ -2285,20 +2298,8 @@ impl Host {
             .unwrap();
         let dir = self.context.cache_root.join(&r.artifact_relative_directory);
         std::fs::create_dir_all(&dir).unwrap();
-        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .join("tests/fixtures/bbdown");
-        for file in ["video.mp4", "audio.m4a"] {
-            std::fs::copy(
-                fixtures.join(if file == "video.mp4" {
-                    "video-reordered-start.mp4"
-                } else {
-                    file
-                }),
-                dir.join(file),
-            )
-            .unwrap();
+        for (file, name) in files.into_iter().zip(["video.mp4", "audio.m4a"]) {
+            std::fs::copy(file, dir.join(name)).unwrap();
         }
         let relative = &r.artifact_relative_directory;
         let mut variants = vec![

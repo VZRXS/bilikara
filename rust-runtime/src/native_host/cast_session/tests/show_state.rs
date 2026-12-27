@@ -1,20 +1,94 @@
 //! A composited cast while the Host's own state changes around it: another
 //! audio track, another song, a slow disk and the output switch.
-use super::endpoint::{count, start_l2};
+use super::endpoint::{count, start_l2, start_show};
 use super::show_link::{Busy, eventually, readers, threads};
 use super::*;
 use crate::native_host_storage::slow_disk::SlowDisk;
 
 /// `start_l2` begins at 12 seconds; more than that is on the receiver.
-fn position(snapshot: &Value) -> f64 {
+pub(super) fn position(snapshot: &Value) -> f64 {
     snapshot["cast"]["position"].as_f64().unwrap()
 }
 fn segments_finished(host: &Host) -> u64 {
     timing(host)["segments_finished"].as_u64().unwrap()
 }
-struct SmallShow;
+pub(super) fn seek(host: &Host, target: f64) {
+    let generation = host.snapshot()["playback_generation"].clone();
+    host.post(
+        "/api/cast/command",
+        json!({"action":"seek-absolute","playback_generation":generation,"target_seconds":target}),
+    )
+    .unwrap();
+}
+
+/// The test companion encodes H.264 without a loss, as a system's encoder
+/// would without the switch: songs then pass between composed pictures.
+pub(super) struct SystemEncoder(crate::experimental_libav::LibavMetadataProbe);
+impl SystemEncoder {
+    pub(super) fn new() -> Self {
+        let system = Self(media::probe().unwrap());
+        system.accept(15);
+        system
+    }
+    fn accept(&self, encoders: u32) {
+        type Set = unsafe extern "C" fn(u32);
+        // SAFETY: only the same-build test companion exports it.
+        unsafe {
+            let set: Set = std::mem::transmute(self.0.test_symbol(c"bm_test_l2_v1"));
+            set(encoders);
+        }
+    }
+}
+impl Drop for SystemEncoder {
+    fn drop(&mut self) {
+        self.accept(0);
+    }
+}
+fn ffmpeg() -> std::process::Command {
+    let program = std::env::var_os("BILIKARA_TEST_FIXTURE_FFMPEG");
+    let mut command = std::process::Command::new(program.unwrap_or_else(|| "ffmpeg".into()));
+    command.args(["-v", "error", "-y"]);
+    command
+}
+/// Songs of the screens' own size: parts of them can be composed.
+pub(super) fn use_songs_that_fit(host: &Host) {
+    host.use_long_media();
+    let made = host.context.directory.join("fitting.mp4");
+    let status = ffmpeg()
+        .args(["-f", "lavfi", "-i", "color=c=black:s=320x180:r=30:d=30"])
+        .args(["-c:v", "libx264", "-preset", "ultrafast", "-bf", "2"])
+        .args(["-g", "60", "-keyint_min", "60", "-sc_threshold", "0"])
+        .args(["-pix_fmt", "yuv420p"])
+        .arg(&made)
+        .status()
+        .expect("a fixture FFmpeg");
+    assert!(status.success());
+    let snapshot = with_app(|app| app.native_core_snapshot()).unwrap();
+    for item in snapshot.current_item.iter().chain(&snapshot.playlist) {
+        let video = item.video_media_url.strip_prefix("/media/").unwrap();
+        std::fs::copy(&made, host.context.cache_root.join(video)).unwrap();
+    }
+}
+/// The mean brightness of every picture in `ts`.
+fn brightness(host: &Host, ts: &[u8]) -> Vec<u8> {
+    let path = host.context.directory.join("captured.ts");
+    std::fs::write(&path, ts).unwrap();
+    let decoded = ffmpeg()
+        .arg("-i")
+        .arg(&path)
+        .args(["-map", "0:v:0", "-vsync", "passthrough"])
+        .args(["-vf", "scale=1:1:flags=area", "-pix_fmt", "gray"])
+        .args(["-f", "rawvideo", "-"])
+        .output()
+        .expect("a fixture FFmpeg");
+    let error = String::from_utf8_lossy(&decoded.stderr);
+    assert!(!decoded.stdout.is_empty(), "{error}");
+    decoded.stdout
+}
+
+pub(super) struct SmallShow;
 impl SmallShow {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         show::SMALL_SHOW.store(true, Ordering::Release);
         Self
     }
@@ -79,6 +153,8 @@ fn l2_new_track_continues_the_song() {
         after["cast"]
     );
     assert_eq!(segments_finished(&host), 0, "the song was not cut");
+    assert_eq!(count(&receiver, "SetAVTransportURI"), 0);
+    assert_eq!(receiver.state.lock().unwrap().uri.as_deref(), Some(&*uri));
     // The end of the song is still its own: the queue moves on, once.
     host.post(
         "/api/cast/command",
@@ -87,8 +163,7 @@ fn l2_new_track_continues_the_song() {
     .unwrap();
     let next = host.wait(|s| s["current_item"]["id"] != item["id"]);
     assert_eq!(next["current_item"]["id"], "song-two");
-    assert_eq!(count(&receiver, "SetAVTransportURI"), 0);
-    assert_eq!(receiver.state.lock().unwrap().uri.as_deref(), Some(&*uri));
+    assert_eq!(count(&receiver, "SetAVTransportURI"), 1, "for the seek");
 }
 
 #[test]
@@ -217,20 +292,27 @@ fn l2_a_slow_disk_does_not_use_up_the_lead() {
         host.post("/api/player/volume", json!({"volume_percent":percent}))
             .unwrap();
     }
-    // The song ends by itself, and the next one is skipped.
+    let enough = |segments: u64| {
+        eventually("one more observation", || {
+            let timing = timing(&host);
+            timing["segments_finished"].as_u64() >= Some(segments) && timing["min_lead_ms"].is_i64()
+        });
+        let timing = timing(&host);
+        let least = timing["min_lead_ms"].as_i64().unwrap();
+        assert!(least > 0, "{timing}");
+    };
+    // The song ends by itself, in one stream with the next one.
     host.wait(|s| s["current_item"]["id"] == "song-two");
     host.wait(|s| s["current_item_started"] == true);
+    enough(2);
+    assert_eq!(count(&receiver, "SetAVTransportURI"), 0);
+    assert_eq!(receiver.state.lock().unwrap().uri.as_deref(), Some(&*uri));
+    // That one is skipped, under a new address.
     host.command("next");
     host.wait(|s| s["current_item"]["id"] == "song-three" && s["current_item_started"] == true);
     drop(slow);
-    eventually("one more observation", || {
-        timing(&host)["segments_finished"].as_u64() >= Some(4)
-    });
-    let timing = timing(&host);
-    let least = timing["min_lead_ms"].as_i64().unwrap();
-    assert!(least > 0, "{timing}");
-    assert_eq!(count(&receiver, "SetAVTransportURI"), 0);
-    assert_eq!(receiver.state.lock().unwrap().uri.as_deref(), Some(&*uri));
+    enough(1);
+    assert_eq!(count(&receiver, "SetAVTransportURI"), 1);
 }
 
 #[test]
@@ -323,4 +405,58 @@ fn l2_names_an_unsupported_codec_as_pure_media_does() {
     // The connection goes on with the next song, and so does its state.
     host.wait(|s| s["current_item"]["id"] == "song-three" && s["current_item_started"] == true);
     host.wait(|s| s["cast"]["error_code"].is_null());
+}
+
+/// Nobody draws the up-next screen's exit over a song that goes out in its own
+/// pictures. It used to stay until something was composed again, and stood
+/// there over the first pictures of a seek or a pause.
+#[test]
+#[ignore = "requires the same-build cast companion and fixture FFmpeg"]
+fn l2_an_up_next_screen_ends_with_the_song_that_passes() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let _small = SmallShow::new();
+    let _encoder = SystemEncoder::new();
+    for first in ["seek", "pause"] {
+        let host = Host::with_duration(30);
+        use_songs_that_fit(&host);
+        let (receiver, _) = start_show(&host, "transitions", false, false);
+        host.post("/api/player/advance-delay", json!({"delay_seconds":1}))
+            .unwrap();
+        receiver.state.lock().unwrap().captured_ts = Some(Vec::new());
+        // A receiver that takes part has a new stream after the seek.
+        with_app(|app| {
+            app.native().cast.one_address = true;
+            Ok(())
+        })
+        .unwrap();
+        receiver.state.lock().unwrap().fault_on = Some("Pause");
+        seek(&host, 28.0);
+        host.wait(|s| s["current_item"]["id"] == "song-two" && position(s) > 0.5);
+        let facts = || {
+            let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+            let output = trace.report().diagnostics()["cast"]["output"].clone();
+            output["composite_pipeline"].clone()
+        };
+        let before = facts();
+        assert!(before["passed_segments"].as_u64() >= Some(2), "{before}");
+        assert!(before["newest_decoded_us"].is_null(), "{before}");
+        match first {
+            // Composed up to the next key picture.
+            "seek" => seek(&host, 6.6),
+            _ => drop(host.command("pause")),
+        }
+        // Longer than the lead: its first pictures have arrived.
+        thread::sleep(Duration::from_millis(3500));
+        let after = facts();
+        assert!(after["newest_decoded_us"].is_i64(), "composed: {after}");
+        let ts = receiver.state.lock().unwrap().captured_ts.clone().unwrap();
+        let bright: Vec<_> = brightness(&host, &ts)
+            .iter()
+            .map(|level| *level > 100)
+            .collect();
+        let runs = bright.chunk_by(|a, b| a == b).filter(|run| run[0]).count();
+        assert_eq!(runs, 1, "{first}: the screen before the song and no other");
+    }
 }

@@ -37,6 +37,9 @@ pub(super) struct Output {
     pub live_pause: Option<LivePauseFacts>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub composite_timing: Option<CompositeTiming>,
+    /// The last few controls, for composited outputs only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub composite_controls: Option<Vec<CompositeControl>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub composite_pipeline: Option<crate::cast_compositor::telemetry::Report>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -108,6 +111,7 @@ impl Output {
             live_consumption: None,
             live_pause: None,
             composite_timing: None,
+            composite_controls: None,
             composite_pipeline: None,
             file_restart: None,
             started_ms: at,
@@ -342,6 +346,9 @@ impl Output {
         }
         if let Some(timing) = &self.composite_timing {
             summary["composite_timing"] = json!(timing);
+        }
+        if let Some(controls) = &self.composite_controls {
+            summary["composite_controls"] = json!(controls);
         }
         if let Some(pipeline) = &self.composite_pipeline {
             summary["composite_pipeline"] = json!(pipeline);

@@ -66,7 +66,7 @@ Object.defineProperty(f, 'transport', {get() {
   return tv.state;
 }, set(value) {
   if (value === 'PLAYING') {
-    if (tv.pull?.uri !== f.uri) pull(f.uri); else if (tv.since === null && tv.pull.first) tv.since = performance.now();
+    if (tv.pull?.uri !== f.uri) { if (!tv.deaf) pull(f.uri); } else if (tv.since === null && tv.pull.first) tv.since = performance.now();
   } else { tv.held = value === 'STOPPED' ? 0 : played(); tv.since = null; }
   tv.state = value;
 }});
@@ -196,6 +196,20 @@ async function startShow() {
   assert.ok(onShow(s), 'the composited show started');
   note('show', {pull: tv.pull.n, encoder: s.media_output.composite_encoder});
 }
+/** A television that refuses Pause and once missed a new address: from then on
+ *  every operation is drawn into one stream, whatever it is and however long it lasts. */
+async function startOneAddress() {
+  f.refusePause = true;
+  await startShow();
+  await delay(3000);
+  tv.deaf = true;
+  await control('seek-absolute', {target_seconds: 1});
+  await settled('the address that nobody fetched', s => !s.cast.output_enabled && !s.cast.busy && s.cast.connected, 60000);
+  tv.deaf = false;
+  await f.client.api('/api/cast/output', {enabled: true});
+  const s = await settled('the show after it', onShow, 30000);
+  note('show', {pull: tv.pull.n, encoder: s.media_output.composite_encoder});
+}
 /** What the Host page shows on screen, so the overlay is used like in production. */
 const overlay = (toast, feedback = []) => f.client.api('/api/cast/overlay', {toast: toast && {key: `${toast}-${clock()}`, label: '新点歌', title: toast, expires_at: Date.now() + 6000},
   feedback: feedback.map(([label, value]) => ({key: label, label, value: String(value), expires_at: Date.now() + 2000}))});
@@ -279,7 +293,7 @@ function listen(client) {
 async function continuous() {
   const order = ['hd30', 'film', 'hd60', 'square', 'hevc', 'short-audio'];
   for (const name of order.slice(0, 3)) await request(name);
-  await startShow();
+  await startOneAddress();
   const uri = f.uri, first = sets(), show = tv.pull, until = performance.now() + minutes * 60_000;
   let next = 3, songsPlayed = 0, current = null, empties = 0, waited = 0, drained = null, refill = true, loud = true;
   const adjusted = new Set();
@@ -324,7 +338,7 @@ async function continuous() {
 async function operations() {
   const names = ['hd30', 'film', 'square', 'hd60', 'short-audio'];
   await request(names[0]); await stock(names);
-  await startShow();
+  await startOneAddress();
   const uri = f.uri, first = sets();
   await delay(3000);
   for (let round = 1; round <= rounds; round++) {

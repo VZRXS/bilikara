@@ -905,6 +905,10 @@ pub struct TransportMonitor {
 }
 
 impl TransportMonitor {
+    /// The receiver has not refused to say what it does, as far as is known.
+    pub(crate) fn answers(&self) -> bool {
+        !matches!(self.link, Link::Refusing(_))
+    }
     pub async fn poll(
         &mut self,
         client: &ControlClient,

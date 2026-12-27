@@ -177,6 +177,12 @@ pub(crate) struct State {
     pub(super) recent: diagnostic_context::RecentActions,
     /// What the running composited cast may do, for its generator.
     pub(super) show: Option<show::host::Lease>,
+    /// The composited output, by generation, at which the receiver itself
+    /// stands still: `paused` then changes nothing in its stream.
+    pub(super) held_show: Option<u64>,
+    /// This receiver did not fetch the new address of a composited cast: later
+    /// controls go into the stream it has. Kept like `seek_unreliable`.
+    pub(super) one_address: bool,
     pub(super) file_sample: Option<FileSample>,
     pub(super) file_origin: f64,
     pub(super) handoff: handoff::Handoff,
@@ -349,6 +355,14 @@ impl State {
             && self.reconnect.is_none()
             && self.error_code.is_none()
             && !self.room_held()
+    }
+    /// `stands`: the receiver itself, else its stream shows a still picture.
+    pub(crate) fn pause_show(&mut self, stands: bool) {
+        self.paused = true;
+        self.held_show = stands.then_some(self.generation);
+    }
+    pub(crate) fn receiver_stands(&self) -> bool {
+        self.held_show == Some(self.generation)
     }
     fn file_sample_key(&self) -> (u64, u64, u64) {
         (self.operation, self.generation, self.playback_generation)

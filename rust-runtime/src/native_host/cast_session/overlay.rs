@@ -604,6 +604,13 @@ impl View {
         self.set_card(card);
     }
 
+    /// The up-next screen is over at once. Its exit is drawn over the song, and
+    /// one that goes out in its own pictures has nobody who draws.
+    pub(super) fn cut_screen(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        (state.screen, state.schedule) = (None, None);
+    }
+
     /// Replaces the producer's card; drawn under the Host's notices.
     pub(crate) fn set_card(&self, card: Option<Card>) {
         *self.card.lock().unwrap_or_else(|e| e.into_inner()) = card;

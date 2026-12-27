@@ -36,7 +36,7 @@ export async function fixture(options={}){
   const bootstrap=process.env.BILIKARA_TEST_CAST_BOOTSTRAP;assert.ok(bootstrap);
   const client=new HttpClient(new URL(bootstrap).origin);await client.request(bootstrap);
   const remote=new HttpClient(client.base);await remote.request('/remote');
-  const f={client,remote,uri:'',transport:'STOPPED',position:0,duration:120,actions:[],bodies:[],media:[],received:new Map(),errors:[],pulls:[],releases:0,registrations:0,refuse:false,unsupported:false,options};
+  const f={client,remote,uri:'',transport:'STOPPED',position:0,duration:120,actions:[],bodies:[],media:[],received:new Map(),reading:new Set(),errors:[],pulls:[],releases:0,registrations:0,refuse:false,unsupported:false,options};
   const server=http.createServer(async(req,res)=>{
     try{
       const chunks=[];for await(const b of req)chunks.push(b);const body=Buffer.concat(chunks).toString();
@@ -81,11 +81,16 @@ export async function fixture(options={}){
           options.silentPlays--;f.transport='STOPPED';f.position=119;
           return res.end(soap(action));
         }
-        f.transport=options.pullWhileStopped?'STOPPED':'PLAYING';res.end(soap(action));
+        // A paused receiver goes on with the stream it still reads.
+        const resumed=f.transport==='PAUSED_PLAYBACK'&&f.reading.has(f.uri);
+        f.transport=options.pullWhileStopped?'STOPPED':'PLAYING';res.end(soap(action));if(resumed)return;
         if(options.getDelayMs)await delay(options.getDelayMs);
-        if(options.pull!==false){const uri=f.uri,received=[];f.received.set(uri,received);f.pulls.push(transfer(uri,{received,maxBytes:options.maxMediaBytes}).then(r=>{assert.equal(r.status,200);f.media.push({...r,uri});}).catch(e=>f.errors.push(e)));}return;
+        if(options.pull!==false){const uri=f.uri,received=[];f.received.set(uri,received);f.reading.add(uri);f.pulls.push(transfer(uri,{received,maxBytes:options.maxMediaBytes}).then(r=>{assert.equal(r.status,200);f.media.push({...r,uri});}).catch(e=>f.errors.push(e)).finally(()=>f.reading.delete(uri)));}return;
       }
-      if(action==='Pause'){f.transport='PAUSED_PLAYBACK';return res.end(soap(action));}
+      if(action==='Pause'){
+        if(f.refusePause){res.statusCode=500;return res.end(fault.replace('<errorCode>401','<errorCode>701'));}
+        f.transport='PAUSED_PLAYBACK';return res.end(soap(action));
+      }
       if(action==='Seek'){
         assert.match(body,/<Unit>REL_TIME<\/Unit>/);
         const time=body.match(/<Target>(.*?)<\/Target>/)[1].split(':').map(Number);

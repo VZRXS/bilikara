@@ -274,7 +274,8 @@ impl Inner {
             program: snap.program_epoch,
             current: snap.current_item,
             queue,
-            paused: cast.paused,
+            // A receiver that stands still by itself needs no still picture.
+            paused: cast.paused && !cast.receiver_stands(),
             position: cast.position,
             audio: facts.map(|facts| (facts, cast.offset_mode)),
             leases,
@@ -382,7 +383,18 @@ impl Inner {
                     }
                     Admission::Never => return Ok((false, None)),
                 }
-                let done = match generation_of(app, program) {
+                let generation = generation_of(app, program);
+                // Somebody chose this song. Whether the receiver gets it from
+                // this stream or from a new address is the worker's decision;
+                // until then nobody can say that it started.
+                if generation.is_ok()
+                    && matches!(commit, Commit::Started { .. })
+                    && self.shared.on().program != program
+                {
+                    later = true;
+                    return Ok((false, None));
+                }
+                let done = match generation {
                     Ok(generation) => self.apply(app, (program, generation), &commit),
                     // The Host moved on: this song's transitions are its own.
                     Err(_) => Ok(false),
@@ -392,7 +404,8 @@ impl Inner {
             if !later {
                 break Some(result);
             }
-            // The room is held or the output is off, perhaps for a moment.
+            // The room is held, the output is off or a choice is not yet
+            // followed, perhaps for a moment.
             std::thread::sleep(Duration::from_millis(20));
         };
         let mut desk = self.desk();
@@ -464,7 +477,9 @@ impl Inner {
             Commit::Advance => {
                 worker::advance_locked(app, generation)?;
                 worker::follow_program(app)?;
-                let song = identity_of(app.current_program()?.current_item.as_ref());
+                let on = on_now(app)?;
+                self.shared.go_on(on.clone());
+                let song = on.song;
                 *self.promoted.lock().unwrap_or_else(|e| e.into_inner()) = Some((program, song));
                 // A Next or a seek still waiting for the worker was meant for
                 // the song that just ended: the queue moves once.

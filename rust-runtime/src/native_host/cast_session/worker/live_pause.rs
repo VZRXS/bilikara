@@ -1,11 +1,13 @@
-//! Only pure live outputs use this state. A retained generation keeps its
-//! original HTTP address, producer and timestamps until resume or fallback.
+//! Pure live outputs use `Hold`. A retained generation keeps its original HTTP
+//! address, producer and timestamps until resume or fallback. What a receiver
+//! is known to do with Pause is one fact for both kinds of live output:
+//! `show_control` asks and teaches it here too.
 use super::*;
 use crate::app_state::cast::LivePause as Support;
 
-const HOLD_LIMIT: Duration = Duration::from_secs(120);
-const PLAY_LIMIT: Duration = Duration::from_secs(6);
-const IDLE_CLOSE: Duration = Duration::from_secs(8);
+pub(super) const HOLD_LIMIT: Duration = Duration::from_secs(120);
+pub(super) const PLAY_LIMIT: Duration = Duration::from_secs(6);
+pub(super) const IDLE_CLOSE: Duration = Duration::from_secs(8);
 
 struct Deferred {
     // Compare receiver RelTime with the start of deferral, never with the
@@ -190,11 +192,15 @@ pub(super) fn reset_device(app: &mut crate::app_state::AppState, renderer: &Rend
 }
 
 impl Session<'_> {
-    fn rejected_twice(&self, out: &Output, reason: Option<&'static str>) -> Result<bool, ApiError> {
+    pub(super) fn rejected_twice(
+        &self,
+        generation: u64,
+        reason: Option<&'static str>,
+    ) -> Result<bool, ApiError> {
         with_app(|app| {
             let s = &mut app.native().cast;
             if s.operation != self.id
-                || s.generation != out.generation
+                || s.generation != generation
                 || s.room_held()
                 || self.cancel.is_cancelled()
                 || !s.output_enabled
@@ -215,11 +221,30 @@ impl Session<'_> {
         })
     }
 
-    fn learn(&self, out: &Output, support: Support) {
+    pub(super) fn learned(&self) -> Result<Support, ApiError> {
+        let key = renderer_key(self.renderer);
+        with_app(|app| {
+            Ok(app
+                .cast_preferences()?
+                .devices
+                .get(&key)
+                .map(|d| d.live_pause)
+                .or_else(|| {
+                    app.native()
+                        .cast
+                        .session_devices
+                        .get(&key)
+                        .map(|d| d.live_pause)
+                })
+                .unwrap_or_default())
+        })
+    }
+
+    pub(super) fn learn(&self, generation: u64, support: Support) {
         let _ = with_app(|app| {
             let state = &app.native().cast;
             if state.operation != self.id
-                || state.generation != out.generation
+                || state.generation != generation
                 || state.room_held()
                 || !state.output_enabled
                 || !state.owns_playback
@@ -249,14 +274,16 @@ impl Session<'_> {
         });
     }
 
-    fn attached(&self, generation: u64) -> bool {
+    pub(super) fn attached(&self, generation: u64) -> bool {
         self.endpoint
             .reader_activity(generation)
             .is_some_and(|r| r.attached)
     }
 
-    async fn confirm(&self, output: u64) -> Result<(), &'static str> {
+    /// When the receiver answered a Pause that it was then seen to follow.
+    pub(super) async fn confirm(&self, output: u64) -> Result<Instant, &'static str> {
         let pause = soap(self.client.pause(self.cancel)).await;
+        let answered = Instant::now();
         self.trace
             .record_operation(Some(self.connection), Some(output), &pause);
         if let Err(e) = pause.result {
@@ -272,7 +299,7 @@ impl Session<'_> {
                 self.trace
                     .record_operation(Some(self.connection), Some(output), &op);
                 if matches!(op.result, Ok(TransportState::Paused)) {
-                    return Ok(());
+                    return Ok(answered);
                 }
                 tokio::select! {
                     _ = self.cancel.cancelled() => return Err("cancelled"),
@@ -290,26 +317,10 @@ impl Session<'_> {
         remote: bool,
         measured: Option<f64>,
     ) -> Result<(), ApiError> {
-        let key = renderer_key(self.renderer);
-        let (position, settings, learned) = with_app(|app| {
-            let learned = app
-                .cast_preferences()?
-                .devices
-                .get(&key)
-                .map(|d| d.live_pause)
-                .or_else(|| {
-                    app.native()
-                        .cast
-                        .session_devices
-                        .get(&key)
-                        .map(|d| d.live_pause)
-                })
-                .unwrap_or_default();
-            Ok((
-                app.native().cast.position,
-                media::Baked::current(app, &out.item),
-                learned,
-            ))
+        let learned = self.learned()?;
+        let (position, settings) = with_app(|app| {
+            let settings = media::Baked::current(app, &out.item);
+            Ok((app.native().cast.position, settings))
         })?;
         // A delayed PAUSED poll may find the display clock extrapolating.
         // Only trust a validated sample from this poll and a proven clock.
@@ -339,14 +350,14 @@ impl Session<'_> {
         } else if remote {
             Ok(())
         } else {
-            self.confirm(out.id).await
+            self.confirm(out.id).await.map(|_| ())
         };
         if self.cancel.is_cancelled() {
             return Err(error("cancelled"));
         }
-        if self.rejected_twice(out, result.err())? {
+        if self.rejected_twice(out.generation, result.err())? {
             hold.learned = Support::Rebuild;
-            self.learn(out, Support::Rebuild);
+            self.learn(out.generation, Support::Rebuild);
         }
         if result.is_ok() {
             hold.since = Instant::now();
@@ -566,7 +577,7 @@ impl Session<'_> {
                     if !hold.keepalive() && lost.saturating_duration_since(hold.since) >= IDLE_CLOSE
                     {
                         hold.learned = Support::TryKeepalive;
-                        self.learn(out, Support::TryKeepalive);
+                        self.learn(out.generation, Support::TryKeepalive);
                     }
                     self.rebuild(out, "reader_closed").await?;
                 }
@@ -617,7 +628,7 @@ impl Session<'_> {
                 } else {
                     Support::InPlace
                 };
-                self.learn(out, facts.learned);
+                self.learn(out.generation, facts.learned);
                 self.trace.live_pause(out.id, facts);
                 out.hold = None;
                 return Ok(false);

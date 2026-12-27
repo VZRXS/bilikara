@@ -1,16 +1,18 @@
-//! The continuous composited cast ("show"). The receiver gets one live URI
-//! for the whole connection and is never sent another command after Play:
-//! songs, the pause picture and the between-song cards are generated as
-//! segments (L2 runs) whose PCR/PTS/DTS are spliced onto one session clock.
-//! Host pause, seek, next and settings retarget this generator; the TV sees
-//! the change after the lead plus its own buffer, like a screen mirror.
+//! The continuous composited cast ("show"). Songs, the pause picture and the
+//! between-song cards are generated as segments (L2 runs) whose PCR/PTS/DTS
+//! are spliced onto one session clock, so that songs follow each other in one
+//! live URI without a break. What a person asks for does not wait for the lead
+//! and the receiver's buffer: a pause goes to the receiver, and a seek or
+//! another song begins a new URI (`worker::show_control`). For a receiver that
+//! does not take part this generator is retargeted instead, as it is for
+//! settings, and the TV sees the change that much later.
 use super::*;
 use crate::app_state::cast::profiles::Quality;
 use crate::app_state::{AppStateRequest, PlaylistItem, native_session::try_with_app};
 use crate::cast_compositor::{
     self, Compositor, Failure, FailureKind, Session, frame::Track, telemetry,
 };
-use crate::dlna::cast_http::{LiveOptions, LiveProducer, LiveStream};
+use crate::dlna::cast_http::{LiveProducer, LiveStream};
 use crate::experimental_libav::copied::CopiedVideo;
 use crate::experimental_libav::live_audio::composed::{Composed, ComposedVideo};
 use crate::experimental_libav::{
@@ -102,6 +104,7 @@ impl Pace {
 
 /// How every segment of one show is encoded; fixed for the connection so
 /// the receiver's decoder never sees a new size.
+#[derive(Clone)]
 pub(super) struct Plan {
     video: Video,
     pub width: u32,
@@ -111,6 +114,7 @@ pub(super) struct Plan {
     pub fps: (u32, u32),
     fallback: Option<&'static str>,
 }
+#[derive(Clone)]
 enum Video {
     External(Arc<dyn Compositor>),
     Transcode(TranscodeCodec),
@@ -317,6 +321,24 @@ struct Record {
     moving: bool,
 }
 
+/// What the next address of the same cast need not find out again.
+#[derive(Clone, Default)]
+struct Kept {
+    plan: Option<Plan>,
+    /// The song, by incarnation, whose own pictures broke off.
+    unpassable: Option<String>,
+    /// Of songs, by incarnation; the newest few.
+    sizes: VecDeque<(String, (u32, u32))>,
+}
+
+/// The program of the Host that a show is on, and its song by id and
+/// incarnation; both are empty without one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct On {
+    pub program: u64,
+    pub song: (String, String),
+}
+
 /// Worker <-> generator state.
 #[derive(Default)]
 pub(super) struct Shared {
@@ -324,13 +346,26 @@ pub(super) struct Shared {
     /// The program it was meant for and the position.
     seek: Mutex<Option<(u64, f64)>>,
     records: Mutex<VecDeque<Record>>,
+    /// What began before this session time shows where the song was before the
+    /// last seek.
+    outdated_us: AtomicI64,
+    /// Where the show began and where its own advances led. The Host is
+    /// elsewhere once somebody chose another song.
+    on: Mutex<On>,
+    kept: Mutex<Kept>,
     /// Session microseconds of the newest pushed data.
     generated_us: AtomicI64,
     timing: Mutex<diagnostics::CompositeTiming>,
-    began: std::sync::OnceLock<Instant>,
+    /// Its clock is the session clock: it begins with the first byte that the
+    /// receiver gets and stands still while the receiver does.
+    stream: std::sync::OnceLock<Arc<LiveStream>>,
     /// Microseconds the receiver is behind the session clock by its own
     /// report; 0 without a believable one.
     receiver_lag_us: AtomicU64,
+    /// The same by when it said that it plays.
+    started_lag_us: AtomicU64,
+    /// It has not begun to play yet, and shows nothing of this stream.
+    awaited: AtomicBool,
     encoder: Mutex<Option<String>>,
     /// The companion encoder the published stream uses.
     transcoder: std::sync::OnceLock<Encoder>,
@@ -345,9 +380,8 @@ pub(super) struct Shared {
 impl Shared {
     pub fn timing(&self) -> diagnostics::CompositeTiming {
         let mut timing = self.timing.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(began) = self.began.get() {
+        if let Some(elapsed) = self.elapsed() {
             let generated = self.generated_us.load(Ordering::Acquire);
-            let elapsed = began.elapsed();
             let lead = (generated - elapsed.as_micros() as i64) / 1000;
             timing.lead_ms = lead;
             // Do not mistake the initial fill (including Start before AAC)
@@ -369,7 +403,32 @@ impl Shared {
     }
     pub fn seek(&self, program: u64, position: f64) {
         *self.seek.lock().unwrap_or_else(|e| e.into_inner()) = Some((program, position));
+        let records = self.records.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(newest) = records.back() {
+            self.outdated_us
+                .store(newest.session_us + 1, Ordering::Release);
+        }
+        drop(records);
         self.retarget();
+    }
+    /// For another address of the same cast.
+    pub fn following(&self) -> Self {
+        Self {
+            session: Arc::new(self.session.following()),
+            kept: Mutex::new(self.kept().clone()),
+            ..Self::default()
+        }
+    }
+    fn kept(&self) -> std::sync::MutexGuard<'_, Kept> {
+        self.kept.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub fn on(&self) -> On {
+        self.on.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    /// Only with the state lock, so that the worker never takes the show's own
+    /// advance for somebody's choice.
+    pub fn go_on(&self, on: On) {
+        *self.on.lock().unwrap_or_else(|e| e.into_inner()) = on;
     }
     /// Seconds of `item` from its media, once a segment inspected it.
     pub fn duration(&self, item: &str) -> Option<f64> {
@@ -402,28 +461,54 @@ impl Shared {
             .is_some_and(|record| record.moving)
     }
 
-    /// The session clock: it starts with the first data, and a receiver that
-    /// buffered nothing would show exactly this moment of the stream.
+    /// The session clock. A receiver that buffered nothing would show exactly
+    /// this moment of the stream.
     pub fn elapsed(&self) -> Option<Duration> {
-        self.began.get().map(Instant::elapsed)
+        self.stream.get()?.elapsed()
     }
     pub fn receiver_lag(&self, lag: Option<Duration>) {
         let us = lag.map_or(0, |lag| lag.as_micros().max(1) as u64);
         self.receiver_lag_us.store(us, Ordering::Release);
+    }
+    /// By the receiver's own report, if there is a believable one.
+    pub fn known_lag(&self) -> Option<Duration> {
+        match self.receiver_lag_us.load(Ordering::Acquire) {
+            0 => None,
+            us => Some(Duration::from_micros(us)),
+        }
+    }
+    fn lag(&self) -> Duration {
+        let started = Duration::from_micros(self.started_lag_us.load(Ordering::Acquire));
+        self.known_lag()
+            .unwrap_or_else(|| started.max(RECEIVER_BUFFER))
+    }
+    /// Until `started` the Host stays where the receiver will begin.
+    pub fn await_receiver(&self) {
+        self.awaited.store(true, Ordering::Release);
+    }
+    /// The receiver plays, this much behind the session clock.
+    pub fn started(&self, lag: Duration) {
+        self.started_lag_us
+            .store(lag.as_micros() as u64, Ordering::Release);
+        self.awaited.store(false, Ordering::Release);
+    }
+    pub fn awaited(&self) -> bool {
+        self.awaited.load(Ordering::Acquire)
     }
 
     /// Estimated position of `item` on the receiver (seconds), or None
     /// before it is on screen. The lead is not part of the delay: data is sent
     /// that much early, for the moment of the session clock it is stamped with.
     pub fn on_air(&self, item: &str) -> Option<f64> {
-        let lag = match self.receiver_lag_us.load(Ordering::Acquire) {
-            0 => RECEIVER_BUFFER,
-            us => Duration::from_micros(us),
-        };
-        let now = self.elapsed()?.checked_sub(lag)?.as_micros() as i64;
+        if self.awaited() {
+            return None;
+        }
+        let now = self.elapsed()?.checked_sub(self.lag())?.as_micros() as i64;
         let records = self.records.lock().unwrap_or_else(|e| e.into_inner());
         let record = records.iter().rev().find(|r| r.session_us <= now)?;
-        if record.item.as_deref() != Some(item) {
+        if record.item.as_deref() != Some(item)
+            || record.session_us < self.outdated_us.load(Ordering::Acquire)
+        {
             return None;
         }
         let moved = if record.moving {
@@ -452,6 +537,8 @@ pub(super) struct ReceiverClock {
     /// The first sample (session clock, RelTime) of the current run.
     run: Option<(Duration, f64)>,
     lags: VecDeque<f64>,
+    /// Believed before a pause, until the run after it is long enough.
+    before: Option<Duration>,
 }
 impl ReceiverClock {
     pub fn joined(&mut self, media_us: i64) {
@@ -460,12 +547,30 @@ impl ReceiverClock {
             ..Self::default()
         };
     }
+    /// The receiver goes on after a pause. How long it took to stop and to go
+    /// on again changes the distance a little.
+    pub fn resumed(&mut self, before: Option<Duration>) {
+        *self = Self {
+            joined: self.joined,
+            before,
+            ..Self::default()
+        };
+    }
+    /// Session time of the data the newest reader began with.
+    pub fn joined_at(&self) -> Duration {
+        Duration::from_secs_f64(self.joined.unwrap_or_default().max(0.0))
+    }
+    /// The moment of the session clock that is on the screen at `rel_time`.
+    pub fn on_screen(&self, rel_time: Option<Duration>) -> Option<Duration> {
+        let rel = rel_time.filter(|rel| !rel.is_zero())?;
+        Some(Duration::from_secs_f64(self.joined?.max(0.0)) + rel)
+    }
     /// One poll of a receiver that is playing the stream, at `elapsed`.
     pub fn observe(&mut self, rel_time: Option<Duration>, elapsed: Duration) -> Option<Duration> {
         let rel = rel_time.map(|t| t.as_secs_f64()).filter(|t| *t > 0.0);
         let (Some(joined), Some(rel)) = (self.joined, rel) else {
             self.run = None;
-            return None;
+            return self.before;
         };
         let (since, first) = *self.run.get_or_insert((elapsed, rel));
         let expected = first + elapsed.saturating_sub(since).as_secs_f64();
@@ -479,10 +584,14 @@ impl ReceiverClock {
             self.lags.pop_front();
         }
         let (since, _) = self.run?;
+        if elapsed.saturating_sub(since) < CLOCK_RUN {
+            return self.before;
+        }
+        self.before = None;
         let lag = self.lags.iter().copied().fold(f64::INFINITY, f64::min);
-        (elapsed.saturating_sub(since) >= CLOCK_RUN
-            && (-CLOCK_TOLERANCE..=CLOCK_MAX_LAG).contains(&lag))
-        .then(|| Duration::from_secs_f64(lag.max(0.0)))
+        (-CLOCK_TOLERANCE..=CLOCK_MAX_LAG)
+            .contains(&lag)
+            .then(|| Duration::from_secs_f64(lag.max(0.0)))
     }
 }
 
@@ -524,6 +633,9 @@ pub(super) struct Wanted {
     pub permits_mpeg2: bool,
     pub quality: Quality,
     pub passes: Option<Passes>,
+    /// The song that the receiver showed before, by id and incarnation. Another
+    /// one gets its up-next screen, as within one stream.
+    pub before: Option<(String, String)>,
 }
 
 /// Starts the generator for operation `id` and HTTP generation
@@ -540,9 +652,11 @@ pub(super) async fn start(
         permits_mpeg2,
         quality,
         passes,
+        before,
     } = wanted;
-    let (stream, producer) = LiveStream::external(LiveOptions::default())
-        .map_err(|_| ApiError::invalid("Invalid live options"))?;
+    let (stream, producer) =
+        LiveStream::playback().map_err(|_| ApiError::invalid("Invalid live options"))?;
+    let _ = shared.stream.set(stream.clone());
     let (ready, planned) = tokio::sync::oneshot::channel();
     let task = {
         let stream = stream.clone();
@@ -572,15 +686,24 @@ pub(super) async fn start(
                     } else {
                         kinds
                     };
-                let plan = plan_at(kinds, cast_compositor::installed(), quality)
-                    .map_err(|reason| ApiError::new(409, "cast_prepare_failed", reason))?;
-                let stop = stream.cancellation();
-                let plan = confirm_plan(plan, kinds, permits_mpeg2, quality, stop, |plan| {
-                    h264_usable(&shared.session, |nv12| {
-                        probe_transcode(&probe, plan, stop, nv12)
-                    })
-                })
-                .map_err(|reason| ApiError::new(409, "cast_prepare_failed", reason))?;
+                let known = shared.kept().plan.clone();
+                let plan = match known {
+                    Some(plan) => plan,
+                    None => {
+                        let stop = stream.cancellation();
+                        plan_at(kinds, cast_compositor::installed(), quality)
+                            .and_then(|plan| {
+                                let probe = |plan: &Plan| {
+                                    h264_usable(&shared.session, |nv12| {
+                                        probe_transcode(&probe, plan, stop, nv12)
+                                    })
+                                };
+                                confirm_plan(plan, kinds, permits_mpeg2, quality, stop, probe)
+                            })
+                            .map_err(|reason| ApiError::new(409, "cast_prepare_failed", reason))?
+                    }
+                };
+                shared.kept().plan = Some(plan.clone());
                 // The songs are H.264, and so must be what joins them.
                 let mpeg2 = matches!(plan.video, Video::Transcode(TranscodeCodec::Mpeg2));
                 if mpeg2 && passes.is_some_and(|p| !p.notices) {
@@ -641,8 +764,6 @@ pub(super) async fn start(
                 screen: (plan.width, plan.height),
                 plan,
                 passes,
-                unpassable: None,
-                sizes: VecDeque::new(),
                 view: None,
                 hub,
                 shared,
@@ -650,7 +771,7 @@ pub(super) async fn start(
                 producer: Some(producer),
                 offset_us: 0,
                 pcr: Default::default(),
-                seen: None,
+                seen: before,
                 announce: false,
                 announced: None,
             }
@@ -1466,12 +1587,8 @@ struct Generator {
     plan: Plan,
     /// Songs go out undecoded.
     passes: Option<Passes>,
-    /// The song, by incarnation, whose own pictures broke off.
-    unpassable: Option<String>,
     /// The present size of the screens made here.
     screen: (u32, u32),
-    /// Of songs, by incarnation; the newest few.
-    sizes: VecDeque<(String, (u32, u32))>,
     view: Option<Arc<overlay::View>>,
     hub: Arc<overlay::Hub>,
     shared: Arc<Shared>,
@@ -1492,6 +1609,15 @@ struct Generator {
 fn identity_of(item: Option<&PlaylistItem>) -> (String, String) {
     item.map(|item| (item.id.clone(), item.item_incarnation_id.clone()))
         .unwrap_or_default()
+}
+
+/// Where the Host is now.
+pub(super) fn on_now(app: &crate::app_state::AppState) -> Result<On, ApiError> {
+    let input = app.current_program()?;
+    Ok(On {
+        program: input.program_epoch,
+        song: identity_of(input.current_item.as_ref()),
+    })
 }
 
 /// The queue authority's current generation of `program`.
@@ -1641,11 +1767,14 @@ impl Generator {
         let Some(item) = song.filter(|_| self.passes.is_some_and(|p| !p.one_size)) else {
             return;
         };
-        let known = self
-            .sizes
-            .iter()
-            .find(|(id, _)| *id == item.item_incarnation_id);
-        let size = known.map(|(_, size)| *size).or_else(|| {
+        let known = {
+            let kept = self.shared.kept();
+            let mut sizes = kept.sizes.iter();
+            sizes
+                .find(|(id, _)| *id == item.item_incarnation_id)
+                .map(|(_, size)| *size)
+        };
+        let size = known.or_else(|| {
             let leases = host.leases_of(item).ok()?;
             let input = media::leased_inputs(&self.context, item, leases, false).ok()?;
             let stop = self.stream.cancellation();
@@ -1655,10 +1784,11 @@ impl Generator {
                 .iter()
                 .filter_map(|s| s.width_px.zip(s.height_px));
             let size = sizes.next()?;
-            if self.sizes.len() >= 8 {
-                self.sizes.pop_front();
+            let mut kept = self.shared.kept();
+            if kept.sizes.len() >= 8 {
+                kept.sizes.pop_front();
             }
-            self.sizes
+            kept.sizes
                 .push_back((item.item_incarnation_id.clone(), size));
             Some(size)
         });
@@ -2029,7 +2159,10 @@ impl Generator {
         let incarnation = segment.item.as_ref().map(|i| i.item_incarnation_id.clone());
         let copied = match (&self.passes, &input) {
             (Some(passes), Some(input)) if segment.source == CompositeSource::Play => {
-                let broke = self.unpassable.is_some() && self.unpassable == incarnation;
+                let broke = {
+                    let unpassable = &self.shared.kept().unpassable;
+                    unpassable.is_some() && *unpassable == incarnation
+                };
                 let opened = if broke { Err("broke") } else { Ok(()) }
                     .and_then(|()| {
                         self.probe
@@ -2048,6 +2181,10 @@ impl Generator {
             _ => None,
         };
         let copied_facts = copied.as_ref().map(CopiedVideo::facts);
+        let notices = self.passes.is_some_and(|p| p.notices);
+        if copied_facts.is_some() && !notices {
+            view.cut_screen();
+        }
         // Ends such a song at its next complete picture order.
         let leaving = std::cell::Cell::new(false);
         // Ends the segment at the next packet, whatever is still uncovered.
@@ -2060,7 +2197,8 @@ impl Generator {
         let mut watermark = 0;
         let mut origin_us = segment.start_us;
         let mut pacing_error = None;
-        let mut pace = Pace::default();
+        // By the session clock: while the receiver stands still nobody is late.
+        let (mut pace, paced) = (Pace::default(), Instant::now());
         let mut overloaded = false;
         let mut started = false;
         let mut push_failed = false;
@@ -2069,7 +2207,7 @@ impl Generator {
         let shared = self.shared.clone();
         let stream = self.stream.clone();
         let mut producer = self.producer.take().expect("producer");
-        let mut mark_error = None;
+        let (mut playable, mut mark_error) = (false, None);
         let link = &self.link;
         let plan = &self.plan;
         let fps = match segment.source {
@@ -2121,7 +2259,6 @@ impl Generator {
             let times = (facts.start_us, segment.start_us, end_us);
             Passing::new(song, times, facts.reorder_us, compose)
         });
-        let notices = self.passes.is_some_and(|p| p.notices);
         let mut platform_stream = match (&plan.video, &platform_request) {
             (Video::External(compositor), Some(request)) => {
                 match compositor.open(request, &session) {
@@ -2229,7 +2366,7 @@ impl Generator {
                 &mut |event| match event {
                     Event::Start(start) => {
                         origin_us = start.timestamp_origin_us;
-                        if shared.began.get().is_none() {
+                        if stream.snapshot().start.is_none() {
                             let result = producer.start(CastStart {
                                 source_start_us: 0,
                                 timestamp_origin_us: 0,
@@ -2240,7 +2377,6 @@ impl Generator {
                                 has_b_frames: false,
                                 audio_transcoded: true,
                             });
-                            let _ = shared.began.set(Instant::now());
                             if result.is_err() {
                                 push_failed = true;
                                 return false;
@@ -2253,9 +2389,6 @@ impl Generator {
                         time_us,
                         key,
                     } => {
-                        let Some(began) = shared.began.get().copied() else {
-                            return false;
-                        };
                         // L2 sends AAC first. Its first DTS can be > 0 when
                         // video needs decode lead. Preserve that lead in the
                         // TS but keep the HTTP/pacing watermark monotone.
@@ -2302,19 +2435,20 @@ impl Generator {
                                     }
                                     None => false,
                                 };
-                            if began.elapsed() >= due {
+                            // The clock waits for the first reader and stands
+                            // still while the receiver does.
+                            let left = due.saturating_sub(stream.clock().0);
+                            if left.is_zero() {
                                 break;
                             }
-                            thread::sleep(
-                                (due - began.elapsed().min(due)).min(Duration::from_millis(10)),
-                            );
+                            thread::sleep(left.min(Duration::from_millis(10)));
                         }
 
-                        let behind = began
-                            .elapsed()
-                            .saturating_sub(Duration::from_micros(session_us.max(0) as u64));
+                        let elapsed = stream.clock().0;
+                        let behind =
+                            elapsed.saturating_sub(Duration::from_micros(session_us.max(0) as u64));
                         if source == CompositeSource::Play
-                            && pace.overloaded(behind, Instant::now())
+                            && pace.overloaded(behind, paced + elapsed)
                         {
                             overloaded = true;
                             return false;
@@ -2365,10 +2499,13 @@ impl Generator {
                                 moving: source == CompositeSource::Play,
                             });
                         }
-                        // Confirm the first playable keyframe accepted on an
-                        // admitted URI, keeping receiver buffering separate.
-                        if key
-                            && source == CompositeSource::Play
+                        // Confirm the first playable keyframe that a reader can
+                        // have, keeping receiver buffering separate. A song that
+                        // is only prepared can still give way to another one.
+                        playable |= key && source == CompositeSource::Play;
+                        if playable
+                            && stream.elapsed().is_some()
+                            && std::mem::take(&mut playable)
                             && let Some(item) = &item
                             && let Err(error) = link.started(watched.program, &item.id)
                         {
@@ -2522,7 +2659,7 @@ impl Generator {
             // It can still be decoded: the same song goes on composed.
             Err(e) if copied_facts.is_some() => {
                 eprintln!("[cast] song does not pass, composing it: {e}");
-                self.unpassable = incarnation;
+                self.shared.kept().unpassable = incarnation;
                 Outcome::Retarget(generated)
             }
             Err(e) => {
@@ -2989,11 +3126,13 @@ mod tests {
 
     #[test]
     fn minimum_lead_excludes_start_and_initial_fill() {
-        let mut shared = Shared::default();
-        shared.began.set(Instant::now()).unwrap();
+        let mut shared = Shared {
+            stream: LiveStream::begun(Duration::ZERO).into(),
+            ..Shared::default()
+        };
         shared.generated_us.store(21_333, Ordering::Release);
         assert_eq!(shared.timing().min_lead_ms, None);
-        shared.began = (Instant::now() - LEAD).into();
+        shared.stream = LiveStream::begun(LEAD).into();
         shared.generated_us.store(0, Ordering::Release);
         assert_eq!(shared.timing().min_lead_ms, None);
         shared.generated_us.store(4_000_000, Ordering::Release);
@@ -4846,9 +4985,8 @@ mod tests {
         assert_eq!(shared.on_air("a"), None, "nothing before the start");
         assert!(!shared.sending_song());
         let lag = RECEIVER_BUFFER.as_micros() as i64;
-        let _ = shared
-            .began
-            .set(Instant::now() - Duration::from_micros((lag + 10_000_000) as u64));
+        let ago = Duration::from_micros((lag + 10_000_000) as u64);
+        let _ = shared.stream.set(LiveStream::begun(ago));
         // Song a from 30 s at session 0; held at 35 s from session 5 s; then
         // song b from 0 at session 9 s (not yet on air at session ~10 s - it is).
         shared.record(Record {
@@ -4897,6 +5035,65 @@ mod tests {
         assert!((later - (b - 0.7)).abs() < 0.05, "{b} {later}");
         shared.receiver_lag(None);
         assert!((shared.on_air("b").unwrap() - b).abs() < 0.05);
+    }
+
+    /// The Host stays at the target until the receiver plays, does not show
+    /// where the song was before, and stands still with the receiver.
+    #[test]
+    fn on_air_waits_for_the_receiver_and_stands_still_with_it() {
+        let stream = LiveStream::begun(Duration::from_secs(20));
+        let shared = Shared {
+            stream: stream.clone().into(),
+            ..Shared::default()
+        };
+        let song = |session_us, origin_us| Record {
+            session_us,
+            item: Some("a".into()),
+            origin_us,
+            moving: true,
+        };
+        shared.record(song(0, 0));
+        shared.await_receiver();
+        assert_eq!(shared.on_air("a"), None);
+        shared.started(Duration::from_secs(4));
+        let shown = shared.on_air("a").unwrap();
+        assert!((shown - 16.0).abs() < 0.1, "{shown}");
+        shared.started(Duration::ZERO);
+        let shown = shared.on_air("a").unwrap();
+        assert!(
+            (shown - 19.0).abs() < 0.1,
+            "at least the usual buffer: {shown}"
+        );
+        // Seen a second later than it happened.
+        stream.pause_at(Duration::from_secs(19), false);
+        let held = shared.on_air("a").unwrap();
+        assert!((held - 18.0).abs() < 0.01, "{held}");
+        thread::sleep(Duration::from_millis(30));
+        assert_eq!(shared.on_air("a"), Some(held));
+        stream.resume_from(Duration::ZERO);
+        shared.seek(1, 50.0);
+        assert_eq!(shared.on_air("a"), None, "not where it was before");
+        shared.record(song(17_000_000, 50_000_000));
+        let sought = shared.on_air("a").unwrap();
+        assert!((51.0..51.5).contains(&sought), "{sought}");
+    }
+
+    #[test]
+    fn a_pause_keeps_what_is_known_about_the_receiver() {
+        let s = Duration::from_secs_f64;
+        let mut clock = ReceiverClock::default();
+        assert_eq!(clock.on_screen(Some(s(3.0))), None, "no reader yet");
+        clock.joined(1_000_000);
+        assert_eq!(clock.on_screen(Some(s(3.0))), Some(s(4.0)));
+        assert_eq!(clock.on_screen(Some(Duration::ZERO)), None);
+        clock.resumed(Some(s(2.0)));
+        // Of a receiver without a clock the assumption goes on.
+        assert_eq!(clock.observe(None, s(20.0)), Some(s(2.0)));
+        assert_eq!(clock.observe(Some(s(16.5)), s(20.0)), Some(s(2.0)));
+        assert_eq!(clock.observe(Some(s(18.5)), s(22.0)), Some(s(2.0)));
+        assert_eq!(clock.observe(Some(s(20.5)), s(24.0)), Some(s(2.5)));
+        // From here on it speaks for itself.
+        assert_eq!(clock.observe(Some(s(10.0)), s(26.0)), None);
     }
 
     #[test]

@@ -66,7 +66,7 @@ completion offset, then by sequence number.
 | Full outputs | the current and the previous one |
 | Output summaries | the last 32, each with 16 trailing polls, 32 end decisions and 16 states after EOF |
 | Test cells | 6, independent of the ordinary outputs |
-| Per output | 24 actions, 16 disconnects, 32 transport states |
+| Per output | 24 actions, 16 disconnects, 32 transport states, 16 controls of a composited cast |
 | Previous sessions | 3, each with its last 20 stages and last two output summaries |
 | Problem markers | the last 32: elapsed time, output ID and playback generation only |
 | Interface kinds, test steps | 32, and one result each for S0 to S7 |

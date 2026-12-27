@@ -13,6 +13,9 @@ use tokio::sync::Notify;
 
 const MAX_CHUNK: usize = 188 * 128;
 pub const MAX_RING_BYTES: usize = 128 * 1024 * 1024;
+/// How far a pause may set the clock back. With the lead of the show, the only
+/// producer that asks for it, this stays within the burst.
+const PAUSE_BACK: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug)]
 pub struct LiveOptions {
@@ -330,7 +333,8 @@ impl LiveStream {
         Self::new(options).map(Self::pair)
     }
 
-    /// Only the paced L0/L1 callbacks can wait for the first consumer.
+    /// For producers that pace themselves by this stream's clock: it waits for
+    /// the first consumer.
     pub(crate) fn playback() -> Result<(Arc<Self>, LiveProducer), LiveError> {
         let mut stream = Self::new(LiveOptions::default())?;
         stream.start_on_delivery = true;
@@ -547,13 +551,37 @@ impl LiveStream {
     /// One generation owns one active-time clock. Keep the ring, PTS and
     /// reader cursors intact; only the clock origin moves on resume.
     pub(crate) fn set_paused(&self, paused: bool, keepalive: bool) {
+        if paused {
+            self.pause_at(Duration::MAX, keepalive);
+        } else {
+            self.resume_from(Duration::ZERO);
+        }
+    }
+
+    /// Pauses for a receiver that stood still a moment ago, when this much
+    /// media time had passed. What is stored since then must stay within the
+    /// lead, so the clock goes back by `PAUSE_BACK` at most.
+    pub(crate) fn pause_at(&self, passed: Duration, keepalive: bool) {
         let mut r = self.ring.lock().unwrap_or_else(|e| e.into_inner());
         let now = tokio::time::Instant::now();
-        if paused {
-            r.frozen.get_or_insert((now, keepalive));
-        } else if let Some((at, _)) = r.frozen.take() {
+        let at = r.began.and_then(|start| start.checked_add(passed));
+        let least = now.checked_sub(PAUSE_BACK).unwrap_or(now);
+        let at = at.map_or(now, |at| at.max(least).min(now));
+        r.frozen.get_or_insert((at, keepalive));
+        drop(r);
+        self.producer_wake.notify_all();
+        self.wake.notify_waiters();
+    }
+
+    /// Resumes for a receiver that went on by itself and has played `since`
+    /// then already.
+    pub(crate) fn resume_from(&self, since: Duration) {
+        let mut r = self.ring.lock().unwrap_or_else(|e| e.into_inner());
+        let now = tokio::time::Instant::now();
+        if let Some((at, _)) = r.frozen.take() {
             if let Some(start) = &mut r.began {
-                *start += now.saturating_duration_since(at.max(*start));
+                let held = now.saturating_duration_since(at.max(*start));
+                *start += held.saturating_sub(since);
             }
             r.resumed = Some(now);
         }
@@ -565,6 +593,20 @@ impl LiveStream {
     pub(crate) fn clock(&self) -> (Duration, Option<bool>) {
         let r = self.ring.lock().unwrap_or_else(|e| e.into_inner());
         (r.elapsed(), r.frozen.map(|(_, keep)| keep))
+    }
+
+    /// Media time since the first body byte; `None` before it.
+    pub(crate) fn elapsed(&self) -> Option<Duration> {
+        let r = self.ring.lock().unwrap_or_else(|e| e.into_inner());
+        r.began.map(|_| r.elapsed())
+    }
+
+    /// One whose clock began `ago`.
+    #[cfg(test)]
+    pub(crate) fn begun(ago: Duration) -> Arc<Self> {
+        let stream = Self::new(LiveOptions::default()).expect("valid options");
+        stream.set_elapsed(ago);
+        Arc::new(stream)
     }
 
     pub(super) fn write_deadline(&self, deadline: tokio::time::Instant) -> tokio::time::Instant {

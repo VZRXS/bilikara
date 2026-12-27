@@ -156,6 +156,24 @@ impl Session {
             }),
         }
     }
+    /// For another address of the same cast: what works and what failed on this
+    /// machine is known, but the receiver sets its decoder up anew.
+    pub(crate) fn following(&self) -> Self {
+        let state = self.with(|m| Memory {
+            nv12: m.nv12,
+            ladder: m.ladder.following(),
+            overlay: m.overlay,
+            context_losses: m.context_losses,
+            remembers: m.remembers,
+            encoder: m.encoder.clone(),
+            suspects: m.suspects.clone(),
+            ..Default::default()
+        });
+        Self {
+            recorder: Recorder::new(self.recorder.timing()),
+            state: Mutex::new(state),
+        }
+    }
     fn with<T>(&self, action: impl FnOnce(&mut Memory) -> T) -> T {
         action(&mut self.state.lock().unwrap_or_else(|e| e.into_inner()))
     }

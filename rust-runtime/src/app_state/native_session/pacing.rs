@@ -155,11 +155,11 @@ impl super::NativeSession {
                 ..sample.unwrap_or_default()
             });
         }
-        // A frozen pure live generation has no media demand, even if its
+        // A frozen live generation has no media demand, even if its
         // last write is still pending or it sends occasional TS null packets.
         if cast.paused
             && cast.mode == crate::app_state::cast::Mode::Live
-            && cast.composited.is_none()
+            && (cast.composited.is_none() || cast.receiver_stands())
         {
             return None;
         }

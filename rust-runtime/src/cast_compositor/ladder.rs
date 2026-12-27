@@ -53,6 +53,17 @@ impl Ladder {
             worked,
         }
     }
+    /// For the next output with the same parts: it starts where this one is.
+    pub(super) fn following(&self) -> Self {
+        Self {
+            place: self.place,
+            proved: false,
+            steps: Vec::new(),
+            active: self.active,
+            forced: self.forced,
+            worked: self.worked.clone(),
+        }
+    }
     pub(super) fn place(&self) -> Place {
         self.place
     }

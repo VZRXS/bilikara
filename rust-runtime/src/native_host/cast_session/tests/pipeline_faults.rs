@@ -373,6 +373,8 @@ fn l2_lost_gpu_is_replaced_once_and_then_done_without() {
     }
     let host = Host::with_duration(30);
     let (receiver, uri) = start_l2(&host, false, false);
+    // It gets a still picture for a pause.
+    receiver.state.lock().unwrap().fault_on = Some("Pause");
     let before = host.snapshot();
     let report = pipeline(&host);
     assert_eq!(report["gpu_api"], "d3d11_warp", "{report}");

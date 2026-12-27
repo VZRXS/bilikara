@@ -38,6 +38,28 @@ fn late_join_before_delivery_preserves_first_gop_for_every_cursor() {
 }
 
 #[test]
+fn a_pause_and_a_resume_can_be_told_a_moment_later() {
+    let near = |stream: &LiveStream, seconds: f64| {
+        let at = stream.clock().0.as_secs_f64();
+        assert!((at - seconds).abs() < 0.1, "{at}, not {seconds}");
+    };
+    let stream = LiveStream::begun(Duration::from_secs(30));
+    stream.pause_at(Duration::from_secs(29), false);
+    near(&stream, 29.0);
+    // It cannot go on in the future, nor before it stood still.
+    stream.resume_from(Duration::from_secs(60));
+    near(&stream, 30.0);
+    // The producer is never further ahead than its lead allows.
+    stream.pause_at(Duration::from_secs(10), false);
+    near(&stream, 28.0);
+    stream.resume_from(Duration::from_millis(500));
+    near(&stream, 28.5);
+    stream.pause_at(Duration::MAX, false);
+    near(&stream, 28.5);
+    assert_eq!(LiveStream::playback().unwrap().0.elapsed(), None);
+}
+
+#[test]
 fn late_join_http_first_byte_releases_pacing_once_and_rejoin_uses_current_key() {
     run(async {
         let endpoint = endpoint().await;

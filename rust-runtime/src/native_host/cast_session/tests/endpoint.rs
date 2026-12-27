@@ -856,6 +856,17 @@ fn l2_session(room: bool, paused: bool) -> (Host, Receiver, String) {
 
 pub(super) fn start_l2(host: &Host, room: bool, paused: bool) -> (Receiver, String) {
     host.use_long_media();
+    start_show(host, "composited", room, paused)
+}
+
+/// With one of the two pictures that send one stream for all songs. They must
+/// last longer than the twelve seconds at which it begins.
+pub(super) fn start_show(
+    host: &Host,
+    picture: &str,
+    room: bool,
+    paused: bool,
+) -> (Receiver, String) {
     local(host, false);
     let receiver = Receiver::new();
     receiver.state.lock().unwrap().pull_timeout = Some(Duration::from_secs(90));
@@ -876,7 +887,7 @@ pub(super) fn start_l2(host: &Host, room: bool, paused: bool) -> (Receiver, Stri
     host.post(
         "/api/cast/command",
         json!({"command":"cast.set_device_picture",
-        "device_key":key,"revision":host.snapshot()["revision"],"picture":"composited"}),
+        "device_key":key,"revision":host.snapshot()["revision"],"picture":picture}),
     )
     .unwrap();
     if !room {
@@ -892,7 +903,9 @@ pub(super) fn start_l2(host: &Host, room: bool, paused: bool) -> (Receiver, Stri
     });
     if paused {
         assert_eq!(host.command("pause")["cast"]["is_paused"], true);
-        assert_eq!(count(&receiver, "Pause"), 0);
+        // The receiver's own, as soon as it plays.
+        host.wait(|s| s["cast"]["receiver_state"] == "paused" && s["cast"]["busy"] == false);
+        assert_eq!(count(&receiver, "Pause"), 1);
     }
     let uri = receiver.state.lock().unwrap().uri.clone().unwrap();
     receiver.state.lock().unwrap().actions.clear();
