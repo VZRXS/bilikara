@@ -513,8 +513,85 @@ mod pipeline_faults;
 mod show_link;
 #[path = "tests/show_state.rs"]
 mod show_state;
+#[path = "tests/tail_start.rs"]
+mod tail_start;
+#[path = "tests/tail_wait.rs"]
+mod tail_wait;
 
+/// Media that plays in real time and stops at its end.
+struct Media {
+    end: f64,
+    position: f64,
+    at: Instant,
+    /// Where the song really was when a command took it off the screen.
+    pauses: Vec<f64>,
+    stops: Vec<f64>,
+    ended: usize,
+}
+impl ReceiverState {
+    fn tick(&mut self, action: &str) {
+        let now = Instant::now();
+        let playing = self.state == "PLAYING";
+        let Some(media) = &mut self.media else {
+            return;
+        };
+        if playing && !self.loading.load(Ordering::Acquire) {
+            media.position += now.duration_since(media.at).as_secs_f64();
+        }
+        media.at = now;
+        match action {
+            "Pause" if playing => media.pauses.push(media.position),
+            "Stop" if self.state != "STOPPED" => media.stops.push(media.position),
+            "SetAVTransportURI" => media.position = 0.0,
+            _ => {}
+        }
+        if self.state != "TRANSITIONING" {
+            self.waiting = None;
+        }
+        if let (true, true, Some(_)) = (playing, media.position >= media.end, self.waits_at_end) {
+            media.position = media.end;
+            self.state = "TRANSITIONING";
+            self.waiting = Some(now);
+        } else if self
+            .waits_at_end
+            .zip(self.waiting)
+            .is_some_and(|(most, since)| now - since >= most)
+            || playing && media.position >= media.end
+        {
+            media.ended += 1;
+            media.position = 0.0;
+            self.state = "STOPPED";
+        }
+        self.position = media.position as u64;
+        self.position_ms = (media.position.fract() * 1000.0) as u64;
+    }
+}
 struct ReceiverState {
+    media: Option<Media>,
+    /// At the end of its media it waits this long for more, on the last
+    /// picture, before it stops.
+    waits_at_end: Option<Duration>,
+    waiting: Option<Instant>,
+    /// A file ends where its metadata says; after a reconnect it holds only
+    /// the rest of the song.
+    declared_length: bool,
+    /// Reads a file where it plays: its first quarter on Play, and on a Seek
+    /// from here to there of the rest. Many receivers never ask for what they
+    /// skipped.
+    jumps: Option<(f64, f64)>,
+    /// What it asked for on the last Seek is not all there yet. It waits: a
+    /// file that is still being rendered can take seconds.
+    loading: Arc<AtomicBool>,
+    /// With all of that there it still takes this much longer to begin, up to
+    /// two seconds of it after a Play.
+    starts_late: Duration,
+    /// These Seeks are answered but not followed.
+    ignore_seeks: usize,
+    /// A Seek lands on a picture this many seconds before its target.
+    seek_short: f64,
+    /// After a Seek, this many polls say STOPPED before PLAYING returns.
+    stopped_after_seek: usize,
+    stopped_polls: usize,
     ignore_pause: bool,
     play_after_paused_poll: bool,
     ignore_resume: bool,
@@ -595,6 +672,43 @@ struct Receiver {
     query_hold: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
 }
+/// Requests `from..to` of a file, both as parts of its length. `loading` holds
+/// until it is there.
+fn read_part(
+    uri: String,
+    from: f64,
+    to: f64,
+    loading: Arc<AtomicBool>,
+    late: Duration,
+) -> thread::JoinHandle<()> {
+    struct Loaded(Arc<AtomicBool>);
+    impl Drop for Loaded {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+        }
+    }
+    loading.store(true, Ordering::Release);
+    let loaded = Loaded(loading);
+    thread::spawn(move || {
+        let _loaded = loaded;
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let length = client.head(&uri).send().ok().and_then(|r| {
+            let length = r.headers().get("content-length")?;
+            length.to_str().ok()?.parse::<f64>().ok()
+        });
+        let Some(length) = length else { return };
+        let (from, to) = ((from * length) as u64, (to.min(1.0) * length) as u64);
+        let range = format!("bytes={from}-{}", to.max(from + 1) - 1);
+        if let Ok(mut body) = client.get(&uri).header("Range", range).send() {
+            let _ = std::io::copy(&mut body, &mut std::io::sink());
+        }
+        thread::sleep(late);
+    })
+}
 fn field<'a>(s: &'a str, name: &str) -> Option<&'a str> {
     s.split_once(&format!("<{name}>"))?
         .1
@@ -610,6 +724,17 @@ impl Receiver {
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
         let state = Arc::new(Mutex::new(ReceiverState {
+            media: None,
+            waits_at_end: None,
+            waiting: None,
+            declared_length: false,
+            jumps: None,
+            loading: Default::default(),
+            starts_late: Duration::ZERO,
+            ignore_seeks: 0,
+            seek_short: 0.0,
+            stopped_after_seek: 0,
+            stopped_polls: 0,
             ignore_pause: false,
             play_after_paused_poll: false,
             ignore_resume: false,
@@ -742,6 +867,7 @@ impl Receiver {
                 let completed_action = action.clone();
                 let (status, body) = if let Some(action) = action {
                     state.actions.push(action.clone());
+                    state.tick(&action);
                     let rendering = matches!(action.as_str(), "GetVolume" | "SetVolume");
                     if rendering {
                         assert!(state.volume_service);
@@ -830,6 +956,22 @@ impl Receiver {
                             state.uri = field(&raw, "CurrentURI").map(|s| s.replace("&amp;", "&"));
                             if let Some(uri) = state.rewrite_on_next_set.take() {
                                 state.track_uri = Some(uri);
+                            } else if state.media.is_some() {
+                                state.track_uri = state.uri.clone();
+                            }
+                            if state.declared_length
+                                && state.file_uri
+                                && let Some((_, rest)) = raw.split_once("duration=")
+                            {
+                                let end = rest
+                                    .trim_start_matches(|c: char| !c.is_ascii_digit())
+                                    .split(|c: char| !matches!(c, '0'..='9' | ':' | '.'))
+                                    .next()
+                                    .unwrap()
+                                    .split(':')
+                                    .fold(0.0, |v, p| v * 60.0 + p.parse::<f64>().unwrap());
+                                state.duration = end as u64;
+                                state.media.as_mut().unwrap().end = end;
                             }
                             state.position = state.fixed_rel_time.unwrap_or(0);
                             String::new()
@@ -855,7 +997,14 @@ impl Receiver {
                                     .timeout(state.pull_timeout.unwrap_or(Duration::from_secs(30)))
                                     .build()
                                     .unwrap();
-                                if state.live_range_churn && !state.file_uri {
+                                if state.jumps.is_some() && state.file_uri {
+                                    let loading = Arc::<AtomicBool>::default();
+                                    if !state.starts_late.is_zero() {
+                                        state.loading = loading.clone();
+                                    }
+                                    let late = state.starts_late.min(Duration::from_secs(2));
+                                    pulls.push(read_part(uri, 0.0, 0.25, loading, late));
+                                } else if state.live_range_churn && !state.file_uri {
                                     // An IJK-style segment reader: every live request asks
                                     // for a fixed window and is dropped after the first bytes.
                                     let client = client.clone();
@@ -1018,12 +1167,35 @@ impl Receiver {
                             String::new()
                         }
                         "Seek" if state.ignore_seek => String::new(),
+                        "Seek" if state.ignore_seeks > 0 => {
+                            state.ignore_seeks -= 1;
+                            String::new()
+                        }
                         "Seek" => {
                             let target = field(&raw, "Target")
                                 .unwrap()
                                 .split(':')
                                 .fold(0.0, |v, p| v * 60.0 + p.parse::<f64>().unwrap());
                             state.position = target as u64 + state.overshoot_seek.unwrap_or(0);
+                            state.stopped_polls = state.stopped_after_seek;
+                            let short = state.seek_short;
+                            if let Some(media) = &mut state.media {
+                                media.position = (target - short).max(0.0);
+                                let from = media.position / media.end;
+                                if let (Some(part), Some(uri)) = (state.jumps, state.uri.clone()) {
+                                    let at = |part| from + (1.0 - from) * part;
+                                    state.loading = Default::default();
+                                    let loading = state.loading.clone();
+                                    let late = state.starts_late;
+                                    pulls.push(read_part(
+                                        uri,
+                                        at(part.0),
+                                        at(part.1),
+                                        loading,
+                                        late,
+                                    ));
+                                }
+                            }
                             if state.millisecond_rel_time {
                                 state.position_ms =
                                     ((target.fract() * 1000.0).round() as u64).min(999);
@@ -1033,6 +1205,15 @@ impl Receiver {
                         "GetTransportInfo" => format!(
                             "<CurrentTransportState>{}</CurrentTransportState><CurrentTransportStatus>OK</CurrentTransportStatus><CurrentSpeed>1</CurrentSpeed>",
                             match (state.transitioning_for, state.played_at) {
+                                _ if state.state == "PLAYING" && state.stopped_polls > 0 => {
+                                    state.stopped_polls -= 1;
+                                    "STOPPED"
+                                }
+                                _ if state.state == "PLAYING"
+                                    && state.loading.load(Ordering::Acquire) =>
+                                {
+                                    "TRANSITIONING"
+                                }
                                 _ if state.state == "PAUSED_PLAYBACK"
                                     && state.play_after_paused_poll =>
                                 {
@@ -1329,6 +1510,7 @@ fn device_snapshot_keeps_refusal_during_recovery_and_playback() {
         local_progress: None,
         handback_position_observed: false,
         was_paused: false,
+        replay: Default::default(),
         attempt: 1,
         deadline: Instant::now() + WAIT_NETWORK_LIMIT,
         wait: None,
@@ -2161,6 +2343,19 @@ impl Host {
         // load can legitimately resume later; use actual 30s media, not a
         // fictitious duration or a longer assertion deadline.
         self.use_video("keyframes-30s.mp4");
+    }
+    /// The same length for the other track, for songs that change it and play on.
+    fn use_long_tracks(&self) {
+        self.use_long_media();
+        let snapshot = with_app(|app| app.native_core_snapshot()).unwrap();
+        for item in snapshot.current_item.iter().chain(&snapshot.playlist) {
+            let video = self
+                .context
+                .cache_root
+                .join(item.video_media_url.strip_prefix("/media/").unwrap());
+            let audio = video.with_file_name("audio.m4a");
+            std::fs::copy(audio, video.with_file_name("alternate.m4a")).unwrap();
+        }
     }
     fn use_video(&self, name: &str) {
         let snapshot = with_app(|app| app.native_core_snapshot()).unwrap();

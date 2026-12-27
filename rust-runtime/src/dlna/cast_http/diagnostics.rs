@@ -68,6 +68,10 @@ pub struct HttpDiagnostics {
     /// recover after broadcast lag. Reset on publishing a new generation.
     pub first_get_written: bool,
     pub delivery_complete: bool,
+    /// Where the unbroken stretch of the file that reaches its last byte
+    /// begins, as a part of its length. A receiver that jumped never completes
+    /// the file; one that only read its end for the length starts close to 1.
+    pub tail_sent_from: Option<f64>,
     pub generation: Option<u64>,
 }
 
@@ -86,7 +90,23 @@ struct Records {
     // Merged half-open ranges. A tail probe or repeated Range GET alone
     // cannot certify that this generation's whole file was delivered.
     ranges: Vec<(u64, u64)>,
+    // The same for the end of the file only. A receiver that reads in many
+    // pieces fills `ranges` long before it gets here.
+    tail: Vec<(u64, u64)>,
+    tail_sent_from: Option<f64>,
     generation: Option<u64>,
+}
+
+/// Adds a half-open range to merged ones and returns the stretch it joined.
+fn merge(ranges: &mut Vec<(u64, u64)>, mut span: (u64, u64)) -> (u64, u64) {
+    ranges.retain(|&(lo, hi)| {
+        if hi < span.0 || lo > span.1 {
+            return true;
+        }
+        span = (lo.min(span.0), hi.max(span.1));
+        false
+    });
+    span
 }
 
 pub(super) struct Diagnostics {
@@ -114,6 +134,8 @@ impl Diagnostics {
                 pending_get: None,
                 complete: false,
                 ranges: Vec::new(),
+                tail: Vec::new(),
+                tail_sent_from: None,
                 generation: None,
             }),
             capacity,
@@ -131,6 +153,8 @@ impl Diagnostics {
         r.transition = None;
         r.complete = false;
         r.ranges.clear();
+        r.tail.clear();
+        r.tail_sent_from = None;
     }
 
     pub(super) fn file_written(&self, generation: u64, start: u64, bytes: u64, length: u64) {
@@ -138,14 +162,19 @@ impl Diagnostics {
         if r.generation != Some(generation) || bytes == 0 || r.complete {
             return;
         }
-        let mut span = (start, start + bytes);
-        r.ranges.retain(|&(lo, hi)| {
-            if hi < span.0 || lo > span.1 {
-                return true;
-            }
-            span = (lo.min(span.0), hi.max(span.1));
-            false
-        });
+        let written = (start, start + bytes);
+        let tail = merge(&mut r.tail, written);
+        if tail.1 >= length {
+            r.tail_sent_from = Some(tail.0 as f64 / length as f64);
+        }
+        // Here the start of the file is what may be forgotten.
+        r.tail.push(tail);
+        if r.tail.len() > 64
+            && let Some(first) = (0..r.tail.len()).min_by_key(|&i| r.tail[i])
+        {
+            r.tail.swap_remove(first);
+        }
+        let span = merge(&mut r.ranges, written);
         r.complete = span == (0, length);
         // Bound memory on fragmented reads. Forgetting coverage can only
         // defer confirmation, never certify unwritten bytes.
@@ -261,6 +290,7 @@ impl Diagnostics {
             rejected: r.rejected,
             first_get_written: r.first,
             delivery_complete: r.complete,
+            tail_sent_from: r.tail_sent_from,
             generation: r.generation,
         }
     }
@@ -269,6 +299,35 @@ impl Diagnostics {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sent_end_of_a_file_survives_many_pieces() {
+        let d = Diagnostics::new(super::super::tests::context(), 1);
+        d.generation(1);
+        let from = |d: &Diagnostics| d.snapshot().tail_sent_from;
+        // Pieces with holes between them fill the ranges of the whole file.
+        for i in 0..100 {
+            d.file_written(1, i * 20, 10, 10_000);
+        }
+        assert_eq!(from(&d), None);
+        // A look at the end, then the last part in interleaved pieces.
+        d.file_written(1, 9_990, 10, 10_000);
+        assert_eq!(from(&d), Some(0.999));
+        for start in [9_000, 9_010] {
+            for i in 0..50 {
+                d.file_written(1, start + i * 20, 10, 10_000);
+            }
+        }
+        assert_eq!(from(&d), Some(0.9));
+        assert!(!d.snapshot().delivery_complete);
+        // Bytes of an earlier file prove nothing.
+        d.generation(2);
+        d.file_written(1, 0, 10_000, 10_000);
+        assert_eq!(from(&d), None);
+        d.file_written(2, 0, 10_000, 10_000);
+        assert_eq!(from(&d), Some(0.0));
+        assert!(d.snapshot().delivery_complete);
+    }
 
     #[test]
     fn ten_second_delivery_samples_hold_the_total_across_idle_intervals() {

@@ -87,12 +87,26 @@ pub(crate) struct Reconnect {
     local_progress: Option<f64>,
     handback_position_observed: bool,
     was_paused: bool,
+    replay: Replay,
     attempt: usize,
     deadline: std::time::Instant,
     wait: Option<WaitNetwork>,
 }
 
 const WAIT_NETWORK_LIMIT: Duration = Duration::from_secs(600);
+/// The last seconds of a song that a receiver without a clock played, or did
+/// not, before it stopped.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Replay {
+    #[default]
+    None,
+    /// The new output plays them once more.
+    Now,
+    /// It did, in a recovery with this many attempts. Another loss goes on
+    /// counting, or a receiver that always stops would get them for ever.
+    Done(usize),
+}
+
 #[derive(Clone)]
 struct WaitNetwork {
     wake: Arc<tokio::sync::Notify>,
@@ -294,6 +308,8 @@ pub(crate) struct State {
     /// One-shot local position independent of the display clock during a
     /// file Seek check or after a pure-media receiver is lost.
     pub handback_position: Option<f64>,
+    /// Written by a loss for the reconnect that follows it.
+    pub(super) replay: Replay,
     /// Last positive live RelTime and its receipt, consumed by the next
     /// output only to identify stale readings (including across reconnect).
     pub(super) last_live_relative: Option<(f64, std::time::Instant)>,

@@ -38,7 +38,10 @@ pub(crate) enum EndGrace {
     PollInterval,
     DeliveryWaived,
     TailStop,
+    TailStart,
     FrozenPosition,
+    /// The receiver waited for more after everything was sent.
+    TailWait,
 }
 
 #[derive(Clone, Serialize)]

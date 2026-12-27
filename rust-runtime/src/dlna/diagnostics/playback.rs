@@ -204,9 +204,10 @@ impl SessionTrace {
     }
 
     pub(crate) fn end_attempt(&self, input: EndAttempt, result: Result<Vec<EndGrace>, EndCheck>) {
-        // Ordinary PLAYING samples in the window are still gathering evidence.
+        // Samples of a receiver that plays or waits in the window are still
+        // gathering evidence.
         // Keep the legacy rejection summary for actual terminal decisions.
-        if input.poll.state != Some("playing")
+        if !matches!(input.poll.state, Some("playing" | "transitioning"))
             || !matches!(
                 result,
                 Err(EndCheck::FreezePending | EndCheck::DeliveryIncomplete)

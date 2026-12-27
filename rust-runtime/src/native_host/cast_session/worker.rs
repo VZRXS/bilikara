@@ -925,6 +925,7 @@ fn restore_with_output(
         if state.operation == id {
             clear_file_delivery(state);
         }
+        let replay = std::mem::take(&mut state.replay);
         let mut hand_back = state.owns_playback || state.resume.is_some();
         let mut failure = failure;
         // A restart-surviving summary for the diagnostics export (session_ends).
@@ -982,7 +983,11 @@ fn restore_with_output(
                     local_progress: None,
                     handback_position_observed: false,
                     was_paused: state.paused,
-                    attempt: 0,
+                    attempt: match replay {
+                        Replay::Done(attempts) => attempts,
+                        _ => 0,
+                    },
+                    replay,
                     wait: None,
                     deadline: Instant::now() + Duration::from_secs(30),
                 });
@@ -1973,6 +1978,8 @@ impl FileReopen {
 }
 
 mod live_pause;
+mod tail_start;
+mod tail_wait;
 
 struct Output {
     hold: Option<live_pause::Hold>,
@@ -2008,6 +2015,7 @@ struct Output {
     loss_anchor: f64,
     live_handback: LiveHandback,
     end_progress: EndProgress,
+    tail_start: tail_start::TailStart,
     last_poll_start: Option<Instant>,
     receiver_duration: Option<f64>,
     position_advanced: Instant,
@@ -2066,6 +2074,7 @@ fn test_output(item: PlaylistItem, playback_generation: u64, anchor: f64) -> Out
         loss_anchor: anchor,
         live_handback: LiveHandback::default(),
         end_progress: EndProgress::default(),
+        tail_start: Default::default(),
         last_poll_start: None,
         receiver_duration: None,
         position_advanced: now,
@@ -3054,6 +3063,7 @@ async fn play_session(
                         update(id, |s| s.switching_track = false);
                         result?;
                         last_response = Since::now();
+                        if out.tail_start.near_end() { next_poll = last_response.at; }
                     }
                     Control::Probe => { query_capabilities(&client,id,trace,connection,Some(out.id),cancel).await; }
                     Control::Pause if out.paused => {}
@@ -3083,10 +3093,18 @@ async fn play_session(
                                 out.paused = pause;
                                 out.end_progress = EndProgress::default();
                                 out.clock_running = !pause;
+                                let (previous_start, previous_began) = (out.start, out.began);
                                 out.start = with_app(|app| Ok(app.native().cast.position))?;
-                                if !pause {
+                                if pause {
+                                    let position = bounded_position(
+                                        previous_start + previous_began.elapsed().as_secs_f64(),
+                                        out.duration,
+                                    );
+                                    out.tail_start.hold(position, out.duration, Instant::now());
+                                } else {
                                     // The TV may have sought while paused.
                                     out.loss_anchor = out.start;
+                                    out.tail_start.resume(Instant::now());
                                 }
                                 out.began = Instant::now();
                                 update(id, |s| {
@@ -3129,6 +3147,7 @@ async fn play_session(
                                 out.position_advanced = Instant::now();
                                 out.start = position;
                                 out.began = Instant::now();
+                                out.tail_start.anchor(position, out.duration, out.began);
                                 update(id, |s| s.position = position);
                             }
                             Err(_) => {
@@ -3244,9 +3263,11 @@ async fn play_session(
                     media::file(context.clone(), files.clone(), item.clone(), media::Baked::neutral(item), 0.0, false, false, pre_stop),
                 ));
             }
+            next_poll = out.tail_start.next_poll(next_poll, out.last_poll_start, out.seek_settles);
             if Instant::now() >= next_poll {
                 let resuming = out.hold.as_ref().is_some_and(live_pause::Hold::resuming);
                 next_poll = Instant::now() + if resuming { Duration::from_millis(250) } else { Duration::from_secs(2) };
+                out.tail_start.polled();
                 let poll_limit = || out.hold.as_ref().map_or(MONITOR_TIMEOUT, live_pause::Hold::poll_limit);
                 // T2 retains its 5s per-request bound. The session gives a
                 // monitor RPC and a command 4s. Check pending commands every
@@ -3290,6 +3311,7 @@ async fn play_session(
                         endpoint.take_file_reopen(out.generation);
                         update(id, |s| s.file_sample = None);
                         out.end_progress = EndProgress::default();
+                        out.tail_start.forget();
                         out.consumption.reset();
                         continue;
                     }
@@ -3443,15 +3465,23 @@ async fn play_session(
                     out.clock_running = running;
                 }
                 end_duration.source = end_duration.source_for(out.receiver_position);
+                let mut tail_paused = false;
                 if !terminal {
-                    let tail = measured_now.filter(|p| sample.state == Some(TransportState::Playing)
-                        && !out.intentional_stop && !out.paused && transport_observed_at >= out.seek_settles
-                        && out.last_position.is_some_and(|relative| relative > 0.0)
-                        && end_duration.in_tail(*p));
-                    out.end_progress.tail.observe(tail, transport_observed_at);
+                    let settled = measured_now.filter(|_| !out.intentional_stop && !out.paused
+                        && transport_observed_at >= out.seek_settles
+                        && out.last_position.is_some_and(|relative| relative > 0.0));
+                    let tail = settled.filter(|p| end_duration.in_tail(*p));
+                    // Nobody can tell whether the receiver or a person did it,
+                    // so it ends nothing. Its first reading is kept as evidence.
+                    tail_paused = tail.is_some() && sample.state == Some(TransportState::Paused);
+                    out.end_progress.wait.observe(sample.state, settled, &end_duration, transport_observed_at);
+                    let playing = tail.filter(|_| sample.state == Some(TransportState::Playing));
+                    out.end_progress.tail.observe(playing, transport_observed_at);
                 }
                 let tail_playing = !terminal && out.end_progress.tail.count > 0;
-                if terminal || tail_playing {
+                let tail_waiting = !terminal && out.end_progress.wait.there();
+                let near_end = terminal || tail_playing || tail_waiting || tail_paused;
+                if near_end {
                     poll.end_duration_source = Some(end_duration.source);
                 }
                 if !terminal && (out.paused || out.intentional_stop) {
@@ -3539,7 +3569,16 @@ async fn play_session(
                         out.seen_playing = true;
                         stopped = 0;
                     }
-                    if (terminal || tail_playing) && out.hold.is_none() {
+                    if !out.intentional_stop {
+                        let reading = measured_now.filter(|_| out.last_position.is_some_and(|p| p > 0.0));
+                        if out.paused {
+                            let position = with_app(|app| Ok(reading.unwrap_or(app.native().cast.position)))?;
+                            out.tail_start.hold(position, out.duration, transport_observed_at);
+                        } else {
+                            out.tail_start.observe(state, reading, transport_observed_at);
+                        }
+                    }
+                    if near_end && (tail_paused || out.hold.is_none()) {
                         let observed = sample.operation.as_ref().is_some_and(|op| op.result.as_ref().is_ok_and(|observed| *observed == state));
                         let delivery = endpoint.diagnostics();
                         let delivery_started = delivery.generation == Some(out.generation) && delivery.bytes_written > 0;
@@ -3564,15 +3603,32 @@ async fn play_session(
                             delivery_complete: delivered,
                             frozen_samples: tail.count,
                         };
+                        let end = end_duration.endpoint();
+                        let tail_end = (terminal && terminal_reset && out.tail_start.played_out(end)).then(|| {
+                            let sent = delivered || out.tail_start.sent(delivery.tail_sent_from, out.receiver_origin, end);
+                            out.tail_start.delivery(sent, delivery_started && delivery.first_get_written)
+                        }).flatten();
+                        let rest_sent = delivered || delivery_started
+                            && tail_wait::rest_sent(delivery.tail_sent_from, out.receiver_origin, end);
+                        let waited = &out.end_progress.wait;
                         let check = if !observed { Err(EndCheck::NotObserved) }
-                            else if out.paused || out.intentional_stop { Err(EndCheck::Paused) }
+                            else if out.paused || out.intentional_stop || tail_paused { Err(EndCheck::Paused) }
                             else if !out.seen_playing { Err(EndCheck::NotSeenPlaying) }
                             else if Instant::now() < out.seek_settles { Err(EndCheck::SeekSettling) }
                             else if !delivery_started { Err(EndCheck::DeliveryIncomplete) }
                             else if terminal && measured_tail.is_some() {
                                 Ok(if delivered { vec![EndGrace::TailStop] } else { vec![EndGrace::TailStop, EndGrace::DeliveryWaived] })
                             }
+                            else if terminal && terminal_reset && rest_sent && waited.gave_up(transport_observed_at) {
+                                Ok(vec![EndGrace::TailStop, EndGrace::TailWait])
+                            }
                             else if position_failed { Err(EndCheck::PositionFailed) }
+                            else if let Some(grace) = tail_end { Ok(grace) }
+                            else if tail_waiting {
+                                if !rest_sent { Err(EndCheck::DeliveryIncomplete) }
+                                else if waited.over(transport_observed_at) { Ok(vec![EndGrace::FrozenPosition, EndGrace::TailWait]) }
+                                else { Err(EndCheck::FreezePending) }
+                            }
                             else if tail_playing {
                                 if !delivered { Err(EndCheck::DeliveryIncomplete) }
                                 else if tail.frozen(transport_observed_at) { Ok(vec![EndGrace::FrozenPosition]) }
@@ -3606,17 +3662,12 @@ async fn play_session(
                                 endpoint.clear_generation();
                                 output = None;
                                 attempted_output = false;
-                                if let Some((key, stopping, _)) = &prefetched
-                                    && !with_app(|app| Ok(app.current_program()?.current_item
-                                        .as_ref().is_some_and(|item| item.cache_status == "ready" && media_key(item) == *key)))?
-                                {
-                                    stopping.store(true, Ordering::Release);
-                                    let _ = take_prefetch(&mut prefetched, cancel).await;
-                                }
+                                retire_prefetch(&mut prefetched, cancel).await?;
                                 continue;
                             }
                         }
-                        if terminal && !out.intentional_stop { stopped = stopped.saturating_add(1); }
+                        if terminal && !out.intentional_stop
+                            && out.tail_start.counts_stop(transport_observed_at, out.seek_settles) { stopped = stopped.saturating_add(1); }
                     }
                 }
                 // An unsupported action still proves the TV answered. A skipped
@@ -3659,6 +3710,15 @@ async fn play_session(
                         s.error_code = Some(code.into());
                     });
                     if since.elapsed() >= RECOVERY_WINDOW {
+                        if mode == Mode::File {
+                            let (replay, from) = out.tail_start.replay();
+                            update(id, |s| {
+                                s.replay = replay;
+                                if let Some(from) = from {
+                                    s.position = bounded_reconnect_progress(from, out.duration);
+                                }
+                            });
+                        }
                         trace.end_mechanism(if silent { EndMechanism::ReceiverSilent } else { EndMechanism::TransportStopped });
                         return Err(error(code));
                     }
@@ -4783,6 +4843,25 @@ async fn take_prefetch(
     };
     result.ok()?.ok().map(|file| (key, file))
 }
+/// Drops the prepared file unless it is the song that is current now.
+async fn retire_prefetch(
+    prefetch: &mut Option<Prefetch>,
+    cancel: &CancellationToken,
+) -> Result<(), ApiError> {
+    if let Some((key, stopping, _)) = &*prefetch
+        && !with_app(|app| {
+            Ok(app
+                .current_program()?
+                .current_item
+                .is_some_and(|item| item.cache_status == "ready" && media_key(&item) == *key))
+        })?
+    {
+        stopping.store(true, Ordering::Release);
+        let _ = take_prefetch(prefetch, cancel).await;
+    }
+    Ok(())
+}
+
 pub(super) fn advance(id: u64, generation: u64) -> Result<(), ApiError> {
     with_app(|app| {
         if app.native().cast.operation != id {
@@ -4894,6 +4973,7 @@ struct EndSample {
 #[derive(Default)]
 struct EndProgress {
     tail: TailRun,
+    wait: tail_wait::TailWait,
     previous: Option<EndSample>,
     advancing: Option<EndSample>,
     last_playing: Option<Instant>,
@@ -4903,6 +4983,19 @@ struct EndProgress {
 impl EndProgress {
     fn observe(&mut self, state: Option<TransportState>, position: Option<f64>, at: Instant) {
         let playing = state == Some(TransportState::Playing);
+        // Asked again within the same second, a clock of whole seconds has
+        // not stood still. Judge it against the earlier reading later on.
+        if playing
+            && position.is_some()
+            && self.previous.is_some_and(|previous| {
+                previous.continuous_playing
+                    && Some(previous.position) == position
+                    && at.saturating_duration_since(previous.at) < Duration::from_millis(1500)
+            })
+        {
+            self.last_playing = Some(at);
+            return;
+        }
         self.sender_clock_gap |= matches!(
             state,
             None | Some(TransportState::Unknown | TransportState::Transitioning)
@@ -4948,6 +5041,7 @@ impl EndProgress {
 
     fn stopped(&mut self) {
         self.tail = TailRun::default();
+        self.wait = Default::default();
         self.last_playing = None;
         self.sender_clock_gap = true;
         self.previous = None;
@@ -5171,32 +5265,39 @@ fn measured_position(
 }
 
 pub(super) fn finish_song(id: u64, generation: u64) -> Result<bool, ApiError> {
-    with_app(|app| {
-        let s = &app.native().cast;
-        if s.room_held()
-            || s.operation != id
-            || s.cancel.is_cancelled()
-            || !s.connected
-            || !s.output_enabled
-            || !s.owns_playback
-            || s.playback_generation != generation
-            || s.control.is_some()
-            || !app.is_current_program(generation)
-        {
-            return Ok(false);
-        }
-        advance_locked(app, generation)?;
-        let next = app.current_program()?;
-        // Reserve a ready successor before releasing the lock. An empty or
-        // uncached head uses the same waiting state as an idle connection.
-        let ready = next
-            .current_item
-            .is_some_and(|item| item.cache_status == "ready");
-        let state = &mut app.native().cast;
-        reserve_program(state, next.playback_generation, ready);
-        state.receiver_state = Some("stopped");
-        Ok(true)
-    })
+    with_app(|app| finish_locked(app, id, generation))
+}
+
+/// The one commit that ends a song on the receiver.
+fn finish_locked(
+    app: &mut crate::app_state::AppState,
+    id: u64,
+    generation: u64,
+) -> Result<bool, ApiError> {
+    let s = &app.native().cast;
+    if s.room_held()
+        || s.operation != id
+        || s.cancel.is_cancelled()
+        || !s.connected
+        || !s.output_enabled
+        || !s.owns_playback
+        || s.playback_generation != generation
+        || s.control.is_some()
+        || !app.is_current_program(generation)
+    {
+        return Ok(false);
+    }
+    advance_locked(app, generation)?;
+    let next = app.current_program()?;
+    // Reserve a ready successor before releasing the lock. An empty or
+    // uncached head uses the same waiting state as an idle connection.
+    let ready = next
+        .current_item
+        .is_some_and(|item| item.cache_status == "ready");
+    let state = &mut app.native().cast;
+    reserve_program(state, next.playback_generation, ready);
+    state.receiver_state = Some("stopped");
+    Ok(true)
 }
 
 fn reserve_program(s: &mut State, generation: u64, ready: bool) {
@@ -5513,6 +5614,7 @@ async fn seek_started_file(
     (trace, connection, output_id): (&SessionTrace, u64, u64),
     (endpoint, generation): (&CastEndpoint, u64),
     offset: f64,
+    sought: &mut Option<Instant>,
     cancel: &CancellationToken,
 ) -> Result<(SeekOutcome, u8), ApiError> {
     const PLAYING_WAIT: Duration = Duration::from_secs(6);
@@ -5557,6 +5659,7 @@ async fn seek_started_file(
             return Ok((SeekOutcome::Unconfirmed, attempts));
         }
         let seeked = Instant::now();
+        *sought = Some(seeked);
         let verify_by = seeked + VERIFY_WAIT;
         let mut seen = None;
         while Instant::now() < verify_by {
@@ -6088,14 +6191,19 @@ async fn start_output_once(
             )
             .await,
     );
+    let accepted = Instant::now();
+    let mut playing = None;
     let replacement = mode == Mode::Live && !matches!(entry, EnteredBy::Initial);
     let mut live_handback = LiveHandback::default();
     let mut track = Track::after_start(client, published.uri, &started, cancel, |at, state| {
         if let Some(trace) = &transition {
             trace.starting_alias(at, state);
         }
-        if replacement && state == Some(TransportState::Playing) {
-            live_handback.replacement_started = Some(at);
+        if state == Some(TransportState::Playing) {
+            playing = Some(at);
+            if replacement {
+                live_handback.replacement_started = Some(at);
+            }
         }
     })
     .await;
@@ -6152,6 +6260,20 @@ async fn start_output_once(
         ("keyframe_start", bounded_position(target, duration))
     } else if growing_file && !complete_render {
         ("growing_origin", file_origin)
+    } else if mode == Mode::File
+        && tail_start::TailStart::near(file_origin, duration)
+        && with_app(|app| {
+            Ok(app
+                .native()
+                .cast
+                .reconnect
+                .as_ref()
+                .is_some_and(|retry| retry.replay == Replay::Now))
+        })?
+    {
+        // Without a clock nobody can tell whether a Seek was followed, and so
+        // how long the receiver has to play. The file begins shortly before.
+        ("tail_replay", file_origin)
     } else {
         (
             "seek",
@@ -6159,6 +6281,7 @@ async fn start_output_once(
         )
     };
     let mut file_start = None;
+    let mut sought = None;
     if started.is_ok() && mode == Mode::File && strategy == "seek" && target > file_origin {
         // Play succeeded: the receiver plays from the file origin until the
         // Seek is confirmed.
@@ -6169,6 +6292,7 @@ async fn start_output_once(
             (trace, connection, output_id),
             (endpoint, generation),
             target - file_origin,
+            &mut sought,
             cancel,
         )
         .await
@@ -6215,11 +6339,25 @@ async fn start_output_once(
     } else {
         origin
     };
-    if started.is_ok() {
+    let mut tail_start = tail_start::TailStart::default();
+    tail_start.anchor(clock_origin, duration, sought.unwrap_or(accepted));
+    // The last second can be over by now, so STOPPED is no loss there.
+    let sung = clock_origin > origin && tail_start.near_end();
+    if sung {
+        // At the target of the Seek, but perhaps still loading. The first
+        // ordinary poll could come too late to see it play.
+        let op = soap(client.get_transport_info(cancel)).await;
+        trace.record_operation(Some(connection), Some(output_id), &op);
+        playing = matches!(op.result, Ok(TransportState::Playing)).then(Instant::now);
+    }
+    if started.is_ok() && !sung {
         match confirm_reconnected_transport(id, client, trace, connection, output_id, cancel).await
         {
-            Ok(Some(at)) if replacement => {
-                live_handback.replacement_started.get_or_insert(at);
+            Ok(Some(at)) => {
+                playing.get_or_insert(at);
+                if replacement {
+                    live_handback.replacement_started.get_or_insert(at);
+                }
             }
             Ok(_) => {}
             Err(e) => {
@@ -6296,6 +6434,7 @@ async fn start_output_once(
         s.admit_volume_delivery(mode);
         s.paused = false;
         if let Some(retry) = s.reconnect.take() {
+            tail_start.reconnected((retry.replay != Replay::None).then_some(retry.attempt));
             s.resume = None;
             s.clear_published_resume();
             if retry.was_paused {
@@ -6349,6 +6488,9 @@ async fn start_output_once(
     if replacement && live_handback.replacement_started.is_none() {
         live_handback.waiting_since = Some(began);
     }
+    if let Some(at) = playing {
+        tail_start.observe(TransportState::Playing, None, at);
+    }
     Ok(Output {
         hold: None,
         track,
@@ -6376,8 +6518,10 @@ async fn start_output_once(
         },
         duration,
         paused: false,
-        seen_playing: false,
+        // The last seconds may not last until the first poll.
+        seen_playing: playing.is_some() && tail_start.near_end(),
         seek_settles: Instant::now(),
+        tail_start,
         last_position: None,
         receiver_position: None,
         loss_anchor: clock_origin,
@@ -6599,7 +6743,7 @@ async fn play_replacement_file(
         app.native().revision += 1;
         Ok((generation, media))
     })?;
-    let (position, alias) = tokio::select! {
+    let (position, alias, sought) = tokio::select! {
         biased;
         _ = resources.cancel.cancelled() => return Err(error("cancelled")),
         _ = program_superseded(playback_generation) => return Err(error("stale_player")),
@@ -6626,6 +6770,7 @@ async fn play_replacement_file(
                     record(resources.trace, resources.connection, Some(out.id), seek)?;
                 }
             }
+            let sought = Instant::now();
             // Keep Play → Seek → Pause contiguous on track switch and rollback.
             // Probing first would prolong playback from the file origin.
             let alias = if out.paused {
@@ -6635,7 +6780,7 @@ async fn play_replacement_file(
             } else {
                 resources.client.starting_alias(&media.uri, &start, resources.cancel, |_, _| {}).await
             };
-            Ok::<_, ApiError>((resumed, alias))
+            Ok::<_, ApiError>((resumed, alias, sought))
         } => result?,
     };
     out.generation = generation;
@@ -6657,6 +6802,7 @@ async fn play_replacement_file(
     out.position_usable = false;
     out.position_advanced = out.began;
     out.seek_settles = out.began + Duration::from_secs(4);
+    out.tail_start.anchor(position, out.duration, sought);
     out.receiver_origin = file_origin;
     update(resources.id, |state| {
         state.file_origin = file_origin;
