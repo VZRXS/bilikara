@@ -85,6 +85,15 @@ impl Ladder {
         self.steps.push(step);
         Some(step)
     }
+    /// A call never came back. Its thread still holds the device and the encoder,
+    /// so later outputs stay away from both until the Host restarts.
+    pub(super) fn lost(&mut self) {
+        if self.active {
+            self.place = Level::CpuSoftwareEncode.into();
+            let level = self.place.level.wire();
+            self.worked.store(level, Ordering::Release);
+        }
+    }
     /// A song's pictures came out at `level`, which the companion may have
     /// lowered itself for want of a hardware encoder.
     pub(super) fn proved(&mut self, level: Level) -> Option<Step> {
@@ -126,6 +135,21 @@ mod tests {
         assert_eq!(off.proved(Level::CpuSoftwareEncode), None);
         assert_eq!(off.place().level, Level::CpuHardwareEncode);
         assert_eq!(worked.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn after_a_call_that_never_came_back_only_the_processor_is_asked() {
+        let worked = Worked::default();
+        let mut first = Ladder::new(GPU, worked.clone());
+        assert_eq!(first.proved(Level::GpuFull), None);
+        first.lost();
+        let software = Place::from(Level::CpuSoftwareEncode);
+        assert_eq!(first.following().place(), software, "a new address");
+        assert_eq!(Ladder::new(GPU, worked.clone()).place(), software);
+        // Without the switch there is no level to remember.
+        let untouched = Worked::default();
+        Ladder::new(Switches::default(), untouched.clone()).lost();
+        assert_eq!(untouched.load(Ordering::Acquire), 0);
     }
 
     #[test]

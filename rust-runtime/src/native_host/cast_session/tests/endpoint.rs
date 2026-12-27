@@ -667,7 +667,7 @@ fn wifi_wait_paused_same_receiver_starts_only_on_play() {
 
 // Only the composited URI fails. Rejecting the file as well would hide
 // an unintended Play followed by a compensating Pause.
-fn paused_auto_refusal(no_encoder: bool, next: bool) {
+fn paused_refusal(no_encoder: bool, next: bool) {
     let _serial = GLOBAL_APP_TEST_LOCK
         .lock()
         .unwrap_or_else(|p| p.into_inner());
@@ -682,11 +682,10 @@ fn paused_auto_refusal(no_encoder: bool, next: bool) {
     receiver.state.lock().unwrap().reject_live = !no_encoder;
     let renderer = receiver.renderer();
     let key = renderer_key(&renderer);
-    let fingerprint = receiver_fingerprint(&renderer);
-    let dir = host.context.directory.clone();
     with_app(|app| {
         let device = crate::app_state::cast::Device {
             mode: crate::app_state::cast::Mode::File,
+            picture: crate::app_state::cast::Picture::Composited,
             ..Default::default()
         };
         let revision = app.native_core_snapshot()?.revision;
@@ -695,15 +694,7 @@ fn paused_auto_refusal(no_encoder: bool, next: bool) {
         } else {
             app.cast_set_session_device(&key, revision, device)?;
         }
-        app.cast_change_profile(&dir, &key, |profile, now| {
-            let evidence = bilikara_rust::cast_capability::Evidence {
-                composited: Some(true),
-                file: Some(true),
-                ..Default::default()
-            };
-            profile.tested = Some(profiles::Tested::new(&evidence, fingerprint, now));
-        })?;
-        app.cast_measured_machine(&dir, Some(3000))
+        Ok(())
     })
     .unwrap();
     let cancel = waiting_host(&host, renderer, Some(12.0));
@@ -737,6 +728,8 @@ fn paused_auto_refusal(no_encoder: bool, next: bool) {
     );
     assert_eq!(count(&receiver, "SetAVTransportURI") == 0, no_encoder);
     assert_eq!(back["cast"]["effective_mode"], "file");
+    let saved = &back["cast"]["devices"][key.as_str()]["picture"];
+    assert_eq!(saved, "composited", "a refusal does not change the choice");
     assert!(back["cast"]["auto_reconnect"].is_null());
     assert_eq!(back["cast"]["resume_pending"], false);
     assert_eq!(back["current_item"]["id"], old["current_item"]["id"]);
@@ -761,20 +754,20 @@ fn paused_auto_refusal(no_encoder: bool, next: bool) {
 
 #[test]
 #[ignore = "real composited cast and loopback receiver"]
-fn paused_auto_picture_refusal_must_not_start_file() {
-    paused_auto_refusal(false, false);
+fn paused_picture_refusal_must_not_start_file() {
+    paused_refusal(false, false);
 }
 
 #[test]
 #[ignore = "real cast companion and loopback receiver"]
-fn paused_auto_picture_no_encoder_holds_until_play() {
-    paused_auto_refusal(true, false);
+fn paused_picture_no_encoder_holds_until_play() {
+    paused_refusal(true, false);
 }
 
 #[test]
 #[ignore = "real composited cast and loopback receiver"]
-fn paused_auto_picture_refusal_allows_next_as_l0() {
-    paused_auto_refusal(false, true);
+fn paused_picture_refusal_allows_next_as_l0() {
+    paused_refusal(false, true);
 }
 
 #[test]

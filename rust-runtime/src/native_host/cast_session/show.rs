@@ -78,6 +78,11 @@ const ENCODER_STALL_MS: u32 = 5_000;
 /// A song that has produced nothing for so long is not tried on another GPU
 /// arrangement: what is left of the start has to do for the processor.
 const LEVEL_TRIALS: Duration = Duration::from_secs(4);
+/// A call into the companion that has not come back for so long never will: its
+/// own limits are far below. Pure media takes over.
+const LOST: Duration = Duration::from_secs(15);
+/// The same for a call that was told to end, which it otherwise does at once.
+const LOST_AT_END: Duration = Duration::from_secs(5);
 /// Behind the session clock by this much, the receiver's buffer is empty.
 const BEHIND: Duration = Duration::from_secs(2);
 /// How long a late generator may take to start catching up.
@@ -616,15 +621,38 @@ impl Show {
                 "Composited cast ended",
             ));
         }
+        let silent = self.shared.session.pulse.silent();
+        if silent.is_some_and(|silent| silent >= LOST) {
+            return Err(ApiError::new(
+                409,
+                "cast_prepare_failed",
+                "composite_timeout",
+            ));
+        }
         Ok(())
     }
     pub async fn stop(mut self) {
-        self.shared.session.recorder.stop_requested();
+        let session = &self.shared.session;
+        session.recorder.stop_requested();
         self.stream.cancel();
-        if let Some(task) = self.task.take() {
-            let _ = task.await;
+        if let Some(mut task) = self.task.take() {
+            let told = Instant::now();
+            while tokio::time::timeout(Duration::from_millis(50), &mut task)
+                .await
+                .is_err()
+            {
+                let limit = LOST_AT_END.saturating_sub(told.elapsed());
+                let silent = session.pulse.silent();
+                if silent.is_some_and(|silent| silent >= LOST || limit.is_zero()) {
+                    // The thread stays with the driver that keeps it, and with
+                    // what it uses. Everybody else goes on.
+                    session.lost();
+                    eprintln!("[cast] cast_compositor_release_incomplete");
+                    return;
+                }
+            }
         }
-        self.shared.session.recorder.released();
+        session.recorder.released();
     }
 }
 
@@ -687,6 +715,7 @@ pub(super) async fn start(
                         kinds
                     };
                 let known = shared.kept().plan.clone();
+                let _call = shared.session.pulse.enter();
                 let plan = match known {
                     Some(plan) => plan,
                     None => {
@@ -1377,6 +1406,7 @@ impl TranscodeObserver for TranscodeRecorder<'_> {
         *self.last.borrow_mut() = facts;
     }
     fn retry(&self, delivered: bool) -> Option<Retry> {
+        self.session.pulse.beat();
         // Pauses, cards and MPEG-2 have no parts to replace.
         let (encoder, lacks, adapter, other_adapter) = {
             let facts = self.last.borrow();
@@ -2358,6 +2388,8 @@ impl Generator {
             let watched = segment.watch.clone();
             let version = segment.version;
             let video_path = input.as_ref().map(|i| i.video.as_path());
+            // Platform codecs and copied songs have limits of their own.
+            let _call = (!external).then(|| session.pulse.enter());
             self.probe.render_composited_ts_with_events(
                 video_path,
                 &tracks,
@@ -2403,6 +2435,7 @@ impl Generator {
                             }
                         };
                         loop {
+                            session.pulse.beat();
                             if link.cancelled() {
                                 return false;
                             }
@@ -2516,6 +2549,7 @@ impl Generator {
                     }
                 },
                 &mut || {
+                    session.pulse.beat();
                     let Some(item) = item.as_ref().filter(|_| source == CompositeSource::Play)
                     else {
                         return Ok(neutral_control());
@@ -2706,6 +2740,84 @@ mod tests {
     use crate::cast_compositor::Rect;
     use crate::cast_compositor::frame::Copy as CopyKind;
     use crate::cast_compositor::switches::Switches;
+
+    /// A show whose generator is `generate`.
+    fn generating(
+        generate: impl FnOnce(Arc<Shared>) -> Result<(), ApiError> + Send + 'static,
+    ) -> Show {
+        let shared = Arc::new(Shared {
+            session: Arc::new(Session::with_switches(
+                telemetry::Recorder::new(false),
+                Switches {
+                    gpu: true,
+                    mf_nv12: true,
+                    level: None,
+                },
+            )),
+            ..Default::default()
+        });
+        let theirs = shared.clone();
+        Show {
+            stream: LiveStream::playback().unwrap().0,
+            shared,
+            encoder: "",
+            preflight: Default::default(),
+            fallback: None,
+            task: Some(tokio::task::spawn_blocking(move || generate(theirs))),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_driver_that_never_answers_ends_the_show_and_holds_nobody() {
+        let (release, kept) = std::sync::mpsc::channel::<()>();
+        let mut show = generating(move |shared| {
+            let _call = shared.session.pulse.enter();
+            let _ = kept.recv();
+            Ok(())
+        });
+        let session = show.shared.session.clone();
+        assert_eq!(session.place().level, Level::GpuFull);
+        while session.pulse.silent().is_none() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        show.check().await.expect("a call may take a while");
+        session.pulse.skip(LOST);
+        let error = show.check().await.unwrap_err();
+        assert_eq!(error.message, "composite_timeout");
+        // Its thread is still there: nobody waits for it, and no later output
+        // asks the same device.
+        let begun = Instant::now();
+        show.stop().await;
+        assert!(begun.elapsed() < Duration::from_secs(1));
+        assert_eq!(session.place().level, Level::CpuSoftwareEncode);
+        drop(release);
+    }
+
+    #[tokio::test]
+    async fn an_end_waits_for_a_call_that_still_comes_back() {
+        let mut show = generating(|shared| {
+            let _call = shared.session.pulse.enter();
+            for _ in 0..30 {
+                std::thread::sleep(Duration::from_millis(10));
+                shared.session.pulse.beat();
+            }
+            Ok(())
+        });
+        let session = show.shared.session.clone();
+        show.check().await.unwrap();
+        show.stop().await;
+        assert_eq!(session.pulse.silent(), None, "it had ended");
+        assert_eq!(session.place().level, Level::GpuFull);
+        // Work of our own, such as opening a file on a sleeping disk, is no call.
+        let show = generating(|shared| {
+            assert_eq!(shared.session.pulse.silent(), None);
+            std::thread::sleep(Duration::from_millis(200));
+            Ok(())
+        });
+        let session = show.shared.session.clone();
+        show.stop().await;
+        assert_eq!(session.place().level, Level::GpuFull);
+    }
 
     fn program(program: u64, position_us: i64) -> Option<Machine> {
         Some(Machine::Program {

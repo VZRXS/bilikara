@@ -1896,8 +1896,18 @@ fn a_receivers_quality_and_insistence_are_kept_on_disk() {
     .unwrap();
 }
 
-/// Automatic composes what the receiver was seen to show and this machine is
-/// known to keep up with. A choice by hand wins, also that of pure media.
+/// The most that automatic composes: screens between songs, where the machine
+/// encodes them as H.264 like the songs themselves.
+fn automatic_screens() -> &'static str {
+    match show::expected_codec() {
+        "h264" => "transitions",
+        _ => "pure",
+    }
+}
+
+/// Automatic composes screens between songs once the receiver was seen to show
+/// them and this machine is known to keep up, and never the songs themselves.
+/// A choice by hand wins, also that of pure media.
 #[test]
 fn an_automatic_picture_follows_the_test_and_this_machine() {
     let _serial = GLOBAL_APP_TEST_LOCK
@@ -1941,8 +1951,8 @@ fn an_automatic_picture_follows_the_test_and_this_machine() {
     );
     assert_eq!(known(Some(true), None), (json!("pure"), json!([])));
     for (composited, speed, picture, refused) in [
-        (Some(true), 3_000, "composited", json!([])),
-        (Some(true), 1_200, "transitions", json!(["60"])),
+        (Some(true), 3_000, automatic_screens(), json!([])),
+        (Some(true), 1_200, automatic_screens(), json!(["60"])),
         (
             Some(true),
             700,
@@ -1951,7 +1961,7 @@ fn an_automatic_picture_follows_the_test_and_this_machine() {
         ),
         (None, 3_000, "pure", json!([])),
         (Some(false), 3_000, "pure", json!([])),
-        (Some(true), 5_000, "composited", json!([])),
+        (Some(true), 5_000, automatic_screens(), json!([])),
     ] {
         assert_eq!(
             known(composited, Some(speed)),
@@ -2046,7 +2056,7 @@ fn a_tested_receiver_without_a_choice_shows_what_automatic_does() {
             &device["picture_automatic"],
             &device["effective_mode"]
         ),
-        (&json!("composited"), &json!(true), &json!("live"))
+        (&json!(automatic_screens()), &json!(true), &json!("live"))
     );
     // A check that makes no picture ends what an earlier one said.
     with_app(|app| app.cast_measured_machine(&directory, None)).unwrap();

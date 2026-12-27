@@ -24,12 +24,15 @@ enum {
     TEST_GPU_UPLOAD_LOST, TEST_GPU_COMPOSE_LOST, TEST_GPU_FINISH_LOST, TEST_GPU_COMPOSE_MEMORY,
     TEST_GPU_POOL_EMPTY, TEST_GPU_LATE, TEST_GPU_CANCELLED,
     TEST_GPU_SOURCE_REFUSED, TEST_GPU_NO_INPUTS, TEST_GPU_TO_LOST, TEST_GPU_FROM_LOST, TEST_ENCODER_REFUSES, TEST_ENCODER_BREAKS, TEST_ENCODER_STALLS,
+    /* Refuses a picture, gives one out, and refuses the same one once more. */
+    TEST_ENCODER_BUSY,
 };
 typedef struct {
     uint32_t encoders; /* TEST_L2_* that open; 0 leaves the real registry alone */
     uint32_t sps;      /* 0xPPLL they write, 0: High 4.0 */
     uint32_t delay;    /* pictures kept inside before the first packet */
     uint32_t delay_us; /* and time until a picture's packet is out */
+    uint32_t hold_us;  /* the reader's own pause after each packet */
     uint32_t gpu;      /* the backend exists */
     uint32_t fault, fault_at, once; /* once: the next device works */
     uint32_t adapters;  /* 2: there is a second one, without the fault and with textures the encoder takes */
@@ -68,6 +71,7 @@ typedef struct {
     int64_t pts[64], since[64];
     unsigned head, tail;
     int draining, hardware;
+    unsigned refused; /* how often it refused the picture at fault_at */
     uint32_t sps, pictures;
 } TestEncoder;
 static const AVCodec test_encoder = {.name = "h264_mf", .type = AVMEDIA_TYPE_VIDEO, .id = AV_CODEC_ID_H264};
@@ -203,6 +207,7 @@ static int test_send_frame(AVCodecContext *c, const AVFrame *f) {
     if (e->hardware && test_fault() == TEST_ENCODER_REFUSES && !e->pictures) return AVERROR_EXTERNAL;
     if (e->hardware && test_gpu_faulty(TEST_ENCODER_BREAKS)) return AVERROR_EXTERNAL;
     if (e->hardware && test_fault() == TEST_ENCODER_STALLS) return AVERROR(EAGAIN);
+    if (e->hardware && test_fault() == TEST_ENCODER_BUSY && e->tail == test_l2.fault_at && e->refused < 2) { ++e->refused; return AVERROR(EAGAIN); }
     if ((!test_l2.delay_us && e->tail - e->head > test_l2.delay) || e->tail - e->head == 64) return AVERROR(EAGAIN);
     av_assert0(f->format == c->pix_fmt && f->width == c->width && f->height == c->height);
     const unsigned n = e->tail++ % 64;
@@ -219,7 +224,7 @@ static int test_receive_packet(AVCodecContext *c, AVPacket *p) {
     TestEncoder *e = test_encoder_of(c);
     if (!e) return avcodec_receive_packet(c, p);
     if (e->head == e->tail) return e->draining ? AVERROR_EOF : AVERROR(EAGAIN);
-    if (!e->draining && e->tail - e->head <= test_l2.delay) return AVERROR(EAGAIN);
+    if (!e->draining && e->refused != 1 && e->tail - e->head <= test_l2.delay) return AVERROR(EAGAIN);
     if (!e->draining && test_l2.delay_us && av_gettime_relative() - e->since[e->head % 64] < test_l2.delay_us) return AVERROR(EAGAIN);
     const unsigned n = e->head++ % 64;
     if (e->textures[n]) {

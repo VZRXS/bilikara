@@ -12,6 +12,7 @@ pub mod area;
 pub mod failure;
 pub mod hardware;
 mod ladder;
+mod pulse;
 pub mod select;
 pub mod switches;
 pub mod telemetry;

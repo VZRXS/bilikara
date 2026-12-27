@@ -108,6 +108,7 @@ impl Signature {
 /// What one published output has to remember between its segments.
 pub struct Session {
     pub recorder: Recorder,
+    pub pulse: super::pulse::Pulse,
     state: Mutex<Memory>,
 }
 impl Default for Session {
@@ -149,6 +150,7 @@ impl Session {
     fn remembering(recorder: Recorder, switches: Switches, worked: Worked) -> Self {
         Self {
             recorder,
+            pulse: Default::default(),
             state: Mutex::new(Memory {
                 nv12: switches.mf_nv12,
                 ladder: Ladder::new(switches, worked),
@@ -171,6 +173,7 @@ impl Session {
         });
         Self {
             recorder: Recorder::new(self.recorder.timing()),
+            pulse: Default::default(),
             state: Mutex::new(state),
         }
     }
@@ -202,6 +205,10 @@ impl Session {
         let step = self.with(|m| m.ladder.step(cause, now))?;
         self.recorder.stepped(step, lacks, adapter);
         Some(step.to)
+    }
+    /// A call into the companion never came back.
+    pub(crate) fn lost(&self) {
+        self.with(|m| m.ladder.lost());
     }
     /// Only the system's software encoder opened.
     pub(crate) fn no_hardware_encoder(&self) {

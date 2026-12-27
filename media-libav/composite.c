@@ -73,7 +73,7 @@ typedef struct {
     int capped;          /* the output rate is below the source rate */
     int shown;           /* s->current was output at least once */
     int64_t sent[L2_INFLIGHT]; /* when each slot was handed to the encoder */
-    int64_t refused_since; /* the encoder has not taken s->out since */
+    int64_t refused_since; /* the encoder has neither taken s->out nor given a packet since */
     int h264;
     L2Gpu *gpu;          /* NULL: pictures are composed in system memory */
     AVFrame *held[L2_GPU_OUTPUTS]; /* textures inside the encoder, by slot */
@@ -692,6 +692,9 @@ static int l2_transcode_next(LiveInput *in) {
         int ret = avcodec_receive_packet(s->encoder, in->packet);
         if (ret >= 0) {
             AVPacket *p = in->packet;
+            /* It works. The next question may come minutes later, when a
+             * paused receiver reads on. */
+            s->refused_since = 0;
             if (p->pts == AV_NOPTS_VALUE || p->dts == AV_NOPTS_VALUE) return l2_encoder_fault(s, AVERROR_INVALIDDATA);
             const int64_t slot = av_rescale_q(p->pts, s->encoder->time_base, av_inv_q(s->rate));
             p->pts = l2_slot_time(s, slot);

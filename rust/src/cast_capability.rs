@@ -96,22 +96,23 @@ pub fn apple_a12_or_newer(model: &str) -> Option<bool> {
     Some(generation >= first)
 }
 
-/// What the television shows.
+/// What the television shows by itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shown {
     /// The song's own video and nothing else.
     Songs,
     /// Composited screens between the songs' own videos.
     Transitions,
-    Composited,
 }
 
 /// The picture of "automatic". Composited screens need a receiver that showed
-/// them in a test and a machine known to keep up; anything unknown is no.
+/// them in a test and a machine known to keep up; anything unknown is no. A
+/// picture composited throughout is never automatic: it costs every song its
+/// own pictures and the machine its reserve for a whole evening, for notices
+/// that not everybody wants.
 pub fn recommended(receiver: &Evidence, machine: Option<Speed>) -> Shown {
     match (receiver.composited, machine) {
-        (Some(true), Some(Speed::Enough | Speed::Ample)) => Shown::Composited,
-        (Some(true), Some(Speed::Tight)) => Shown::Transitions,
+        (Some(true), Some(Speed::Tight | Speed::Enough | Speed::Ample)) => Shown::Transitions,
         _ => Shown::Songs,
     }
 }
@@ -200,8 +201,8 @@ mod tests {
             (None, Shown::Songs),
             (Some(Speed::TooSlow), Shown::Songs),
             (Some(Speed::Tight), Shown::Transitions),
-            (Some(Speed::Enough), Shown::Composited),
-            (Some(Speed::Ample), Shown::Composited),
+            (Some(Speed::Enough), Shown::Transitions),
+            (Some(Speed::Ample), Shown::Transitions),
         ] {
             assert_eq!(recommended(&shown, machine), picture, "{machine:?}");
             for composited in [None, Some(false)] {

@@ -200,22 +200,16 @@ the full SHA and its origin, `declared` or `checkout`.
 six platforms. Whoever tests it learns what the release will do. Only what lets both stand beside each other differs:
 the package name, the key and the version name of the Android APK, and the missing signature of the iOS IPA.
 
-The two inputs below break that on purpose, to look at one unconfirmed path. Never hand out such a package as a test
-of the release, and never leave a switch on in one of the two only.
-
-## GPU cast test builds
-
-The manual Bundle input **cast_gpu** compiles `BILIKARA_CAST_GPU_DEFAULT=on` into the packages, so
-that a phone or a Mac application tries the unconfirmed GPU cast path without an environment
-variable. It works for branches only. `workflow_call` does not declare the input, so Release cannot
-pass it, and a build of a tag ignores it. Use such packages for device tests, never for
-distribution. `BILIKARA_CAST_GPU=off` still turns the path off at run time. See [GPU
-compositing](cast-media-output.md#gpu-合成companion默认关闭).
+The input below breaks that on purpose, to look at one unconfirmed path. Never hand out such a package as a test
+of the release, and never leave a switch on in one of the two only. Whether a cast is composed on the GPU is no
+matter of the build: the program decides it by its system, see
+[GPU compositing](cast-media-output.md#gpu-合成companion).
 
 ## Skia test builds
 
 The manual Bundle input **cast_skia** builds the Android package with the Cargo feature `cast-skia`,
-which draws the composited cast's overlay with Skia. The same limits apply as for **cast_gpu**.
+which draws the composited cast's overlay with Skia. The input works for branches only: `workflow_call` does not
+declare it, so Release cannot pass it, and a build of a tag ignores it.
 Every Android bundle checks that Skia's licenses are in the package exactly when the input was set.
 
 Skia is never compiled. `xtask cast-skia` downloads the prebuilt archive of the locked

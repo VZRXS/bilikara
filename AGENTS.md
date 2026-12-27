@@ -164,7 +164,8 @@ commands. Read it before changing casting.
   or a stale budget releases throttling and pauses.
 - **What a receiver and this machine can do** is decided in `rust/src/cast_capability.rs`.
   Unknown means pure media. Only media that arrived, or the receiver's own refusal, counts
-  against a receiver; no request is a network question. A computer is measured; a phone is
+  against a receiver; no request is a network question. Automatic composes screens between songs at the most;
+  a picture composited throughout is only ever chosen by hand. A computer is measured; a phone is
   judged by what its system says about the encoder, and a measured run can only count against
   it. The chip's name is shown, not used to decide. Live is preferred whenever it works. A
   refused picture starts with pure media (`receiver_tested`) without changing the saved choice.
@@ -204,10 +205,13 @@ commands. Read it before changing casting.
 - A picture between the stages follows `experimental_libav/live_audio/frame.rs`
   (`BmFrame` in the companion). A new hardware path adds a storage kind with its
   owner, readable and reusable rules and counts its explicit copies in `counters.copies`.
-- The companion's GPU path (`media-libav/composite_gpu.h`) is off unless `BILIKARA_CAST_GPU` or a
-  test build asks for it. **Never enable the default in a release build**, nor in a package that is
-  to show what a release does. Rust passes the choice; C
-  never reads the environment. A platform adds one backend file behind that header.
+- The GPU composes first on every platform that has a way to do it, in tests and releases alike:
+  Windows, macOS and iOS by the companion (`media-libav/composite_gpu.h`), Android by GLES. The
+  processor is the last level, never the default. `BILIKARA_CAST_GPU=off` is for comparisons. Rust
+  passes the choice; C never reads the environment. A platform adds one backend file behind that header.
+- A driver can keep a call into the companion forever. `cast_compositor/pulse.rs` watches those calls:
+  one that does not come back ends the composited picture, nobody waits for its thread, and later outputs
+  of the process use the processor. Do not put a wait of our own inside a watched call without a beat.
   `rust/src/composite_ladder.rs` alone decides which level replaces a failed part, and an output
   never goes back up. An output texture stays referenced until its packet is out.
 - On Android `rust/src/overlay_ladder.rs` orders the overlay levels: Skia (Cargo feature

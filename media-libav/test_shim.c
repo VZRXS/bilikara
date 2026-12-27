@@ -341,6 +341,7 @@ static L2Run l2_run(const BmL2Request *q) {
         assert(run.bytes);
         memcpy(run.bytes + run.size, in.packet->data, in.packet->size);
         run.size += in.packet->size; ++run.packets;
+        if (test_l2.hold_us) av_usleep(test_l2.hold_us);
     }
     live_close(&in);
     test_gpu_complete_late();
@@ -723,6 +724,17 @@ static void l2_gpu_tests(void) {
         const int taken = (int)test_l2_seen.composed - (faults[n].fault == TEST_GPU_FROM_LOST || faults[n].fault == TEST_ENCODER_BREAKS || faults[n].fault == TEST_ENCODER_STALLS);
         assert(run.packets == FFMAX(0, taken - (int)faults[n].delay));
         assert(run.size < reference.size && (!run.size || !memcmp(run.bytes, reference.bytes, run.size)));
+        av_free(run.bytes);
+    }
+    /* A paused receiver keeps a packet waiting for minutes. An encoder that
+     * gave it out is not stuck, however long ago it refused a picture. */
+    q.end_us = 200000;
+    for (q.level = FULL; q.level <= COMPOSE; ++q.level) {
+        test_l2 = (TestL2){.encoders = every, .gpu = 1, .delay = 1, .fault = TEST_ENCODER_BUSY, .fault_at = 3, .hold_us = 80000};
+        q.stall_ms = 50; asked = 0;
+        L2Run run = l2_run(&q);
+        assert(!run.status && !run.error && !run.result.fault && run.packets == 6);
+        assert(run.size < reference.size && !memcmp(run.bytes, reference.bytes, run.size));
         av_free(run.bytes);
     }
     close(q.l1.live.video.fd);

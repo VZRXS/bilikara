@@ -576,9 +576,9 @@ impl State {
             let test = self.profiles.get(key).and_then(|p| p.test(now));
             let evidence = test.map(profiles::Tested::evidence).unwrap_or_default();
             match recommended(&evidence, Machine::of(&self.profiles, now).speed()) {
-                Shown::Songs => Picture::Pure,
-                Shown::Transitions => Picture::Transitions,
-                Shown::Composited => Picture::Composited,
+                // The songs pass as H.264, and so must what joins them.
+                Shown::Transitions if show::expected_codec() == "h264" => Picture::Transitions,
+                Shown::Songs | Shown::Transitions => Picture::Pure,
             }
         })
     }
