@@ -171,6 +171,11 @@ commands. Read it before changing casting.
 - Self-test sample B ships in desktop `cast-samples/` resources outside frontend dist, in Android
   APK assets unless `bilikara.includeCastSamples=false`, and in the iOS device app bundle. Never
   delete or rewrite signed sample resources.
+- **A receiver is asked for before it is told anything:** one bare TCP connection of two seconds at most
+  (`rust-runtime/src/dlna/reach.rs`). Silence ends the attempt as `cast_network`; a refusal goes on. Only such
+  a failure is retried by itself, for five minutes, once per change of the Host's own addresses or default network
+  (`cast_session/network_retry.rs`). It never reads a Wi-Fi name, holds no playback or lease while it waits, and
+  ends with whatever anybody does about casting next.
 - Normal Pure K Disconnect may retain an already Host-authorized room for later
   reconnection. A retained room or historical error is not an active output
   lease. Preserve actual busy/phase/ownership checks, receiver deregistration,
@@ -620,6 +625,9 @@ Choose a component by its role and reuse the shared definition. How to choose em
   views stand still, only the body scrolls, and nothing of the menu is repeated here.
 - A found device can be connected at once: the search stops, found rows stay, and the button keeps its busy
   state through later lists until the authoritative final snapshot.
+- A receiver out of reach keeps its error, and one muted line below says that another network is tried by itself,
+  with its own Cancel; searching and other devices stay one press away. On the Remote that scanned, the Cancel of
+  the session ends it. It is not shown as connecting.
 - The confirmation that a link belongs to this venue holds for one address. A new address, a scan or opening
   the dialog again asks again.
 - After a revision conflict a preference is sent again once, and only if device and action are still valid.

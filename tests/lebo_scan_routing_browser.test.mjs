@@ -298,6 +298,27 @@ test(`${mode==='lan'?'LAN':'public'} Remote: a failed handoff cancel is visible 
   assert.equal(await page.locator('#ktv-remote-error').isVisible(),true);
 });
 
+for(const mode of ['lan','internet'])
+test(`${mode==='lan'?'LAN':'public'} Remote: a receiver out of the Host's reach is tried again until the assistance ends`, async t => {
+  const page=await openRemote(t,{mode,hostReply:request=>request.operation==='ktv.scan.cancel'?{ok:true,data:frame(7,'canceled')}:{ok:false,code:'ktv_stale'}});
+  const later=page.locator('#ktv-network-retry'),error=page.locator('#ktv-remote-error');
+  const show=(revision,status,fields={})=>page.evaluate(value=>BilikaraKtvRemote.presence(value),
+    {...authorizing(revision),session:{...authorizing(revision).session,status,...fields}});
+  const unreached={error_code:'cast_network',network_retry:true};
+  await show(3,'error',unreached);
+  assert.equal(await error.innerText(),dictionary.zh['cast.receiverError.network']);
+  assert.equal(await later.innerText(),dictionary.zh['cast.networkRetry']);
+  // The Host tries again and gets there, or not.
+  await show(4,'connecting');
+  assert.equal(await later.isVisible(),false);
+  assert.equal(await error.isVisible(),false);
+  await show(5,'error',unreached);
+  assert.equal(await later.isVisible(),true);
+  await page.locator('#ktv-cancel-session').click();
+  await later.waitFor({state:'hidden'});
+  assert.deepEqual(await page.evaluate(()=>fixturePosts),['ktv.scan.cancel']);
+});
+
 test('Remote: retrying the handoff after a failed cancel ends the assistance, and only then ignores late active frames', async t => {
   let attempts=0;
   const page=await openRemote(t,{hostReply:request=>request.operation!=='ktv.scan.cancel'?{ok:false,code:'ktv_stale'}

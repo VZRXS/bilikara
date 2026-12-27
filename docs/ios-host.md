@@ -303,6 +303,10 @@ The standard app does not request Apple's restricted multicast entitlement, so a
 can find nothing on a real device. Entering the receiver's description URL and scanning a Pure K QR
 code use the same connection path. All of them need the local network permission.
 
+A receiver that this network does not reach is [tried again](cast-media-output.md#试连与换网络后重试) once the
+network changes. iOS tells the app no Wi-Fi name and calls nobody back, so the Host compares its own addresses and its
+way out each second while it waits, and at once when the app returns from the system's settings.
+
 Host and Audience video elements ask iOS not to hand them to AirPlay, before a source is set; audio
 and system mirroring are not affected. To compare, set `BILIKARA_IOS_VIDEO_HANDOFF_CONTROL=true`
 before the media is mounted; never recreate a playing element for it. See [playback

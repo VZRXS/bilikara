@@ -51,6 +51,9 @@ impl State {
     pub(super) fn generation(&self) -> u64 {
         self.change.generation
     }
+    pub(super) fn change(&self) -> NetworkChange {
+        self.change
+    }
     pub(crate) fn snapshot(&self) -> Value {
         json!({
             "generation": self.change.generation,
@@ -259,9 +262,16 @@ pub(super) fn start_monitor(context: &Arc<HostContext>) -> Result<(), ApiError> 
                     ctx.network.lifecycle.tick(&ctx.directory, now());
                 }
                 crate::app_state::native_session::pacing::refresh_link();
+                // Not every system tells about changes, and a new network can
+                // give the old address: only a look at every moment of it sees
+                // that there was none in between.
+                let awaited = with_app(|app| Ok(app.native().cast.awaits_network()));
                 // The private PHY sample doesn't advance the network generation
                 // or cause additional QR and network snapshot refreshes.
-                if reason != RefreshReason::Poll || Instant::now() >= next_refresh {
+                if reason != RefreshReason::Poll
+                    || awaited.unwrap_or(false)
+                    || Instant::now() >= next_refresh
+                {
                     let _ = refresh_now(&ctx, reason);
                     next_refresh = Instant::now() + POLL;
                 }

@@ -280,6 +280,18 @@ impl Assistance {
                     .as_ref()
                     .is_some_and(|c| c.owned(s, epoch, room))
             });
+        let mut session = if self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.connection == connection)
+        {
+            self.session_view()
+        } else {
+            Value::Null
+        };
+        if owned && room.awaits_network() {
+            session["network_retry"] = json!(true);
+        }
         let recovery = secure
             && registered
             && self
@@ -290,7 +302,7 @@ impl Assistance {
             "transport":if secure{"internet"}else{"lan"},
             "capabilities":{"scan":registered&&available,"submit":registered&&available,"resume":secure&&registered&&available,"limitation":if !registered{json!("identity_required")}else if !available{json!("receiver_connected")}else{Value::Null}},
             "candidate_owned":owned,"recovery_available":recovery,
-            "session":if self.session.as_ref().is_some_and(|s|s.connection==connection){self.session_view()}else{Value::Null},"room":room_status(room,self)})
+            "session":session,"room":room_status(room,self)})
     }
 }
 pub(crate) fn room_status(room: &RoomState, assistance: &Assistance) -> Value {
@@ -616,6 +628,7 @@ fn close_with(app: &mut AppState, id: &str, reason: Option<&'static str>) {
 }
 fn retire(app: &mut AppState, phase: Phase) {
     let state = app.native();
+    state.cast.forget_assisted_retry();
     if let Some(s) = &state.ktv.session {
         let owns = state
             .ktv

@@ -8,10 +8,15 @@ use description_facts::DescriptionFacts;
 pub mod diagnostics;
 pub mod discovery;
 pub mod purek;
+mod reach;
 #[cfg(test)]
 pub(crate) mod test_support;
 
 pub use bilikara_rust::dlna_policy;
+pub use reach::REACH_LIMIT;
+#[cfg(test)]
+pub(crate) use reach::silence;
+pub(crate) use reach::{Reach, reach};
 pub use tokio_util::sync::CancellationToken;
 
 use dlna_policy::{AddressScope, LocalSourceKind, PolicyError, RendererDescription, SoapAction};
@@ -284,6 +289,7 @@ pub enum Stage {
     SearchSend,
     Advertisement,
     Route,
+    Reach,
     Description,
     StopUnconfirmed,
     DeliveryConfirmation,
@@ -300,6 +306,7 @@ impl Stage {
             Self::SearchSend => "search_send",
             Self::Advertisement => "advertisement",
             Self::Route => "route",
+            Self::Reach => "reach",
             Self::Description => "description",
             Self::StopUnconfirmed => "stop_unconfirmed",
             Self::DeliveryConfirmation => "delivery_confirmation",
@@ -348,7 +355,7 @@ impl StageResult {
             context: None,
         }
     }
-    fn for_device(mut self, context: &DeviceContext) -> Self {
+    pub(crate) fn for_device(mut self, context: &DeviceContext) -> Self {
         self.context = Some(context.clone());
         self
     }

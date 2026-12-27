@@ -97,6 +97,7 @@
     for(const id of ["ktv-menu-scan","ktv-menu-resume","ktv-accept","ktv-rescan","ktv-import","ktv-submit-url","ktv-copy-authorization","ktv-load-authorization","ktv-share-authorization","ktv-check"])byId(id).disabled=locked||!canScan();
     byId("ktv-decline").disabled=locked;
     const footer=dialog.querySelector(":scope > .ktv-actions");footer.hidden=[...footer.children].every(node=>node.hidden);
+    const later=byId("ktv-network-retry");later.hidden=s?.network_retry!==true;later.textContent=later.hidden?"":t("cast.networkRetry");
     const request=s?.request_id||"",code=s?.error_code||"";
     if(sessionErrors.request!==request)sessionErrors={request,codes:new Set(),seen:false};
     if(code){

@@ -1247,6 +1247,7 @@ fn stage_code(stage: Stage, error: &super::DlnaError) -> Option<&'static str> {
             }
         }
         Stage::Route => "cast_route_unavailable",
+        Stage::Reach => "cast_network",
         _ => "cast_discovery_unavailable",
     })
 }

@@ -298,6 +298,42 @@ test('a room that could not be connected says at which step, and can be removed'
   assert.equal(await page.locator('#cast-modal').isVisible(),true,'removing a device does not close the dialog');
 });
 
+test('a receiver out of reach is tried again on another network until somebody cancels',async t=>{
+  const page=await openManage(t,{platform:'ios'}),later=page.locator('#cast-network-retry'),cancel=page.locator('#cast-network-retry-cancel');
+  const unreached={error_code:'cast_network',error_stage:'route',network_retry:true};
+  assert.equal(await later.isVisible(),false);
+  await page.evaluate(value=>fixture.update({cast:{phase:'idle',connected:false},cast_connection:value}),unreached);
+  for(const language of ['en','ja','zh']){
+    await page.evaluate(value=>{fixture.language(value);render();},language);
+    assert.equal(await page.locator('#cast-error').innerText(),dictionary[language]['cast.receiverError.network']);
+    assert.equal(await later.innerText(),dictionary[language]['cast.networkRetry']);
+    assert.doesNotMatch(await later.innerText(),/纯\s*K|Pure\s*K|ピュア/i);
+  }
+  // Nothing is on its way: another device can be connected or looked for at once.
+  assert.equal(await page.locator('[data-cast-device="two"] [data-cast-connect]').isEnabled(),true);
+  assert.equal(await page.locator('#cast-discover').isEnabled(),true);assert.equal(await page.locator('#cast-cancel-operation').isVisible(),false);
+  const row=await page.evaluate(()=>{const at=id=>document.getElementById(id).getBoundingClientRect(),text=at('cast-network-retry'),button=at('cast-network-retry-cancel');
+    return {level:Math.abs(text.top+text.bottom-button.top-button.bottom)/2,apart:button.left-text.right,edge:button.right-at('cast-discover').right};});
+  assert.ok(row.level<1&&row.apart>=0&&Math.abs(row.edge)<1,JSON.stringify(row));
+  assert.equal(await cancel.innerText(),dictionary.zh['common.cancel']);
+  await cancel.click();
+  assert.deepEqual(await page.evaluate(()=>fixture.calls.at(-1)),{path:'/api/cast/disconnect',payload:{}});
+  assert.equal(await cancel.isDisabled(),true);assert.equal(await cancel.innerText(),dictionary.zh['cast.working']);
+  await page.evaluate(()=>{
+    fixture.update({cast:{phase:'idle',operation_id:2},cast_connection:{error_code:null,error_stage:null,network_retry:false}});
+    fixture.resolve({accepted:true,operation_id:2},'/api/cast/disconnect');
+  });
+  for(const id of ['cast-network-retry-cancel','cast-error','cast-network-retry'])await page.locator('#'+id).waitFor({state:'hidden'});
+  await page.waitForFunction(()=>document.activeElement.id==='cast-discover');
+  // The next network brings the connection: nothing of the failure stays.
+  await page.evaluate(value=>fixture.update({cast_connection:value}),unreached);
+  await later.waitFor({state:'visible'});
+  await page.evaluate(()=>fixture.update({cast:{phase:'connecting',busy:true,operation_id:3},cast_connection:{error_code:null,error_stage:null,network_retry:false}}));
+  await later.waitFor({state:'hidden'});
+  await page.evaluate(()=>fixture.update({cast:{phase:'active',busy:false,connected:true},cast_connection:{connected:true}}));
+  for(const id of ['cast-error','cast-network-retry','cast-network-retry-cancel'])assert.equal(await page.locator('#'+id).isVisible(),false,id);
+});
+
 test('receivers needing scan authorization are listed, open the scan path and send no authorization',async t=>{
   const gated={device_key:'gated',address:'192.168.31.183:49152',reason:'authorization_required'};
   for(const platform of['desktop','android']){

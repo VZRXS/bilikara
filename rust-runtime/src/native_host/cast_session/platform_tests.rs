@@ -34,6 +34,49 @@ fn critical_thermal_stop_is_fenced_by_the_current_output_lease() {
     .unwrap();
 }
 
+/// The worker that a Disconnect cancels finishes before the Disconnect runs. In
+/// between, clients must not read its own cancellation as a failure.
+#[test]
+fn a_disconnect_never_shows_the_cancelled_worker_as_an_error() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let show = |stop: Option<&'static str>| {
+        with_app(|app| {
+            let cast = &mut app.native().cast;
+            cast.operation = 1;
+            cast.connected = true;
+            cast.owns_playback = true;
+            cast.phase = Phase::Active;
+            cast.replace(Request::Disconnect, Phase::Recovering);
+            cast.platform_stop_error = stop;
+            Ok(())
+        })
+        .unwrap();
+    };
+    for code in ["cancelled", "cast_receiver_unreachable"] {
+        show(None);
+        worker::restore(1, Some(code.into()));
+        let between = host.snapshot();
+        assert_eq!(between["cast"]["phase"], "idle", "{code}");
+        assert_eq!(between["cast"]["error_code"], Value::Null, "{code}");
+        assert_eq!(between["cast_connection"]["error_code"], Value::Null);
+        worker::restore(2, None);
+        assert_eq!(host.snapshot()["cast"]["error_code"], Value::Null);
+    }
+    // What the system itself stopped is still told.
+    show(Some("cast_output_thermal"));
+    worker::restore(1, Some("cancelled".into()));
+    worker::restore(2, None);
+    assert_eq!(host.snapshot()["cast"]["error_code"], "cast_output_thermal");
+    with_app(|app| {
+        app.native().cast.pending = None;
+        Ok(())
+    })
+    .unwrap();
+}
+
 #[test]
 fn platform_initialization_failure_keeps_host_running_and_reports_unavailable() {
     let _serial = GLOBAL_APP_TEST_LOCK

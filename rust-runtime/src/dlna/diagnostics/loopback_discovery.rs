@@ -104,14 +104,22 @@ pub(crate) async fn load_offline(
     .await
 }
 
-pub(crate) async fn load(location: &str, cancel: &CancellationToken) -> Operation<Renderer> {
+pub(crate) async fn load(
+    location: &str,
+    reach: Option<Duration>,
+    cancel: &CancellationToken,
+) -> Operation<Renderer> {
+    let limits = Limits {
+        reach,
+        answer: HTTP_TIMEOUT,
+    };
     load_on(
         location,
         "",
         "",
         &[Ipv4Addr::LOCALHOST],
         AddressScope::LoopbackOnly,
-        HTTP_TIMEOUT,
+        limits,
         cancel,
     )
     .await

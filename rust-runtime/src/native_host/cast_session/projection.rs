@@ -455,6 +455,8 @@ impl State {
             "discovered":self.renderers.iter().map(|r|r.description.name.chars().take(100).collect::<String>()).collect::<Vec<_>>(),
             "error_code":if self.error_code.as_deref() == Some("cast_network_wait_expired") {self.error_code.as_deref()} else {self.room_error_projection().map(|(code,_)|code)},
             "error_stage":self.room_error_projection().map(|(_,stage)|stage),
+            // Another network that reaches the receiver is enough.
+            "network_retry":self.awaits_network(),
             "capabilities":{"dlna_sender":false,"airplay":"system"},
             "output":{"schema_version":1,"target_room_id":self.connection_id,"generation":self.generation.max(self.room_generation),
                 "status":self.status(),"capabilities":{

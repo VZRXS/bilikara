@@ -2,7 +2,7 @@ use super::*;
 use crate::app_state::cast::session_ends;
 use crate::app_state::{AppStateRequest, PlaylistItem, native_session::state_time};
 use crate::dlna::{
-    ErrorCode, Operation,
+    ErrorCode, Operation, REACH_LIMIT, Reach,
     cast_http::{
         CastEndpoint, EndpointError, HttpStage, HttpStageResult, LiveConsumptionFacts,
         ReaderActivity, ServerIdentity, TsMime,
@@ -17,7 +17,7 @@ use crate::dlna::{
     },
     discovery,
     dlna_policy::{FileMetadata, PolicyError, TrackRelation, TransportState},
-    purek,
+    purek, reach,
 };
 use crate::experimental_libav::cast_mux::CastSession;
 use crate::native_host::network_diagnostics;
@@ -223,20 +223,21 @@ pub(super) fn run_with_probe(
     };
     runtime.block_on(async {
         while !context.stop.load(Ordering::Acquire) {
-            let (probe, pending) = with_app(|app| {
+            let (probe, pending, trial) = with_app(|app| {
+                let trial = network_retry::due(app);
                 let s = &mut app.native().cast;
                 if s.self_test_handoff_active || s.self_test.running {
-                    return Ok((false, None));
+                    return Ok((false, None, None));
                 }
                 if s.delivery_probe_requested {
                     // Leave the pending operation cancellable while loading.
-                    return Ok((true, None));
+                    return Ok((true, None, None));
                 }
                 Ok((false, s.pending.take().map(|r| {
                     s.mux_stop = Arc::new(AtomicBool::new(false));
                     let cancel = if s.reconnect.is_some() { s.cancel.child_token() } else { s.cancel.clone() };
                     (s.operation, r, cancel, s.mux_stop.clone(), s.reconnect.clone())
-                })))
+                }), trial))
             })
             .unwrap_or_default();
             if probe {
@@ -258,7 +259,10 @@ pub(super) fn run_with_probe(
                 continue;
             }
             let Some((id, request, cancel, stop, retry)) = pending else {
-                tokio::time::sleep(Duration::from_millis(30)).await;
+                match trial {
+                    Some(trial) => network_retry::attempt(&context, trial).await,
+                    None => tokio::time::sleep(Duration::from_millis(30)).await,
+                }
                 continue;
             };
             let watching = context.clone();
@@ -434,7 +438,7 @@ async fn discover(
                 &trace,
                 connection,
                 None,
-                load_renderer(&location, cancel).await,
+                load_renderer(&location, Some(REACH_LIMIT), cancel).await,
             )
             .map(|r| {
                 let _ = with_app(|app| {
@@ -1118,6 +1122,9 @@ fn restore_with_output(
             state.room_busy = false;
             state.output_enabled = false;
             state.pipeline_running = false;
+            // A worker that a Disconnect superseded was ended on purpose: what it
+            // stopped with is no error of the output.
+            let failure = failure.filter(|_| state.operation == id);
             state.error_code = state.platform_stop_error.map(str::to_owned).or(failure);
             state.phase = if state.held_output.is_some() {
                 Phase::WaitingNetwork
@@ -1358,6 +1365,41 @@ async fn connect(
     );
     let connection = trace.begin_receiver_connection();
     install_trace(id, &trace, TraceReplacement::Connection);
+    // A change of the network from here on is worth another attempt.
+    let (network, recovering) = with_app(|app| {
+        let network = app.native().network.generation();
+        let cast = &app.native().cast;
+        if let Some((retries, trigger)) = network_retry::begun(cast, id) {
+            trace.network_retry(retries, trigger);
+        }
+        Ok((network, cast.reconnect.is_some()))
+    })?;
+    let limit = (!recovering).then_some(REACH_LIMIT);
+    // `None` is the listed device or the room that the state holds.
+    let unreached = |device: Option<&Renderer>, code: Option<&purek::Room>| {
+        let _ = with_app(|app| {
+            let cast = &mut app.native().cast;
+            let room = cast.room.clone().or_else(|| {
+                code.cloned()
+                    .map(super::super::purek::Room::from_authorization)
+            });
+            let target = match (assisted, device, room) {
+                (Some(grant), ..) => Some(network_retry::Target::Assisted {
+                    remote: grant.remote.clone(),
+                    request: grant.request.clone(),
+                    epoch: grant.epoch.clone(),
+                }),
+                (None, Some(device), _) => {
+                    Some(network_retry::Target::Device(Box::new(device.clone())))
+                }
+                (None, None, room) => room.map(|room| network_retry::Target::Room(Box::new(room))),
+            };
+            if let Some(target) = target {
+                network_retry::arm(cast, id, network, target, confirmed);
+            }
+            Ok(())
+        });
+    };
     let qr = match qr {
         Some(PairingRoom::Raw(raw)) => {
             super::super::purek::Room::parse_at(&raw, None)?.authorization
@@ -1392,10 +1434,14 @@ async fn connect(
                 cast.qr_retry.begin(parsed, network),
             ))
         })?;
-        let operation = pairing_client(Some(parsed))
+        let operation = registered_client(Some(parsed))
+            .reaching(limit)
             .connect_parsed(Ok(parsed.clone()), approval, cancel, Instant::now())
             .await;
         trace.record_purek_operation(connection, &operation);
+        if let Some(reached) = Reach::among(operation.stages.iter().map(|step| &step.stage)) {
+            trace.reached(reached);
+        }
         trace.pairing_result(relation, &operation);
         // Never exit through the bookkeeping branch: a successfully registered
         // lease still needs admission or cleanup below.
@@ -1424,27 +1470,42 @@ async fn connect(
             }
             Ok(())
         });
-        if operation.result.is_err() {
+        if let Err(error) = &operation.result {
             record_room_failure(id, &operation);
+            use purek::PureKErrorCode as Code;
+            if matches!(error.code, Code::Unreachable | Code::Route) {
+                unreached(None, Some(parsed));
+            }
         }
         let session = operation.result.map_err(|e| error(e.code.as_str()))?;
         let renderer = session.renderer();
         room = Some(session);
         renderer.map_err(|e| error(e.code.as_str()))
     } else if let Some(location) = location {
-        let operation = load_renderer(&location, cancel).await;
+        let operation = load_renderer(&location, limit, cancel).await;
+        if let Some(reached) = Reach::among(operation.stages.iter()) {
+            trace.reached(reached);
+        }
+        let way = [crate::dlna::Stage::Route, crate::dlna::Stage::Reach];
+        let last = operation.stages.iter().rev().find(|s| s.result.is_err());
         if let Err(failure) = &operation.result {
-            let stage = if operation
-                .stages
-                .iter()
-                .rev()
-                .find(|s| s.result.is_err())
-                .is_some_and(|s| s.stage == crate::dlna::Stage::Route)
-            {
+            let stage = if last.is_some_and(|s| way.contains(&s.stage)) {
                 "route"
             } else {
                 "description"
             };
+            use crate::dlna::{ErrorCode, dlna_policy::PolicyError};
+            if stage == "route"
+                && matches!(
+                    failure.code,
+                    ErrorCode::Timeout
+                        | ErrorCode::Connect
+                        | ErrorCode::RouteUnavailable
+                        | ErrorCode::Policy(PolicyError::RouteNotLocal)
+                )
+            {
+                unreached(None, None);
+            }
             update(id, |s| {
                 s.room_failure = Some((
                     projection::public_error(failure.code.as_str()).into(),
@@ -1452,9 +1513,38 @@ async fn connect(
                 ))
             });
         }
-        record(&trace, connection, None, operation)
+        let silent = last.is_some_and(|s| s.stage == crate::dlna::Stage::Reach);
+        let loaded = record(&trace, connection, None, operation);
+        loaded.map_err(|e| if silent { error("cast_network") } else { e })
     } else {
-        renderer.ok_or_else(|| error("cast_renderer_unavailable"))
+        let listed = renderer.ok_or_else(|| error("cast_renderer_unavailable"));
+        let control = listed.as_ref().ok().and_then(|renderer| {
+            let url = url::Url::parse(&renderer.description.av_transport.control_url).ok()?;
+            Some((renderer, network_retry::endpoint(&url)?))
+        });
+        // It was found some time ago, perhaps in another network.
+        let answers = match (control, limit) {
+            (Some((renderer, target)), Some(limit)) => {
+                let (step, answers) = reach(None, target, limit, cancel).await;
+                let step = step.for_device(&renderer.context);
+                trace.record_stage_at(Some(connection), None, trace.elapsed(), &step);
+                if let Some(reached) = Reach::among([&step].into_iter()) {
+                    trace.reached(reached);
+                }
+                if answers.as_ref().is_err_and(|e| !e.is_cancelled()) {
+                    let failure = ("cast_network".to_owned(), "route");
+                    update(id, |s| s.room_failure = Some(failure));
+                    unreached(Some(renderer), None);
+                }
+                answers
+            }
+            _ => Ok(()),
+        };
+        match answers {
+            Ok(()) => listed,
+            Err(e) if e.is_cancelled() => Err(error("cancelled")),
+            Err(_) => Err(error("cast_network")),
+        }
     };
     // Never use `?` after acquiring the room without passing this cleanup.
     let result = match renderer {
@@ -7004,7 +7094,10 @@ fn record_room_failure<T>(id: u64, operation: &purek::PureKOperation<T>) {
         .rev()
         .find(|s| s.stage.result.is_err() && s.phase != purek::Phase::Revoke)
         .map(|s| match s.phase {
-            purek::Phase::Parse | purek::Phase::Resolve | purek::Phase::Route => "route",
+            purek::Phase::Parse
+            | purek::Phase::Resolve
+            | purek::Phase::Route
+            | purek::Phase::Reach => "route",
             purek::Phase::DescriptionBefore => "description",
             purek::Phase::Register | purek::Phase::Revoke => "authorization",
             purek::Phase::Confirm => "revalidation",
@@ -7016,18 +7109,29 @@ fn record_room_failure<T>(id: u64, operation: &purek::PureKOperation<T>) {
     });
 }
 
-async fn load_renderer(location: &str, cancel: &CancellationToken) -> Operation<Renderer> {
+pub(super) async fn load_renderer(
+    location: &str,
+    reach: Option<Duration>,
+    cancel: &CancellationToken,
+) -> Operation<Renderer> {
     #[cfg(test)]
     if url::Url::parse(location).is_ok_and(|u| u.host_str() == Some("127.0.0.1")) {
         if TEST_NO_LAN.load(Ordering::Acquire) {
             return discovery::diagnostic_fixture::load_offline(location, cancel).await;
         }
-        return discovery::diagnostic_fixture::load(location, cancel).await;
+        return discovery::diagnostic_fixture::load(location, reach, cancel).await;
     }
-    discovery::load_renderer(location, cancel).await
+    discovery::load_renderer(location, reach, cancel).await
 }
 
+/// Asks first whether the receiver can be reached: somebody waits for this.
 pub(super) fn pairing_client(_room: Option<&purek::Room>) -> purek::PureKClient {
+    registered_client(_room).reaching(Some(REACH_LIMIT))
+}
+
+/// Of a receiver that had admitted this Host before. Its recovery has a time
+/// limit of its own and rather waits for one that is slow to answer.
+fn registered_client(_room: Option<&purek::Room>) -> purek::PureKClient {
     #[cfg(test)]
     if _room.is_some_and(|room| matches!(room.description_url().host(), Some(url::Host::Ipv4(ip)) if ip.is_loopback())) {
         return purek::diagnostic_fixture::client();

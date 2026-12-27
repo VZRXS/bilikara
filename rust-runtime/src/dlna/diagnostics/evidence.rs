@@ -100,6 +100,17 @@ struct PairingEvidence {
     confirmation: &'static str,
 }
 
+/// Whether the receiver of a connection could be reached, and what a change of
+/// the network did about it.
+#[derive(Clone, Copy, Default, Serialize)]
+struct ReachEvidence {
+    outcome: Option<crate::dlna::Reach>,
+    elapsed_ms: Option<u64>,
+    /// Attempts that nobody asked for, and why the last of them was made.
+    retries: u32,
+    trigger: Option<crate::native_host::RefreshReason>,
+}
+
 #[derive(Clone, Serialize)]
 pub(crate) struct RoomEvidence {
     pub uri_relation: &'static str,
@@ -115,6 +126,8 @@ pub(super) struct SessionEvidence {
     download_pacing: VecDeque<crate::app_state::native_session::pacing::Record>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pairing: Option<PairingEvidence>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reach: Option<ReachEvidence>,
     #[serde(skip_serializing_if = "Option::is_none")]
     handoff: Option<RoomEvidence>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -171,6 +184,17 @@ impl SessionTrace {
             registration: outcome(purek::Phase::Register),
             confirmation: outcome(purek::Phase::Confirm),
         });
+    }
+    pub(crate) fn reached(&self, (outcome, elapsed): (crate::dlna::Reach, Duration)) {
+        let mut s = self.lock();
+        let reach = s.evidence.reach.get_or_insert_default();
+        reach.outcome = Some(outcome);
+        reach.elapsed_ms = Some(ms(elapsed));
+    }
+    pub(crate) fn network_retry(&self, retries: u32, trigger: crate::native_host::RefreshReason) {
+        let mut s = self.lock();
+        let reach = s.evidence.reach.get_or_insert_default();
+        (reach.retries, reach.trigger) = (retries, Some(trigger));
     }
     pub(crate) fn pairing_rescan(&self, relation: &'static str, blocked: bool) {
         if let Some(pairing) = self.lock().evidence.pairing.as_mut() {

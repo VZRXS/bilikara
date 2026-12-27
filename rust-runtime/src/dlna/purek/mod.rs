@@ -43,6 +43,8 @@ pub enum PureKErrorCode {
     AddressNotAllowed,
     Resolve,
     Route,
+    /// Nothing answers at the address.
+    Unreachable,
     Description,
     MissingRegistrationService,
     AuthorizationRequired,
@@ -63,6 +65,7 @@ impl PureKErrorCode {
             Self::AddressNotAllowed => "cast_purek_address_not_allowed",
             Self::Resolve => "cast_purek_resolve",
             Self::Route => "cast_purek_route",
+            Self::Unreachable => "cast_network",
             Self::Description => "cast_purek_description",
             Self::MissingRegistrationService => "cast_purek_registration_unavailable",
             Self::AuthorizationRequired => "cast_purek_authorization_required",

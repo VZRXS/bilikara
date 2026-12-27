@@ -36,8 +36,9 @@ try{
   assert.deepEqual(s.media_output.file_settings,{av_offset_ms:0,key_shift:0});
   assert.equal(s.media_output.file_applied,null);
   assert.equal(s.media_output.recovery,null);
-  keys(s.cast_connection,'auto_discovery auto_reconnect busy connected room_name room_kind connection_type discovered discovery_hint discovery_outcome error_code error_stage capabilities output phase revision state_epoch waiting_network');
+  keys(s.cast_connection,'auto_discovery auto_reconnect busy connected room_name room_kind connection_type discovered discovery_hint discovery_outcome error_code error_stage network_retry capabilities output phase revision state_epoch waiting_network');
   assert.equal(s.cast_connection.phase,'active');
+  assert.equal(s.cast_connection.network_retry,false);
   assert.equal(s.cast_connection.auto_reconnect,null);
   assert.equal(s.cast_connection.waiting_network,null);
   assert.equal(s.cast_connection.discovery_hint,null);

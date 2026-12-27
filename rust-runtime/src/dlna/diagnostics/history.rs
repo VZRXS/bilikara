@@ -249,6 +249,7 @@ const SESSION_CODES: &[&str] = &[
     "cast_purek_unavailable",
     "cast_track_restore_failed",
     "cast_identity_changed",
+    "cast_network",
     "cast_unavailable",
     "stale_player",
     "cancelled",
@@ -283,7 +284,7 @@ pub(crate) mod vocabulary {
         SoapAction::GetVolume,
         SoapAction::SetVolume,
     ];
-    const STAGES: [Stage; 10] = [
+    const STAGES: [Stage; 11] = [
         Stage::Discovery,
         Stage::SearchBind,
         Stage::NotifyListen,
@@ -291,6 +292,7 @@ pub(crate) mod vocabulary {
         Stage::SearchSend,
         Stage::Advertisement,
         Stage::Route,
+        Stage::Reach,
         Stage::Description,
         Stage::StopUnconfirmed,
         Stage::DeliveryConfirmation,
@@ -306,10 +308,11 @@ pub(crate) mod vocabulary {
         HttpStage::Rejected,
         HttpStage::Disconnect,
     ];
-    const PHASES: [Phase; 7] = [
+    const PHASES: [Phase; 8] = [
         Phase::Parse,
         Phase::Resolve,
         Phase::Route,
+        Phase::Reach,
         Phase::DescriptionBefore,
         Phase::Register,
         Phase::Confirm,
@@ -371,7 +374,7 @@ pub(crate) mod vocabulary {
         Reason::HeaderPreempted,
         Reason::Range,
     ];
-    const PUREK_ERRORS: [PureKErrorCode; 17] = [
+    const PUREK_ERRORS: [PureKErrorCode; 18] = [
         PureKErrorCode::InvalidQr,
         PureKErrorCode::ThirdPartyQr(CastQrVendor::Lebo),
         PureKErrorCode::ThirdPartyQr(CastQrVendor::Youzi),
@@ -380,6 +383,7 @@ pub(crate) mod vocabulary {
         PureKErrorCode::AddressNotAllowed,
         PureKErrorCode::Resolve,
         PureKErrorCode::Route,
+        PureKErrorCode::Unreachable,
         PureKErrorCode::Description,
         PureKErrorCode::MissingRegistrationService,
         PureKErrorCode::AuthorizationRequired,

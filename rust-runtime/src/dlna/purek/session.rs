@@ -4,6 +4,7 @@
 use super::description::{Description, salted};
 use super::*;
 use std::io;
+use std::net::SocketAddrV4;
 
 const SERVICE: &str = "urn:schemas-upnp-org:service:ConnectionManager:1";
 /// The vendor's page puts this behind the address in the code. The description
@@ -21,6 +22,8 @@ pub struct PureKClient {
     /// `None` reads the addresses of this machine whenever they are needed.
     pub(super) interfaces: Option<Vec<Ipv4Addr>>,
     pub(super) timeout: Duration,
+    /// `None` does not ask first whether the receiver can be reached.
+    pub(super) reach: Option<Duration>,
     pub(super) route: fn(Ipv4Addr) -> Result<Ipv4Addr, DlnaError>,
     /// Blocking.
     pub(super) resolve: fn(&str, u16) -> io::Result<Vec<IpAddr>>,
@@ -81,6 +84,7 @@ impl Step {
             phase,
             stage: match phase {
                 Phase::Parse | Phase::Resolve | Phase::Route => Stage::Route,
+                Phase::Reach => Stage::Reach,
                 Phase::DescriptionBefore | Phase::Confirm => Stage::Description,
                 Phase::Register | Phase::Revoke => {
                     Stage::Action(SoapAction::SetDeviceAuthorization)
@@ -161,9 +165,16 @@ impl PureKClient {
             policy: AddressScope::Lan,
             interfaces: None,
             timeout: HTTP_TIMEOUT,
+            reach: None,
             route: discovery::system_route_source,
             resolve: system_resolve,
         }
+    }
+
+    /// Asks first whether the receiver can be reached, for so long at most.
+    pub(crate) fn reaching(mut self, limit: Option<Duration>) -> Self {
+        self.reach = limit;
+        self
     }
 
     /// Reads the code and registers this Host.
@@ -233,6 +244,7 @@ impl PureKClient {
         let room = steps.end(step, room)?;
         let address = self.address(&room, approval, cancel, steps).await?;
         let (link, salt) = self.route(&room, address, steps)?;
+        self.ask_for(&link, cancel, steps).await?;
 
         // A venue admits a phone on its own page. Until it did, the receiver
         // refuses its description, and the token is not sent at all. At home
@@ -402,6 +414,35 @@ impl PureKClient {
             ))
         })();
         steps.end(step, result)
+    }
+
+    /// Ends the connection before a registration or a description is asked of a
+    /// receiver that nothing arrives at.
+    async fn ask_for(
+        &self,
+        link: &Link,
+        cancel: &CancellationToken,
+        steps: &mut Steps,
+    ) -> Result<(), PureKError> {
+        let Some(limit) = self.reach else {
+            return Ok(());
+        };
+        let port = link.location.port_or_known_default().unwrap_or(80);
+        let target = SocketAddrV4::new(link.address, port);
+        let (mut stage, result) = reach(Some(link.local), target, limit, cancel).await;
+        stage.context = steps.context.clone();
+        let result = result.map_err(|cause| PureKError::new(PureKErrorCode::Unreachable, cause));
+        steps.done.push(PhaseResult {
+            schema_version: 1,
+            phase: Phase::Reach,
+            stage,
+            error_code: result.as_ref().err().map(|error| error.code),
+            facts: PhaseFacts {
+                observed_at: Some(Instant::now()),
+                ..PhaseFacts::default()
+            },
+        });
+        result
     }
 
     fn local_source(

@@ -18,6 +18,7 @@ mod handoff;
 mod l1;
 mod machine;
 mod media;
+mod network_retry;
 pub(crate) mod overlay;
 pub(super) mod pipeline;
 mod projection;
@@ -209,6 +210,8 @@ pub(crate) struct State {
     // Sanitized next-compatible code/stage derived from the failed transport operation.
     pub room_failure: Option<(String, &'static str)>,
     pub(super) qr_retry: qr_retry::Retry,
+    /// A receiver that this network does not reach.
+    pub(super) network_retry: network_retry::Slot,
     // Local output failures do not revoke the receiver connection or room lease.
     pub output_failure: Option<(String, &'static str)>,
     /// Nonterminal track-switch result for the current output.
@@ -866,6 +869,7 @@ impl State {
         }
         self.held_output = None;
         self.handoff = Default::default();
+        self.network_retry = Default::default();
         self.reconnect = None;
         // A draining wait must not publish a second local seek for the new owner.
         self.local_handback = (self.phase == Phase::WaitingNetwork).then_some(self.operation);
@@ -1964,8 +1968,6 @@ fn connect(
                 .cast
                 .check_scan(Some(room), session.network.generation())?;
         }
-        let ktv = matches!(&qr, Some(PairingRoom::Prepared(room))
-            if room.kind() == crate::dlna::purek::RoomKind::Ktv);
         let renderer = if qr.is_some() {
             None
         } else {
@@ -1989,48 +1991,62 @@ fn connect(
         if !handoff.ready(app)? {
             return Ok(None);
         }
-        let snapshot = app.native_snapshot(true)?;
         let output = crate::cast_platform::OutputLease::acquire_retained()
             .map_err(|error| ApiError::new(409, error.code(), error.code()))?;
-        app.native().cast.platform_output_id = Some(output.id());
-        app.native().cast.platform_stop_error = None;
-        app.native().cast.network_facts = crate::cast_platform::network_facts();
-        if !app.native().cast.owns_playback
-            || Some(app.native().cast.playback_generation)
-                != snapshot["playback_generation"].as_u64()
-        {
-            app.native().cast.position = local_position(&app.native().cast, &snapshot);
-            app.native().cast.paused = local_paused(&app.native().cast, &snapshot);
-        }
-        app.native().cast.playback_generation =
-            snapshot["playback_generation"].as_u64().unwrap_or(0);
-        app.native().cast.replace(
-            Request::Connect {
-                output,
-                renderer,
-                qr,
-                confirmed: body["address_confirmed"] == true,
-                location: None,
-                assisted: None,
-            },
-            Phase::Connecting,
-        );
-        let cast = &mut app.native().cast;
-        cast.room = None;
-        cast.room_generation += 1;
-        cast.reset_pause_room = body.get("purek_qr").map(|_| cast.room_generation);
-        app.native().cast.room_busy = true;
-        app.native().cast.room_error = None;
-        let cast = &mut app.native().cast;
-        let defer_output = ktv && !cast.owns_playback;
-        cast.owns_playback = snapshot["current_item"].is_object() && !defer_output;
-        cast.output_enabled = !defer_output;
-        app.native().revision += 1;
-        ensure_worker(app, context)?;
+        let confirmed = body["address_confirmed"] == true;
+        admit_chosen(app, context, renderer, qr, output, confirmed)?;
         Ok(Some(
             json!({"accepted":true,"operation_id":app.native().cast.operation}),
         ))
     })
+}
+
+/// Connects to a listed receiver, or with a code that nobody prepared before.
+fn admit_chosen(
+    app: &mut crate::app_state::AppState,
+    context: &Arc<HostContext>,
+    renderer: Option<Box<Renderer>>,
+    qr: Option<PairingRoom>,
+    output: crate::cast_platform::OutputLease,
+    confirmed: bool,
+) -> Result<(), ApiError> {
+    let snapshot = app.native_snapshot(true)?;
+    let scanned = qr.is_some();
+    let ktv = matches!(&qr, Some(PairingRoom::Prepared(room))
+        if room.kind() == crate::dlna::purek::RoomKind::Ktv);
+    app.native().cast.platform_output_id = Some(output.id());
+    app.native().cast.platform_stop_error = None;
+    app.native().cast.network_facts = crate::cast_platform::network_facts();
+    if !app.native().cast.owns_playback
+        || Some(app.native().cast.playback_generation) != snapshot["playback_generation"].as_u64()
+    {
+        app.native().cast.position = local_position(&app.native().cast, &snapshot);
+        app.native().cast.paused = local_paused(&app.native().cast, &snapshot);
+    }
+    app.native().cast.playback_generation = snapshot["playback_generation"].as_u64().unwrap_or(0);
+    app.native().cast.replace(
+        Request::Connect {
+            output,
+            renderer,
+            qr,
+            confirmed,
+            location: None,
+            assisted: None,
+        },
+        Phase::Connecting,
+    );
+    let cast = &mut app.native().cast;
+    cast.room = None;
+    cast.room_generation += 1;
+    cast.reset_pause_room = scanned.then_some(cast.room_generation);
+    app.native().cast.room_busy = true;
+    app.native().cast.room_error = None;
+    let cast = &mut app.native().cast;
+    let defer_output = ktv && !cast.owns_playback;
+    cast.owns_playback = snapshot["current_item"].is_object() && !defer_output;
+    cast.output_enabled = !defer_output;
+    app.native().revision += 1;
+    ensure_worker(app, context)
 }
 
 /// Fixed native callback. Never trust a stale service/notification to stop a
@@ -2343,6 +2359,8 @@ pub(super) fn auto_discover(context: &Arc<HostContext>) -> Result<(), ApiError> 
             || state.room.is_some()
             || state.pending.is_some()
             || state.phase != Phase::Idle
+            // A search would forget the receiver that the next network may reach.
+            || state.awaits_network()
         {
             return Ok(());
         }

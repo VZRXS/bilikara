@@ -59,6 +59,10 @@ therefore goes out once, and its answer decides nothing.
 milliseconds, and TCP sends a lost first packet again after one second (RFC 6298, 2.1), so one loss is
 covered. Longer than that, a person takes the press on Disconnect for lost.
 
+**A connection without a request.** Before the first request the Host opens one TCP connection to the
+receiver and closes it again, to learn within two seconds whether this network leads there. The vendor's page
+does not do that. A server has to take a client that leaves without a word, but no real receiver has shown it.
+
 **An address with a path.** The registration and `description.xml` both lie below it, because the vendor's
 page puts its path behind the whole address. For a receiver that discovery found there is no such address:
 its description is read where it was found, and the registration goes to the root.

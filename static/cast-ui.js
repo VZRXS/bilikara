@@ -23,6 +23,8 @@
       "cast_network_wait_expired"].includes(cast().error_code);
   const switching = () => ["scanning","connecting","searching","restoring"].includes(state.data?.network?.switch?.phase);
   const castWorking=()=>Boolean(cast().busy||["connecting","discovering"].includes(cast().phase)||cast().phase==="recovering"&&!canReconnectFresh());
+  // A receiver that could not be reached is tried again on another network.
+  const retriesLater=()=>snapshot?.network_retry===true;
   // Whether the list ends with Cancel. The wait for a network has its own
   // Disconnect, and an assisted check ends with its session.
   const listCancels=()=>!waitingForNetwork()&&assistance.session?.status!=="connecting"&&
@@ -856,6 +858,10 @@
       showSentence("cast-error",opened);storedShown=!actionError;
     }
     else if(storedShown){showSentence("cast-error",false);storedShown=false;}
+    // Its Cancel stands beside it: searching stays one press away.
+    const later=byId("cast-network-retry"),gives=byId("cast-network-retry-cancel"),waits=retriesLater()&&(!pending||actions.has(gives));
+    later.parentElement.hidden=!waits;text(later,waits?t("cast.networkRetry"):"");
+    gives.disabled=actions.has(gives);text(gives,t(gives.disabled?"cast.working":"common.cancel"));
     byId("ktv-host-local-scan").hidden=!mobile||!scanning;
     scanner.setDisabled(pending||waitBlocked);
     byId("ktv-host-authorization").hidden=connected||home||!officialUrl&&!candidateKey();
@@ -958,8 +964,9 @@
       if(!wasOpen||opened)showError(error);
     }
     finally{actions.delete(button);pending=foregroundPending();button.disabled=disabled;button.removeAttribute("aria-busy");paint();if(resting===button)resting=null;syncPresentation();
-      if(focused&&opened&&document.activeElement===document.body)
-        [button,...(rowActions().includes(button)?rowActions():[])].find(node=>node.getClientRects().length&&!node.disabled)?.focus({preventScroll:true});}
+      // A button that is gone can hold the focus until the next frame.
+      if(focused&&opened&&(document.activeElement===document.body||!document.activeElement?.getClientRects().length))
+        [button,...([...rowActions(),byId("cast-network-retry-cancel")].includes(button)?rowActions():[])].find(node=>node.getClientRects().length&&!node.disabled)?.focus({preventScroll:true});}
   }
   // The dialog opens where a device was looked for last time.
   const VIEW_KEY="bilikara.cast.view";
@@ -1152,12 +1159,13 @@
     else await setDeviceMode(device_key,choice.mode);
     offerSafer(null);
   }).then(()=>{if(!safer&&[document.body,byId("cast-safer-apply")].includes(document.activeElement))byId("cast-mark-problem").focus({preventScroll:true});}));
-  function cancelCastOperation() {
+  function cancelCastOperation(button=byId("cast-cancel-operation")) {
     const scan=discovering()||switching()&&cast().phase==="idle";
-    return action(byId("cast-cancel-operation"), () => castAction("disconnect",
+    return action(button, () => castAction("disconnect",
       scan?{discovery_operation_id:cast().operation_id}:{}), {cancel:true});
   }
   byId("cast-cancel-operation").addEventListener("click", () => void cancelCastOperation());
+  byId("cast-network-retry-cancel").addEventListener("click", event => void cancelCastOperation(event.currentTarget));
   byId("cast-wait-reconnect").addEventListener("click", event => void action(event.currentTarget, () => castAction("retry-now")));
   byId("cast-wait-disconnect").addEventListener("click", event => void action(event.currentTarget, () => castAction("disconnect"), {cancel:true}));
   byId("cast-download-pacing-toggle").addEventListener("change", event => void setPacing(event.currentTarget));

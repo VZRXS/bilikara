@@ -127,11 +127,12 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
 /* Receiver controls inside the shared Scan/Manage surface. */
 .cast-receivers {display:grid;gap:12px;min-width:0;}
 /* The state of the list on the left, its one action on the right. */
-.cast-receivers > .cast-room-line {min-height:32px;flex-wrap:nowrap;}
+:is(.cast-receivers > .cast-room-line, .cast-network-retry) {min-height:32px;flex-wrap:nowrap;}
 /* Its pill reaches past its 32px for touch, and the scrolling list cuts what leaves the row. */
-@media (pointer: coarse) { .cast-receivers > .cast-room-line {min-height:44px;} }
-.cast-receivers > .cast-room-line > :is(h3, p) {flex:1 1 0;min-width:0;margin:0;font-size:var(--text-help);line-height:var(--text-help-line);font-weight:400;color:var(--muted);text-align:start;}
-.cast-receivers > .cast-room-line > :is(h3, p)[hidden] {display:none;}
+@media (pointer: coarse) { :is(.cast-receivers > .cast-room-line, .cast-network-retry) {min-height:44px;} }
+:is(.cast-receivers > .cast-room-line, .cast-network-retry) > :is(h3, p) {flex:1 1 0;min-width:0;margin:0;font-size:var(--text-help);line-height:var(--text-help-line);font-weight:400;color:var(--muted);text-align:start;}
+:is(.cast-receivers > .cast-room-line, .cast-network-retry) > :is(h3, p)[hidden] {display:none;}
+.cast-network-retry {--panel-header-control-offset:0px;}
 /* Help at the end of a sentence: its target is higher than the line and must not stretch it. */
 .cast-network-info {height:var(--text-help-line);margin-inline-start:var(--info-gap);vertical-align:top;}
 .cast-network-info[hidden] {display:none;}

@@ -12,7 +12,7 @@ use dlna_policy::{device_udn, local_url, own_address, pick_source, read_descript
 use scan::{Options, discover_on};
 use search::SEARCH_WINDOW;
 use std::collections::{HashMap, HashSet};
-use std::net::UdpSocket as StdUdpSocket;
+use std::net::{SocketAddrV4, UdpSocket as StdUdpSocket};
 
 #[cfg(test)]
 #[path = "diagnostics/loopback_discovery.rs"]
@@ -95,15 +95,39 @@ pub(super) fn system_route_source(target: Ipv4Addr) -> Result<Ipv4Addr, DlnaErro
     }
 }
 
+/// How long a receiver may take.
+#[derive(Clone, Copy)]
+struct Limits {
+    /// To be reached at all; without it nothing asks for that first.
+    reach: Option<Duration>,
+    answer: Duration,
+}
+impl From<Duration> for Limits {
+    fn from(answer: Duration) -> Self {
+        Self {
+            reach: None,
+            answer,
+        }
+    }
+}
+
 /// Manual description URL fallback uses the same policy and route validation.
-pub async fn load_renderer(location: &str, cancel: &CancellationToken) -> Operation<Renderer> {
+pub async fn load_renderer(
+    location: &str,
+    reach: Option<Duration>,
+    cancel: &CancellationToken,
+) -> Operation<Renderer> {
+    let limits = Limits {
+        reach,
+        answer: HTTP_TIMEOUT,
+    };
     load_on(
         location,
         "",
         "",
         &local_ipv4(AddressScope::Lan),
         AddressScope::Lan,
-        HTTP_TIMEOUT,
+        limits,
         cancel,
     )
     .await
@@ -115,9 +139,10 @@ async fn load_on(
     server: &str,
     interfaces: &[Ipv4Addr],
     policy: AddressScope,
-    timeout: Duration,
+    limits: impl Into<Limits>,
     cancel: &CancellationToken,
 ) -> Operation<Renderer> {
+    let limits = limits.into();
     let since = Instant::now();
     let mut context = DeviceContext::new(DiscoverySource::Manual, location, usn, server);
     let route = if cancel.is_cancelled() {
@@ -125,19 +150,29 @@ async fn load_on(
     } else {
         local_url(location, policy)
             .map_err(DlnaError::from)
-            .and_then(|(_, address)| {
-                choose_source(
+            .and_then(|(url, address)| {
+                let local = choose_source(
                     address,
                     None,
                     interfaces,
                     policy,
                     system_route_source,
                     &mut context,
-                )
+                )?;
+                let port = url.port_or_known_default().unwrap_or(80);
+                Ok((local, SocketAddrV4::new(address, port)))
             })
     };
-    let stages = vec![StageResult::new(Stage::Route, since, None, &route).for_device(&context)];
-    let local = match route {
+    let mut stages = vec![StageResult::new(Stage::Route, since, None, &route).for_device(&context)];
+    let way = match (route, limits.reach) {
+        (Ok((local, target)), Some(limit)) => {
+            let (step, reached) = reach(Some(local), target, limit, cancel).await;
+            stages.push(step.for_device(&context));
+            reached.map(|()| local)
+        }
+        (route, _) => route.map(|(local, _)| local),
+    };
+    let local = match way {
         Ok(local) => local,
         Err(error) => {
             return Operation {
@@ -155,7 +190,8 @@ async fn load_on(
         context,
         attempt: 1,
     };
-    let mut operation = load_description(http_client(local, timeout), input, policy, cancel).await;
+    let client = http_client(local, limits.answer);
+    let mut operation = load_description(client, input, policy, cancel).await;
     operation.stages.splice(0..0, stages);
     operation
 }

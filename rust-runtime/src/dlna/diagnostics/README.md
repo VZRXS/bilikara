@@ -159,6 +159,11 @@ The first matching row wins. A confirmed `receiver_end` comes before all of them
 - Request observations that the caller does not supply stay null. The requested ranges,
   concurrent GETs, jumps and a 10-second byte timeline of each endpoint are in
   `session_evidence.http`, up to 512 records each.
+- `session_evidence.reach` is about the bare connection before the first request:
+  `outcome` (`answered`, `refused`, `silent`, `no_route` or `unknown`) and `elapsed_ms` of
+  the last one, `retries` that a change of the network caused, and the `trigger` of the
+  last. The stages are `reach`, or `purek_reach` with a scanned code; a refusal is
+  `ignored` there, because the connection goes on.
 - A sink counts as MPEG-TS for `video/mp2t`, `video/vnd.dlna.mpeg-tts`,
   `video/x-mpegts`, `video/mpeg_ts`, `video/mpegts` and `video/mpeg-ts`, in any case.
   `video/mpeg` and `video/x-mpeg` also denote program streams, so they count only with a

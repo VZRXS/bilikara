@@ -507,6 +507,8 @@ mod background;
 mod endpoint;
 #[path = "tests/live_pause.rs"]
 mod live_pause;
+#[path = "tests/network_retry.rs"]
+mod network_retry;
 #[path = "tests/pipeline_faults.rs"]
 mod pipeline_faults;
 #[path = "tests/show_control.rs"]
@@ -662,6 +664,9 @@ struct ReceiverState {
     echo_once_after: Option<usize>,
     gated: bool,
     gate_confirmation: bool,
+    /// Connections without a request, and descriptions that were asked for.
+    knocks: usize,
+    descriptions: usize,
     releases: usize,
     bytes: u64,
 }
@@ -798,6 +803,8 @@ impl Receiver {
             gated: false,
             gate_confirmation: false,
             releases: 0,
+            knocks: 0,
+            descriptions: 0,
             bytes: 0,
         }));
         let stop = Arc::new(AtomicBool::new(false));
@@ -846,6 +853,11 @@ impl Receiver {
                             break;
                         }
                     }
+                }
+                if data.is_empty() {
+                    // Somebody only wanted to know whether it can be reached.
+                    shared.lock().unwrap().knocks += 1;
+                    continue;
                 }
                 let raw = String::from_utf8_lossy(&data);
                 let action = raw
@@ -1337,6 +1349,7 @@ impl Receiver {
                         )
                     }
                 } else if state.gated {
+                    state.descriptions += 1;
                     (204, String::new())
                 } else if state
                     .description_resource
@@ -1344,6 +1357,7 @@ impl Receiver {
                 {
                     (404, String::new())
                 } else {
+                    state.descriptions += 1;
                     let rendering = if state.volume_service {
                         "<service><serviceType>urn:schemas-upnp-org:service:RenderingControl:1</serviceType><controlURL>/rendering</controlURL></service>"
                     } else {
