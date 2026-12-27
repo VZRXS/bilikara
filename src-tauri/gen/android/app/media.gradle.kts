@@ -42,7 +42,8 @@ val prepareMedia = tasks.register("prepareBilikaraMedia") {
     inputs.dir(mediaRoot.resolve("xtask/src"))
     inputs.files(mediaRoot.resolve("xtask/Cargo.toml"), mediaRoot.resolve("xtask/Cargo.lock"),
         mediaRoot.resolve("rust-toolchain.toml"), mediaRoot.resolve("LICENSE"), mediaRoot.resolve("NOTICE"),
-        mediaRoot.resolve("THIRD_PARTY_NOTICES.md"), mediaRoot.resolve("third_party/bilikara-MIT-LICENSE.txt"))
+        mediaRoot.resolve("THIRD_PARTY_NOTICES.md"), mediaRoot.resolve("third_party/bilikara-MIT-LICENSE.txt"),
+        mediaRoot.resolve("third_party/rust-crates-LICENSES.txt"), mediaRoot.resolve("third_party/SourceHanSans-LICENSE.txt"))
     inputs.property("abis", mediaAbis.joinToString(","))
     inputs.file(mediaNdk.map { it.file("source.properties") })
     mediaSource?.let { inputs.dir(it) }

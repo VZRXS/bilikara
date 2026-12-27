@@ -34,7 +34,7 @@ test('actual Android companion, ELF closure, C cache reuse and failure preserve 
   const assets=path.join(out,'assets/bilikara-media/arm64-v8a');
   assert.match(readFileSync(path.join(assets,'licenses/Signalsmith-Stretch.txt'),'utf8'),/Permission is hereby granted/);
   assert.equal(info.signalsmith,true);
-  assert.equal(existsSync(path.join(assets,'source-kit.zip')),false,'source kit must stay outside APK assets');
+  assert.equal(existsSync(path.join(assets,'bilikara-third-party-sources.zip')),false,'source kit must stay outside APK assets');
   const kitBytes=readFileSync(path.join(out,'sources',info.source_kit));
   assert.equal(info.source_kit_sha256,createHash('sha256').update(kitBytes).digest('hex'));
   const kit=zipEntries(kitBytes);
@@ -47,7 +47,7 @@ test('actual Android companion, ELF closure, C cache reuse and failure preserve 
   assert.equal(createHash('sha256').update(sourceArchive).digest('hex'),'cf38e0e28c7e5605942c4a77755349b0145804a397af37eb1fb4c77cb237f635');
   for(const name of ['media-libav/stretch.cpp','media-libav/live_audio.c','media-libav/signalsmith/LICENSE.txt',
     'media-libav/cast_mux.c','media-libav/cast_audio.c','media-libav/CAST_MUX.md',
-    'xtask/src/android_libav.rs','xtask/Cargo.lock','NOTICE','THIRD_PARTY_NOTICES.md','third_party/bilikara-MIT-LICENSE.txt','REBUILD-ANDROID.md','records/config.h'])assert.ok(kit.has(name),name);
+    'xtask/src/android_libav.rs','xtask/Cargo.lock','NOTICE','THIRD_PARTY_NOTICES.md','third_party/bilikara-MIT-LICENSE.txt','third_party/rust-crates-LICENSES.txt','third_party/SourceHanSans-LICENSE.txt','REBUILD.md','records/config.h'])assert.ok(kit.has(name),name);
   const before=inventory(path.join(cache,info.c_cache_key));
   result=await run(common);assert.equal(result.status,0,result.stdout+result.stderr);assert.match(result.stdout,/C cache hit:/);
   assert.deepEqual(inventory(path.join(cache,info.c_cache_key)),before,'companion rebuilding cannot mutate upstream C cache');

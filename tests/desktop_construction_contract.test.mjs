@@ -88,7 +88,7 @@ preparation('prepared inputs work for debug and explicit release; BBDown on PATH
     const { output, commands } = await c.checkPreparation({ BILIKARA_LIBAV_PREFIX: prefix, TAURI_ENV_DEBUG: debug, BILIKARA_BBDOWN_VERSION: '1.6.3' });
     assert.equal(commands[0].includes('--release'), debug !== 'true');
     assert.equal(json(path.join(output, '_internal/native-desktop.json')).development, debug === 'true');
-    assert.ok(existsSync(path.join(output, 'license/THIRD_PARTY_SOURCES/xtask/Cargo.toml')));
+    assert.equal(existsSync(path.join(output, 'license/THIRD_PARTY_SOURCES')), false, 'the source kit stands beside the packages');
     const old = path.join(output, `_internal/vendor/BBDown${suffix}`);
     if (process.platform === 'linux') assert.equal(existsSync(old), false);
     else assert.equal(readFileSync(old, 'utf8'), v08UpdateMark, 'a mark for old updaters, never the tool');
@@ -172,7 +172,8 @@ release('full entry builds release Host/updater and shell once with complete com
   const resources = path.join(c.product, process.platform === 'darwin' ? 'Contents/Resources' : '_internal');
   assert.equal(json(path.join(resources, 'native-desktop.json')).development, false);
   const docs = process.platform === 'darwin' ? path.join(resources, 'license') : path.join(c.product, 'license');
-  for (const name of ['ffmpeg-9.0.1.tar.xz', 'xtask/Cargo.toml']) assert.ok(existsSync(path.join(docs, 'THIRD_PARTY_SOURCES', name)));
+  assert.equal(existsSync(path.join(docs, 'THIRD_PARTY_SOURCES')), false);
+  assert.match(readFileSync(path.join(docs, 'THIRD_PARTY_LICENSES/libav-source.txt'), 'utf8'), /bilikara-third-party-sources\.zip\n- Download page with that file/);
   assert.equal(existsSync(path.join(resources, 'static/vendor')), false);
 });
 

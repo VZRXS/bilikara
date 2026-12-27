@@ -33,6 +33,7 @@ const HOST = {
   'developer-tag-reset-modal': [reveal('developer-tag-reset-modal'), '#developer-tag-reset-modal .selection-modal-card'],
   'user-sync-dialog': [modal('user-sync-dialog'), '#user-sync-dialog'],
   'remote-names-prompt': [modal('remote-names-prompt'), '#remote-names-prompt'],
+  'licenses-dialog': [press('#licenses-button'), '#licenses-dialog'],
   // The bridge-owned script of the App binds this one; see android_remote_mode and ios_remote_mode.
   'android-remote-dialog': [modal('android-remote-dialog'), null],
   'cast-recovery-dialog': [`state.data.media_output = {...state.data.media_output, recovery: {id: 1, phase: 'recovering', remaining_ms: 9000}}; fetchState = async () => {}; state.eventSource?.close(); BilikaraCastRecovery.open(state.data.media_output.recovery)`, '#cast-recovery-dialog'],

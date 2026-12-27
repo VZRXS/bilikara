@@ -157,13 +157,14 @@ test('licenses, pinned source notices and rebuild materials reject missing or co
     [base + 'licenses/libav/COPYING.LGPLv2.1']: 'LGPL', [base + 'licenses/libav/LICENSE.md']: 'License',
     [base + 'licenses/LICENSE']: 'Apache-2.0', [base + 'licenses/NOTICE']: 'bilikara',
     [base + 'licenses/THIRD_PARTY_NOTICES.md']: 'Notices', [base + 'licenses/bilikara-MIT-LICENSE.txt']: 'MIT',
+    [base + 'licenses/rust-crates-LICENSES.txt']: 'crates', [base + 'licenses/SourceHanSans-LICENSE.txt']: 'OFL',
     [base + 'licenses/Signalsmith-Stretch.txt']: 'MIT', [base + 'licenses/Signalsmith-Linear.txt']: 'MIT',
     [base + 'licenses/Android-NDK-NOTICE.txt']: 'NDK',
-    [base + 'build-info.json']: JSON.stringify({ schema_version: 1, ndk: '27.0.12077973', signalsmith: true, abi: 'arm64-v8a', ffmpeg: '9.0.1', source_kit: 'bilikara-android-libav-9.0.1-arm64-v8a-source-kit.zip' }),
+    [base + 'build-info.json']: JSON.stringify({ schema_version: 1, ndk: '27.0.12077973', signalsmith: true, abi: 'arm64-v8a', ffmpeg: '9.0.1', source_kit: 'bilikara-third-party-sources.zip' }),
     [base + 'licenses/libav-source.txt']: 'FFmpeg 9.0.1 LGPL-2.1 Source SHA-256: Signing fingerprint: Configuration:',
   };
   assert.throws(() => verifyLicenses(zipReader(zip(files)), 'arm64-v8a', 'absent.zip'), /source-location/);
-  const kit = path.join(directory, 'bilikara-android-libav-9.0.1-arm64-v8a-source-kit.zip');
+  const kit = path.join(directory, 'bilikara-third-party-sources.zip');
   files[base + 'licenses/libav-source.txt'] = `FFmpeg 9.0.1 LGPL-2.1
 Source SHA-256: cf38e0e28c7e5605942c4a77755349b0145804a397af37eb1fb4c77cb237f635
 Signing fingerprint: FCF986EA15E6E293A5644F10B4322F04D67658D8
@@ -172,19 +173,19 @@ Corresponding source: ${path.basename(kit)}
 Distributed separately alongside this APK`;
   const materials = Object.fromEntries(['source/ffmpeg-9.0.1.tar.xz', 'source/ffmpeg-9.0.1.tar.xz.asc', 'source/ffmpeg-devel.asc',
     'licenses/COPYING.LGPLv2.1', 'records/config.h', 'media-libav/probe.c', 'xtask/src/android_libav.rs',
-    'xtask/Cargo.toml', 'xtask/Cargo.lock', 'rust-toolchain.toml', 'REBUILD-ANDROID.md',
+    'xtask/Cargo.toml', 'xtask/Cargo.lock', 'rust-toolchain.toml', 'REBUILD.md',
     'media-libav/stretch.cpp', 'media-libav/live_audio.c', 'media-libav/live_ts.c',
     'media-libav/signalsmith/LICENSE.txt', 'media-libav/signalsmith/signalsmith-linear/LICENSE.txt'].map(name => [name, 'corrupt source fixture']));
   writeFileSync(kit, zip(materials));
   files[base + 'build-info.json'] = JSON.stringify({...JSON.parse(files[base + 'build-info.json']), source_kit_sha256:createHash('sha256').update(readFileSync(kit)).digest('hex')});
   assert.throws(() => verifyLicenses(zipReader(zip(files)), 'arm64-v8a', kit), /archive SHA-256 mismatch/);
-  delete materials['REBUILD-ANDROID.md'];
+  delete materials['REBUILD.md'];
   writeFileSync(kit, zip(materials));
   files[base + 'build-info.json'] = JSON.stringify({...JSON.parse(files[base + 'build-info.json']), source_kit_sha256:createHash('sha256').update(readFileSync(kit)).digest('hex')});
   assert.throws(() => verifyLicenses(zipReader(zip(files)), 'arm64-v8a', kit), /missing ZIP payload/);
-  files['assets/source-kit.zip'] = 'source must not be in APK';
+  files['assets/bilikara-third-party-sources.zip'] = 'source must not be in APK';
   assert.throws(() => verifyLicenses(zipReader(zip(files)), 'arm64-v8a', kit), /separately from APK/);
-  delete files['assets/source-kit.zip'];
+  delete files['assets/bilikara-third-party-sources.zip'];
   delete files[base + 'licenses/libav/LICENSE.md'];
   assert.throws(() => verifyLicenses(zipReader(zip(files)), 'arm64-v8a', 'absent.zip'), /missing ZIP payload/);
 });

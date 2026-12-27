@@ -49,6 +49,9 @@ package_dir="$build_dir/package"
 printf '%s  %s\n' "$ARIA2_SOURCE_SHA256" "$source_archive" \
   | /usr/bin/shasum -a 256 -c -
 /usr/bin/tar -xf "$source_archive" -C "$build_dir"
+# The GPL wants the source at the place from which the program is offered.
+mkdir -p "$output_dir"
+/bin/cp "$source_archive" "$output_dir/"
 
 export MACOSX_DEPLOYMENT_TARGET="11.0"
 export COPYFILE_DISABLE="1"

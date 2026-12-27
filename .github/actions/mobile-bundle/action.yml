@@ -184,7 +184,7 @@ runs:
         cargo run --manifest-path xtask/Cargo.toml --locked --target host-tuple -- android-libav --ndk "$NDK_HOME" --abi arm64-v8a --out "$media" --cache "$BILIKARA_ANDROID_LIBAV_CACHE"
         node scripts/android_media_check.mjs --media-output "$media" \
           --readelf "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" \
-          --source-kit "$media/sources/bilikara-android-libav-9.0.1-arm64-v8a-source-kit.zip"
+          --source-kit "$media/sources/bilikara-third-party-sources.zip"
 
     - name: Resolve APK and prepare signing
       if: inputs.platform == 'Android'
@@ -249,7 +249,7 @@ runs:
         mapfile -t apks < <(find src-tauri/gen/android/app/build/outputs/apk -type f -name "*release.apk")
         test "${#apks[@]}" = 1
         apk="$(realpath "${apks[0]}")"
-        kit="$GITHUB_WORKSPACE/src-tauri/gen/android/app/build/generated/bilikara-media/arm64-v8a/sources/bilikara-android-libav-9.0.1-arm64-v8a-source-kit.zip"
+        kit="$GITHUB_WORKSPACE/src-tauri/gen/android/app/build/generated/bilikara-media/arm64-v8a/sources/bilikara-third-party-sources.zip"
         # Package gates run before signature inspection. Sample B is required
         # (default bilikara.includeCastSamples=true); the kit is bound by SHA-256.
         node scripts/android_media_check.mjs --apk "$apk" \
@@ -267,7 +267,7 @@ runs:
         "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 -v 4 "${apks[0]}"
         cp "${apks[0]}" "$APK_NAME"
         printf '%s\n' 'Android media: six libraries (five media plus the pinned NDK libc++_shared RELRO exception) verified before signature inspection.' \
-          'Corresponding source: bilikara-android-libav-9.0.1-arm64-v8a-source-kit.zip (unarchived artifact of the same name), bound by build-info source_kit_sha256; releases publish it beside the APK.' \
+          'Corresponding source: bilikara-third-party-sources.zip (unarchived artifact of the same name), bound by build-info source_kit_sha256; releases publish it beside the APK.' \
           'Sample B is required: CI never passes the Gradle sample opt-out.'
 
     - name: Upload APK test artifact
@@ -279,14 +279,14 @@ runs:
         if-no-files-found: error
         retention-days: 7
 
-    - name: Upload corresponding Android libav source kit
+    - name: Upload the source kit of all packages
       if: inputs.platform == 'Android'
       uses: actions/upload-artifact@v7
       with:
-        # Unarchived, so the artifact is the exact kit file the APK notice binds
-        # by name and SHA-256. Release collection publishes it beside the APK as
-        # the LGPL corresponding source (scripts/ci_release.mjs ANDROID_SOURCE_KIT).
-        path: src-tauri/gen/android/app/build/generated/bilikara-media/arm64-v8a/sources/bilikara-android-libav-9.0.1-arm64-v8a-source-kit.zip
+        # Unarchived, so the artifact is the exact file that every package names and
+        # the APK binds by SHA-256. A release publishes it beside the packages as their
+        # LGPL corresponding source (scripts/ci_release.mjs SOURCE_KIT).
+        path: src-tauri/gen/android/app/build/generated/bilikara-media/arm64-v8a/sources/bilikara-third-party-sources.zip
         archive: false
         if-no-files-found: error
         retention-days: 7

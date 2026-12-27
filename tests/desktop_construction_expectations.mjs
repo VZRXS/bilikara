@@ -131,28 +131,13 @@ export function expectedPackage(fixture, environment, { development, prefix, mac
       ['schema_version', 'kind', 'version', 'target', 'runtime_files', 'build_run', 'build_attempt'].filter(key => key in data).map(key => [key, data[key]])) });
     if (macosApp) link(`${vendor}/ffmpeg-runtime.json`, '../Resources/vendor/ffmpeg-runtime.json');
     tree(path.join(prefix, 'licenses'), `${docs}/THIRD_PARTY_LICENSES/libav`);
-    for (const name of readdirSync(path.join(prefix, 'source'))) {
-      if (process.platform !== 'win32' || path.extname(name).toLowerCase() === '.asc') copy(path.join(prefix, 'source', name), `${docs}/THIRD_PARTY_SOURCES/${name}`);
-    }
-    const recipes = process.platform === 'win32' ? ['build-windows.sh', 'build-windows-libraries.sh', 'prepare-windows.ps1'] : ['build-posix.sh', 'build-posix-libraries.sh'];
-    for (const name of ['probe.h', 'probe.c', 'pcm.c', 'remux.c', 'live_ts.c', 'live_audio.c', 'composite.c', 'composite_blur.h', 'composite_gpu.h', 'composite_d3d11.c', 'composite_metal.m', 'cast_mux.c', 'cast_audio.c', 'ear_audio.c', 'EAR_AUDIO.md', 'CAST_MUX.md', 'stretch.cpp', 'test_shim.c', 'test_l2.c', 'test_metal.c', 'cast-exports.txt', 'windows_io.h', 'xtask.sh', 'REBUILD.md', 'fixtures/synthetic.h264', ...recipes]) {
-      copy(path.join(root, 'media-libav', name), `${docs}/THIRD_PARTY_SOURCES/media-libav/${name}`);
-    }
-    tree(path.join(root, 'media-libav/signalsmith'), `${docs}/THIRD_PARTY_SOURCES/media-libav/signalsmith`);
-    for (const name of ['Cargo.toml', 'Cargo.lock']) copy(path.join(root, 'xtask', name), `${docs}/THIRD_PARTY_SOURCES/xtask/${name}`);
-    tree(path.join(root, 'xtask/src'), `${docs}/THIRD_PARTY_SOURCES/xtask/src`);
-    for (const name of ['LICENSE', 'NOTICE']) copy(path.join(root, name), `${docs}/THIRD_PARTY_SOURCES/xtask/${name}`);
-    copy(path.join(root, 'rust-toolchain.toml'), `${docs}/THIRD_PARTY_SOURCES/rust-toolchain.toml`);
-    copy(path.join(root, 'third_party/BBDown-LICENSE.txt'), `${docs}/THIRD_PARTY_SOURCES/third_party/BBDown-LICENSE.txt`);
-    for (const name of ['bilikara-MIT-LICENSE.txt', 'ebur128-LICENSE.txt']) copy(path.join(root, 'third_party', name), `${docs}/THIRD_PARTY_SOURCES/third_party/${name}`);
   }
   if (compliance) {
     for (const name of ['LICENSE', 'NOTICE', 'LEGAL.md', 'THIRD_PARTY_NOTICES.md']) copy(path.join(root, name), `${docs}/${name}`);
     const licenses = `${docs}/THIRD_PARTY_LICENSES`;
     // DEPRECATED (v0.9): BBDown license/version/source records are not packaged.
     // copy(path.join(root, 'third_party/BBDown-LICENSE.txt'), `${licenses}/BBDown-LICENSE.txt`);
-    for (const name of ['bilikara-MIT-LICENSE.txt', 'ebur128-LICENSE.txt']) copy(path.join(root, 'third_party', name), `${licenses}/${name}`);
-    copy(environment.BILIKARA_FFMPEG_SOURCE_ARCHIVE, `${docs}/THIRD_PARTY_SOURCES/ffmpeg-9.0.1.tar.xz`);
+    for (const name of ['bilikara-MIT-LICENSE.txt', 'ebur128-LICENSE.txt', 'rust-crates-LICENSES.txt', 'SourceHanSans-LICENSE.txt']) copy(path.join(root, 'third_party', name), `${licenses}/${name}`);
     // text(`${licenses}/bbdown-version.txt`, `${(environment.XTASK_FIXTURE_TOOL_VERSION || 'BBDown 1.6.3').replace(/\r\n|\r/g, '\n')}\n`);
     text(`${licenses}/libav-source.txt`, 'FFmpeg libraries (libav) redistribution notes\n\n'
       + 'This native product uses dynamically loaded libraries from the FFmpeg project.\n'
@@ -160,8 +145,8 @@ export function expectedPackage(fixture, environment, { development, prefix, mac
       + 'programs, GPL and nonfree components; see libav/COPYING.LGPLv2.1 and libav/LICENSE.md.\n\n'
       + '- FFmpeg library version: 9.0.1\n- Official source URL: https://ffmpeg.org/releases/ffmpeg-9.0.1.tar.xz\n'
       + `- Source SHA-256: ${environment.BILIKARA_FFMPEG_SOURCE_SHA256}\n`
-      + '- Exact source archive: ../THIRD_PARTY_SOURCES/ffmpeg-9.0.1.tar.xz\n'
-      + '- Build scripts and companion source: ../THIRD_PARTY_SOURCES/media-libav/\n'
+      + '- Exact source archive, build scripts and companion source: bilikara-third-party-sources.zip\n'
+      + '- Download page with that file: https://github.com/VZRXS/bilikara/releases\n'
       + '- Upstream legal information: https://ffmpeg.org/legal.html\n');
     // let toolPath = realpathSync(tool);
     // if (toolPath.startsWith('\\\\?\\UNC\\')) toolPath = `\\\\${toolPath.slice(8)}`;

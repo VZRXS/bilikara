@@ -1,6 +1,5 @@
 """Parse the actual packaged iOS overrides, independently of YAML/source checks."""
 import hashlib
-import io
 import plistlib
 import re
 import struct
@@ -62,7 +61,7 @@ class IosCastPackagingTests(unittest.TestCase):
     # Synthetic Mach-O and source bytes exercise the package gate. Apple CI
     # still supplies a real binary, objdump, original source and signature.
     def verify_fixture(self, *, signed=False, expects_signed=False, dependency=None,
-                       omit_export=False, tamper_kit=False, omit_encoder=False):
+                       omit_export=False, omit_source=False, embed_kit=False, omit_encoder=False):
         def load_command(kind, name):
             body = name.encode() + b"\0"
             body += b"\0" * ((-len(body)) % 8)
@@ -79,20 +78,10 @@ class IosCastPackagingTests(unittest.TestCase):
                              sum(map(len, commands)), 0, 0) + b"".join(commands)
         source = b"fixture original source"
         source_sha = hashlib.sha256(source).hexdigest()
-        kit = io.BytesIO()
-        with zipfile.ZipFile(kit, 'w') as archive:
-            archive.writestr('source/ffmpeg-9.0.1.tar.xz', source)
-            for name in ('source/ffmpeg-9.0.1.tar.xz.asc', 'source/ffmpeg-devel.asc', 'records/config.h',
-                         'media-libav/probe.c', 'media-libav/cast_mux.c', 'media-libav/live_audio.c',
-                         'media-libav/stretch.cpp', 'media-libav/signalsmith/sources.json',
-                         'media-libav/build-ios-cast.sh', 'media-libav/cast-exports.txt', 'xtask/src/ios_libav.rs',
-                         'xtask/src/mobile_libav.rs', 'xtask/Cargo.lock', 'REBUILD-IOS.md'):
-                archive.writestr(name, 'fixture')
-            features = ['H264_DECODER', 'MOV_DEMUXER', 'MPEGTS_MUXER', 'FLAC_DECODER',
-                        'H264_VIDEOTOOLBOX_ENCODER', 'MPEG2VIDEO_ENCODER']
-            if not omit_encoder:
-                features.append('AAC_ENCODER')
-            archive.writestr('records/config_components.h', '\n'.join(f'#define CONFIG_{name} 1' for name in features))
+        features = ['H264_DECODER', 'MOV_DEMUXER', 'MPEGTS_MUXER', 'FLAC_DECODER',
+                    'H264_VIDEOTOOLBOX_ENCODER', 'MPEG2VIDEO_ENCODER']
+        if not omit_encoder:
+            features.append('AAC_ENCODER')
         framework = 'Payload/bilikara.app/' + ipa_verifier.CAST_FRAMEWORK
         symbols = sorted(ipa_verifier.CAST_EXPORTS - ({'_bm_live_l1_v1'} if omit_export else set()))
 
@@ -109,10 +98,15 @@ class IosCastPackagingTests(unittest.TestCase):
                     CFBundleSupportedPlatforms=['iPhoneOS'])))
                 for name in ('COPYING.LGPLv2.1', 'LICENSE.md', 'Signalsmith-Stretch.txt', 'Signalsmith-Linear.txt'):
                     ipa.writestr(framework + 'Licenses/' + name, 'fixture')
-                kit_digest = '0' * 64 if tamper_kit else hashlib.sha256(kit.getvalue()).hexdigest()
+                ipa.writestr(framework + 'Licenses/config.h', 'fixture')
+                ipa.writestr(framework + 'Licenses/config_components.h',
+                             '\n'.join(f'#define CONFIG_{name} 1' for name in features))
+                source_kit = '' if omit_source else ipa_verifier.SOURCE_KIT
                 ipa.writestr(framework + 'Licenses/libav-source.txt',
-                             f'Original FFmpeg source SHA-256: {source_sha}\nSource kit SHA-256: {kit_digest}\n')
-                ipa.writestr(framework + 'Licenses/' + ipa_verifier.CAST_SOURCE_KIT, kit.getvalue())
+                             f'Original FFmpeg source SHA-256: {source_sha}\n'
+                             f'Corresponding source: {source_kit}, separately on the download page\n')
+                if embed_kit:
+                    ipa.writestr(framework + 'Licenses/' + ipa_verifier.SOURCE_KIT, 'fixture')
             with patch.object(ipa_verifier, 'CAST_SOURCE_SHA', source_sha), patch.object(
                 ipa_verifier.subprocess, 'run', side_effect=objdump
             ):
@@ -136,11 +130,12 @@ class IosCastPackagingTests(unittest.TestCase):
         for name in ipa_verifier.CAST_SYSTEM_LIBRARIES:
             self.assertTrue(self.verify_fixture(dependency=name)['exports_checked'])
 
-    def test_missing_codec_export_wrong_dependency_and_tampered_kit_fail_closed(self):
+    def test_missing_codec_export_wrong_dependency_and_misplaced_source_fail_closed(self):
         for arguments, message in (
             ({'omit_export': True}, 'Missing L0/L1'),
             ({'dependency': '@rpath/libavcodec.dylib'}, 'Unexpected cast companion dependency: @rpath/libavcodec.dylib'),
-            ({'tamper_kit': True}, 'source kit binding mismatch'),
+            ({'omit_source': True}, 'source kit is not named'),
+            ({'embed_kit': True}, 'belongs beside the package'),
             ({'omit_encoder': True}, 'AAC_ENCODER'),
         ):
             with self.subTest(arguments), self.assertRaisesRegex(ValueError, message):

@@ -1393,6 +1393,16 @@
                       id="performance-record-button" aria-pressed="false" data-i18n="service.startPerformance">开始性能记录</button>
                   </div>
                 </div>
+                <div class="cache-panel-row licenses-panel-row" id="licenses-row">
+                  <div>
+                    <div class="cache-advanced-label-row cache-contextual-info-region">
+                      <p class="cache-panel-label" data-i18n="licenses.title">开源许可</p>
+                    </div>
+                  </div>
+                  <button type="button" class="toolbar-button cache-retry-current-button settings-tool-button" id="licenses-button">
+                    <span data-i18n="licenses.view">查看</span>
+                  </button>
+                </div>
               </div>
             </section>
               <div class="cache-panel-footer">
@@ -2313,6 +2323,35 @@
       <button type="button" class="toolbar-button cast-action cast-primary" id="cast-recovery-local" data-i18n="castRecovery.local">断开投屏，在本机播放</button>
     </div>
   </dialog>
+  <dialog id="licenses-dialog" class="history-export-dialog" aria-labelledby="licenses-title">
+    <div class="selection-modal-head">
+      <h2 id="licenses-title" data-i18n="licenses.title">开源许可</h2>
+      <button type="button" class="banner-close" id="licenses-close" data-i18n-aria-label="common.close" aria-label="关闭">
+        <svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <div class="licenses-body">
+      <p data-i18n="licenses.own">bilikara 以 Apache License 2.0 开源。复制、改写或移植代码时，请保留版权声明和署名。</p>
+      <p data-i18n="licenses.libraries">本软件使用 FFmpeg 项目的库，许可证为 LGPL 2.1 或更高版本。它的源码和构建方法在每个版本的下载页，文件名为 bilikara-third-party-sources.zip。</p>
+      <p><a id="licenses-link" href="https://github.com/VZRXS/bilikara" target="_blank" rel="noopener noreferrer">github.com/VZRXS/bilikara</a></p>
+      <details class="disclosure-row" data-license="bilikara">
+        <summary data-i18n="licenses.bilikara">bilikara 的许可证（Apache 2.0）</summary>
+        <pre data-copyable tabindex="0"></pre>
+      </details>
+      <details class="disclosure-row" data-license="ffmpeg">
+        <summary data-i18n="licenses.ffmpeg">FFmpeg 的许可证（LGPL 2.1）</summary>
+        <pre data-copyable tabindex="0"></pre>
+      </details>
+      <details class="disclosure-row" data-license="notices">
+        <summary data-i18n="licenses.notices">第三方组件说明</summary>
+        <pre data-copyable tabindex="0"></pre>
+      </details>
+      <details class="disclosure-row" data-license="components">
+        <summary data-i18n="licenses.components">其他组件的许可证</summary>
+        <pre data-copyable tabindex="0"></pre>
+      </details>
+    </div>
+  </dialog>
   <dialog id="android-remote-dialog" class="history-export-dialog" aria-labelledby="android-remote-title">
     <div class="selection-modal-head">
       <h2 id="android-remote-title" data-i18n="remoteMode.scan">扫描 Host 的手机点歌二维码</h2>
@@ -2545,6 +2584,7 @@
   </dialog>
   <script src="/user-sync.js" defer></script>
   <script src="/announcements.js" defer></script>
+  <script src="/licenses.js" defer></script>
   <script src="/host-layout-preferences.js" defer></script>
   <script src="/android-layout.js" defer></script>
   <script src="/host-layout.js" defer></script>

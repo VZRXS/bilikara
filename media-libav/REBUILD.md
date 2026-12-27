@@ -1,11 +1,11 @@
 # Rebuilding the pinned libav libraries and companion
 
-A source kit contains the signed FFmpeg 9.0.1 archive with its signature and key, the companion
-sources, the native Signalsmith C++ sources with their MIT licenses, the platform recipes and the
-independent, locked `xtask` source. It contains no application Runtime and no binaries. Desktop
-packages carry the kit in `license/THIRD_PARTY_SOURCES/`; the Android and iOS kits are ZIP files
-with the FFmpeg files in `source/` and the matching instructions in `REBUILD-ANDROID.md` or
-`REBUILD-IOS.md`.
+The libraries of every package, on every platform, are built from one source kit:
+`bilikara-third-party-sources.zip`. It stands beside the packages on the download page of a version and
+holds the signed FFmpeg 9.0.1 archive with its signature and key in `source/`, the companion sources and
+the platform recipes in `media-libav/`, the native Signalsmith C++ sources with their MIT licenses and the
+independent, locked `xtask` source. It contains no application Runtime and no binaries. `records/` shows the
+configuration of the Android build; the packages of iOS and Android keep that of their own.
 
 ## Desktop
 
@@ -22,7 +22,7 @@ and an independent work directory, both outside the kit:
 export BILIKARA_LIBAV_PREFIX=/absolute/generated/libav-prefix
 export RUNNER_TEMP=/absolute/generated/libav-work
 # Optional local archive input; signatures are still checked against the pin.
-export BILIKARA_LIBAV_SOURCE_DIR="$PWD"
+export BILIKARA_LIBAV_SOURCE_DIR="$PWD/source"
 bash media-libav/build-posix-libraries.sh
 cargo run --manifest-path xtask/Cargo.toml --locked --target host-tuple -- \
   libav-companion --prefix "$BILIKARA_LIBAV_PREFIX" --out "$BILIKARA_LIBAV_PREFIX/bin" --test
@@ -91,16 +91,16 @@ The output has three parts:
   them so that Android extracts them into the application's native library directory. Do not substitute
   host libraries or run FFmpeg programs on the device.
 - `assets/bilikara-media/<abi>/`: licenses and public build metadata.
-- `sources/bilikara-android-libav-9.0.1-<abi>-source-kit.zip`: the corresponding source. It is **not** in
-  the APK. Publish it beside the APK at the same download location; the APK's notice and
+- `sources/bilikara-third-party-sources.zip`: the source kit of all packages. No package holds a copy.
+  Publish it beside them at the same download location; the APK's notice and
   `build-info.json` bind it by file name and SHA-256.
 
 Check the final APK together with its kit after signing and `zipalign`:
 
 ```sh
-cargo run --manifest-path xtask/Cargo.toml --locked --target host-tuple -- verify-android-apk --ndk /absolute/sdk/ndk/27.0.12077973 --abi arm64-v8a --apk /absolute/app.apk --source-kit /absolute/bilikara-android-libav-9.0.1-arm64-v8a-source-kit.zip
+cargo run --manifest-path xtask/Cargo.toml --locked --target host-tuple -- verify-android-apk --ndk /absolute/sdk/ndk/27.0.12077973 --abi arm64-v8a --apk /absolute/app.apk --source-kit /absolute/bilikara-third-party-sources.zip
 BILIKARA_TEST_ANDROID_NDK=/absolute/sdk/ndk/27.0.12077973 BILIKARA_TEST_ANDROID_APK=/absolute/app.apk \
-  BILIKARA_TEST_ANDROID_SOURCE_KIT=/absolute/bilikara-android-libav-9.0.1-arm64-v8a-source-kit.zip npm run test:android-apk
+  BILIKARA_TEST_ANDROID_SOURCE_KIT=/absolute/bilikara-third-party-sources.zip npm run test:android-apk
 ```
 
 The verifier checks the libraries with their dependencies and alignment, the licenses and build facts, and
@@ -128,7 +128,7 @@ To rebuild only the framework, which also works from a kit:
 ```sh
 cargo run --manifest-path xtask/Cargo.toml --locked --target host-tuple -- \
   ios-libav --out /absolute/output/BilikaraMedia.framework \
-  --source-dir /absolute/source
+  --source-dir /absolute/kit/source
 ```
 
 Omit `--source-dir` to download the pinned files. Device builds of the app also accept
@@ -140,12 +140,11 @@ The framework links static FFmpeg archives and is loaded dynamically, which keep
 resolution within one framework. It targets ARM64 iPhoneOS 15.0 with the install name
 `@rpath/BilikaraMedia.framework/BilikaraMedia`.
 
-Its `Licenses/` directory contains the original notices and `BilikaraMedia-source-kit.zip`: the signed
-upstream source, the FFmpeg configuration, and all companion and build sources needed to rebuild and
-replace the framework. Re-embedding a rebuilt framework requires signing the app under your own Apple
+Its `Licenses/` directory contains the original notices, the FFmpeg configuration of this build and the name
+of the source kit, which has everything needed to rebuild and replace the framework. Re-embedding a rebuilt framework requires signing the app under your own Apple
 authorization.
 
 Both Bundle lanes check architecture, platform, dependencies, the exports listed in `cast-exports.txt`
-and the source kit. The unsigned lane requires unsigned code, the Ad Hoc lane checks both signatures. At
+and the licenses. The unsigned lane requires unsigned code, the Ad Hoc lane checks both signatures. At
 run time the app negotiates the ABI and the receiver's capabilities independently of packaging. These
 checks do not show casting or playback on a device.

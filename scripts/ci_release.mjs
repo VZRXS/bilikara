@@ -1,10 +1,10 @@
 // Release tooling, not application policy. Only this run's verified six-target
-// outputs, plus the Android APK's corresponding-source kit, can reach a draft.
+// outputs, plus the one source kit of their libraries, can reach a draft.
 // The unsigned IPA is a direct release asset.
 
-// The APK's license notice binds this exact kit filename and SHA-256; it is
-// published unchanged beside the APK (LGPL corresponding source).
-export const ANDROID_SOURCE_KIT = 'bilikara-android-libav-9.0.1-arm64-v8a-source-kit.zip';
+// The LGPL corresponding source of all six packages. The license notice of each one
+// names this file, and the APK binds its SHA-256; it is published unchanged beside them.
+export const SOURCE_KIT = 'bilikara-third-party-sources.zip';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {createReadStream} from 'node:fs';
@@ -25,7 +25,7 @@ export function releaseTargets(tag, sha) {
     {name: `bilikara-${tag}-android-arm64.apk`, distribute: true},
     {name: `bilikara-ios-device-arm64-unsigned-${sha}`, distribute: true,
       asset: `bilikara-${tag}-ios-arm64-unsigned.ipa`},
-    {name: ANDROID_SOURCE_KIT, distribute: true},
+    {name: SOURCE_KIT, distribute: true},
   ];
 }
 
@@ -62,7 +62,7 @@ export async function collectRelease({tag, sha, runId, artifacts, directory, des
   }
   const packages = artifacts.filter(row => row.name?.startsWith('bilikara-'));
   assert.equal(packages.length, wanted.length,
-    'All six packages and the Android source kit, and only those artifacts, are required');
+    'All six packages and the source kit, and only those artifacts, are required');
   assert.equal(new Set(packages.map(row => row.name)).size, wanted.length, 'Duplicate package artifacts');
   const files = await filesBelow(directory);
   assert.equal(files.length, wanted.length, 'Download must retain raw artifacts (skip-decompress)');

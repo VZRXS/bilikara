@@ -12,7 +12,8 @@ import {pngRgba} from '../scripts/png-rgba.mjs';
 import {configureIosAssetCompilation, prepareIosBranding, regenerateIosIcons, verifyAppInfo, verifyIosScenes, verifyIconSources, verifyIosCastSamples, verifyIosLicenses, verifyPackagedBranding} from '../scripts/ios-branding.mjs';
 const repository = fileURLToPath(new URL('../', import.meta.url));
 const licenses = ['LICENSE', 'NOTICE', 'LEGAL.md', 'THIRD_PARTY_NOTICES.md',
-  'third_party/bilikara-MIT-LICENSE.txt', 'third_party/ebur128-LICENSE.txt'];
+  'third_party/bilikara-MIT-LICENSE.txt', 'third_party/ebur128-LICENSE.txt',
+  'third_party/rust-crates-LICENSES.txt', 'third_party/SourceHanSans-LICENSE.txt'];
 const icons = 'src-tauri/icons/ios', catalog = 'src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset';
 function fixture(t) {
   const root = mkdtempSync(path.join(tmpdir(), 'bilikara icons 中文 $() & '));

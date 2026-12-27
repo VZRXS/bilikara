@@ -134,6 +134,25 @@ jobs:
           echo "aria2c object key: $object_key"
           echo "aria2c SHA-256: $asset_sha"
 
+      - name: Publish the unmodified source beside the programs built from it
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          output_dir="$RUNNER_TEMP/bilikara-portable-aria2"
+          name="aria2-1.37.0.tar.xz"
+          key="bilikara/tools/aria2/1.37.0/$name"
+          endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          expected="$(node scripts/tool_asset_metadata.mjs read "$output_dir/aria2-macos-${TARGET_ARCH}.json" source_sha256)"
+          test "$(shasum -a 256 "$output_dir/$name" | awk '{print $1}')" = "$expected"
+          # Both jobs publish the same bytes; the one that comes second finds them there.
+          aws s3api put-object --bucket "$R2_BUCKET" --key "$key" --body "$output_dir/$name" \
+            --content-type "application/x-xz" --cache-control "public, max-age=31536000, immutable" \
+            --if-none-match '*' --endpoint-url "$endpoint" >/dev/null || echo "Already published"
+          curl --fail --location --retry 5 --retry-delay 2 --show-error --silent \
+            "$BILIKARA_TOOL_ASSET_PUBLIC_BASE/aria2/1.37.0/$name" --output "$RUNNER_TEMP/$name"
+          test "$(shasum -a 256 "$RUNNER_TEMP/$name" | awk '{print $1}')" = "$expected"
+
       - name: Verify public asset and portable runtime round-trip
         env:
           TARGET_ARCH: ${{ matrix.arch }}

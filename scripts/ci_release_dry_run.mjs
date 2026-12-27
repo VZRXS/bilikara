@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {ANDROID_SOURCE_KIT, collectRelease, mirrorReleaseMetadata} from './ci_release.mjs';
+import {SOURCE_KIT, collectRelease, mirrorReleaseMetadata} from './ci_release.mjs';
 import {verifyReleaseBytes} from './ci_release_verify.mjs';
 import {verifyReleaseMirror} from './verify_release_mirror.mjs';
 import {desktopTargets} from './ci_targets.mjs';
@@ -24,7 +24,7 @@ export async function releaseDryRun({sha, sourceCommit = sha, runId, ref, artifa
     ...desktopTargets.map(row => `bilikara-${row.slug}-${row.arch}-${safeRef}-${android.sourceCommit.slice(0, 12)}.zip`),
     android.apk,
     `bilikara-ios-device-arm64-unsigned-${sha}`,
-    ANDROID_SOURCE_KIT,
+    SOURCE_KIT,
   ];
   await fs.mkdir(output, {recursive: false});
   const destination = path.join(output, 'assets');
@@ -44,7 +44,7 @@ export async function releaseDryRun({sha, sourceCommit = sha, runId, ref, artifa
   }
   const receipt = await verifyReleaseMirror(metadata, destination, readback);
   assert.equal(receipt.assets.length, 8);
-  assert.ok(manifest.assets.some(row => row.name === ANDROID_SOURCE_KIT), 'Android corresponding source is distributed');
+  assert.ok(manifest.assets.some(row => row.name === SOURCE_KIT), 'the corresponding source is distributed');
   assert.ok(mirrored.assets.some(row => row.name.endsWith('-ios-arm64-unsigned.ipa') && row.browser_download_url.includes('?sha256=')));
   // Real-byte negative checks; each must fail closed before any publication.
   const victim = path.join(readback, 'assets', manifest.assets[0].name);

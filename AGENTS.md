@@ -1151,8 +1151,8 @@ recipe, packaging, a cache, a workflow or a test that starts Windows tools. In s
   target tree.
 - A Bundle of a branch is compiled and configured like a release ([test packages](docs/ci.md#test-packages)); only
   the id, key and version name of the APK differ. Never add a debug build or a switch for testers.
-- Packages contain no user data, Python payload or private test program, and keep their license,
-  source and rebuild materials. Change nothing in a macOS bundle after its final seal.
+- Packages contain no user data, Python payload or private test program, and keep their licenses. The one
+  source kit of their FFmpeg libraries, `bilikara-third-party-sources.zip`, stands beside them in every release. Change nothing in a macOS bundle after its final seal.
 - Media and tool pins change only by a validated update; product preparation never fetches an
   unbounded `latest`. Other dependencies: recent stable versions with committed lockfiles.
 - Do not hide a failure with blanket retries, longer timeouts, ignored bytes or a new cache key.

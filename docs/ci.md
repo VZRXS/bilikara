@@ -103,14 +103,15 @@ A manual Bundle is independent of CI, builds all six packages by default and nev
 | Android ARM64 | `ubuntu-latest` |
 | iOS ARM64 unsigned | `xcode-27` |
 
-The Android job also uploads the libav source kit, the corresponding source of the libraries in the
-APK; the APK binds it by file name and SHA-256. **ios_adhoc** adds a signed IPA for registered
+The Android job also uploads `bilikara-third-party-sources.zip`, the corresponding source of the FFmpeg
+libraries in all six packages. Every package names it and none carries a copy; the APK binds its SHA-256
+as well. **ios_adhoc** adds a signed IPA for registered
 devices, see [iOS Host](ios-host.md#optional-ad-hoc-distribution). The unsigned IPA is always built
 and normally needs signing before it can be installed. Releases publish this same IPA, so it is a release
-build in every Bundle; an APK is one only on a release tag.
+build in every Bundle, like the other packages.
 
 Release accepts tags `vMAJOR.MINOR.PATCH` and `vMAJOR.MINOR.PATCH-preview.N`. It requires exactly
-the six packages and the Android source kit from the same run and commit, verifies them, adds
+the six packages and the source kit from the same run and commit, verifies them, adds
 `SHA256SUMS` and uploads them to a draft. It reads the draft and the R2 mirror back and compares the
 bytes before the release is published. A published release is never rewritten.
 

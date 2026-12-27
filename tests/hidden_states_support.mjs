@@ -23,6 +23,7 @@ const HOST = {
       media_output: {...state.data.media_output, available: true, can_manage: true, authorized: true, busy: false, target: 'cast', requested_target: 'cast', status: 'streaming'}};
     BilikaraCast.sync(state.data.cast_connection); syncMediaOutputComponents(); ${press('#presentation-settings-toggle')}`, '#presentation-settings-panel:not(.hidden)']],
   'casting recovers': [[recovery, '#cast-recovery-dialog[open]']],
+  'open-source licenses': [[press('#licenses-button'), '#licenses-dialog[open]']],
   displays: [[`state.presentationDisplayInfo = {displays: [{id: 'a', name: 'Screen', width: 1920, height: 1080, identityStable: true, identityQuality: 'stable', selectable: true}]};
     state.presentationSelectedDisplayId = 'a'; renderPresentationDisplayList();`, '.presentation-display-option .presentation-display-state:not(:empty)']],
   'restored session': [[`renderBackupBanner({available: true, playlist_count: 2}, null, false, 0, true);`, '#backup-banner:not(.hidden)']],

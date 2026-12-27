@@ -15,7 +15,7 @@ export const ndkRuntimeSha256 = {
 };
 const ndkVersion = '27.0.12077973';
 export const sampleHash = '52d1298bb8c8421a49f0fc5e9186460a45e214319fb7d0ecd385b45b9b71b87b';
-const sourceKit = abi => `bilikara-android-libav-9.0.1-${abi}-source-kit.zip`;
+const sourceKit = 'bilikara-third-party-sources.zip';
 const sourceHash = 'cf38e0e28c7e5605942c4a77755349b0145804a397af37eb1fb4c77cb237f635';
 const signingFingerprint = 'FCF986EA15E6E293A5644F10B4322F04D67658D8';
 const fail = message => { throw new Error(message); };
@@ -184,24 +184,24 @@ function directoryReader(directory) {
 
 export function verifyLicenses(reader, abi, kit) {
   const base = `assets/bilikara-media/${abi}/`;
-  for (const name of ['licenses/libav/COPYING.LGPLv2.1', 'licenses/libav/LICENSE.md', 'licenses/LICENSE', 'licenses/NOTICE', 'licenses/THIRD_PARTY_NOTICES.md', 'licenses/bilikara-MIT-LICENSE.txt', 'licenses/Signalsmith-Stretch.txt', 'licenses/Signalsmith-Linear.txt', 'licenses/Android-NDK-NOTICE.txt']) {
+  for (const name of ['licenses/libav/COPYING.LGPLv2.1', 'licenses/libav/LICENSE.md', 'licenses/LICENSE', 'licenses/NOTICE', 'licenses/THIRD_PARTY_NOTICES.md', 'licenses/bilikara-MIT-LICENSE.txt', 'licenses/rust-crates-LICENSES.txt', 'licenses/SourceHanSans-LICENSE.txt', 'licenses/Signalsmith-Stretch.txt', 'licenses/Signalsmith-Linear.txt', 'licenses/Android-NDK-NOTICE.txt']) {
     if (!reader.read(base + name).length) fail(`Empty license: ${name}`);
   }
   const info = JSON.parse(reader.read(base + 'build-info.json').toString('utf8'));
-  if (info.schema_version !== 1 || info.abi !== abi || info.ffmpeg !== '9.0.1' || info.ndk !== ndkVersion || info.signalsmith !== true || info.source_kit !== sourceKit(abi)) fail('Media build-info/source-kit mismatch');
+  if (info.schema_version !== 1 || info.abi !== abi || info.ffmpeg !== '9.0.1' || info.ndk !== ndkVersion || info.signalsmith !== true || info.source_kit !== sourceKit) fail('Media build-info/source-kit mismatch');
   const notice = reader.read(base + 'licenses/libav-source.txt').toString('utf8');
   for (const required of ['FFmpeg 9.0.1', 'LGPL-2.1', `Source SHA-256: ${sourceHash}`, `Signing fingerprint: ${signingFingerprint}`,
-    'Configuration:', sourceKit(abi), 'separately alongside this APK']) {
+    'Configuration:', sourceKit, 'separately alongside this APK']) {
     if (!notice.includes(required)) fail(`Missing source-location/license notice: ${required}`);
   }
-  if (reader.names.some(name => /source-kit\.zip$/.test(name))) fail('Source kit must be distributed separately from APK');
-  if (path.basename(kit) !== sourceKit(abi)) fail('Incorrect separate source-kit filename');
+  if (reader.names.some(name => /sources\.zip$/.test(name))) fail('Source kit must be distributed separately from APK');
+  if (path.basename(kit) !== sourceKit) fail('Incorrect separate source-kit filename');
   const kitBytes = readFileSync(kit);
   if (info.source_kit_sha256 !== createHash('sha256').update(kitBytes).digest('hex')) fail('Separate source-kit SHA-256 mismatch');
   const archive = zipReader(kitBytes);
   for (const name of ['source/ffmpeg-9.0.1.tar.xz', 'source/ffmpeg-9.0.1.tar.xz.asc', 'source/ffmpeg-devel.asc',
     'licenses/COPYING.LGPLv2.1', 'records/config.h', 'media-libav/probe.c', 'xtask/src/android_libav.rs',
-    'xtask/Cargo.toml', 'xtask/Cargo.lock', 'rust-toolchain.toml', 'REBUILD-ANDROID.md',
+    'xtask/Cargo.toml', 'xtask/Cargo.lock', 'rust-toolchain.toml', 'REBUILD.md',
     'media-libav/stretch.cpp', 'media-libav/live_audio.c', 'media-libav/live_ts.c',
     'media-libav/signalsmith/LICENSE.txt', 'media-libav/signalsmith/signalsmith-linear/LICENSE.txt']) {
     if (!archive.read(name).length) fail(`Missing/empty source-kit material: ${name}`);

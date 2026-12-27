@@ -2572,13 +2572,13 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   .sc-p) { word-break: auto-phrase; }
 /* Questions, notices, help and listed song titles keep their full measure; only the last line is spared
    from holding a lone character or half a phrase. */
-:root :is(.confirm-text, .confirm-manual-update, .reorder-confirm-text, .backup-text, .cast-recovery-status, .cast-recovery-note,
+:root :is(.confirm-text, .confirm-manual-update, .reorder-confirm-text, .backup-text, .cast-recovery-status, .cast-recovery-note, .licenses-body > p,
   .ear-monitor-status > p, [id="duplicate-request-message"], [role="tooltip"], .cache-panel-hint, .settings-supporting-text,
   [role="status"], [role="alert"], .ktv-dialog p, :is(.ktv-dialog, .cast-card) summary, .cast-receivers h3, .cast-self-test :is(p, legend), .remote-access-copy-title, .remote-access-meta, .settings-switch-name, .queue-title, .song-title, .queue-current-title, .history-title,
   .search-result-title, .song-detail-title, .current-title-text, .player-delay-song-title, .fullscreen-request-toast-title,
   .song-note:not(:lang(ja)), .announcement-markdown :is(p, li), .bbdown-login-message, .cast-card p, .remote-identity-description, .developer-tag-reset-note, .queue-note, .presentation-host-target-summary, [data-i18n="display.detectingDisplays"], [data-i18n="player.idleInviteHint"],
   [data-i18n="cast.addressConfirmed"], [id="android-remote-confirmation"], [id="user-sync-limit"], [id="user-sync-songs-note"], [id="ktv-menu-recovery"], [id="gatcha-favlist-sheet-text"]) { text-wrap-style: pretty; }
-:root:lang(ja) :is(.confirm-text, .confirm-manual-update, .reorder-confirm-text, .backup-text, .cast-recovery-status, .cast-recovery-note,
+:root:lang(ja) :is(.confirm-text, .confirm-manual-update, .reorder-confirm-text, .backup-text, .cast-recovery-status, .cast-recovery-note, .licenses-body > p,
   .ear-monitor-status > p, [id="duplicate-request-message"], [role="tooltip"], .cache-panel-hint, .settings-supporting-text, .settings-switch-name,
   [role="status"], [role="alert"], .ktv-dialog p, :is(.ktv-dialog, .cast-card) summary, .cast-receivers h3, .cast-self-test :is(p, legend), .remote-access-copy-title, .remote-access-meta, .announcement-markdown :is(p, li), .bbdown-login-message, .cast-card p, .remote-identity-description, .developer-tag-reset-note, .queue-note, .presentation-host-target-summary, [data-i18n="display.detectingDisplays"], [data-i18n="player.idleInviteHint"],
   [data-i18n="cast.addressConfirmed"], [id="android-remote-confirmation"], [id="user-sync-limit"], [id="user-sync-songs-note"], [id="ktv-menu-recovery"], [id="gatcha-favlist-sheet-text"]) { word-break: auto-phrase; }

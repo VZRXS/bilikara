@@ -54,7 +54,7 @@ SDK (`node scripts/ios.mjs check`) and runs the startup, build-entry and signing
 link, export an IPA or load signing credentials.
 
 Bundle builds the unsigned ARM64 device IPA and checks identity, icons, ATS setting, platform,
-source commit, companion with source kit and cast sample, and that nothing is signed. The IPA needs
+source commit, companion with its licenses and cast sample, and that nothing is signed. The IPA needs
 a valid signature before it can be installed. [Installing on iPhone and iPad](ios-install.md) names
 third-party tools for that; what the app can do when signed through them is not verified.
 

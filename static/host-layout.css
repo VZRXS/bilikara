@@ -1036,11 +1036,28 @@ html[data-host-layout="portrait"] .player-panel > :is(.audio-variant-anchor, .pr
 html[data-host-layout="portrait"] .stage-extended-controls { padding: 0; }
 #android-remote-switch svg { display: block; width: 24px; height: 24px; }
 #android-remote-switch[hidden], #android-remote-dialog [hidden], #cast-recovery-dialog [hidden] { display: none; }
+#licenses-dialog {
+  box-sizing: border-box; width: min(560px, calc(100% - 28px)); padding: 20px;
+  top: var(--dialog-top-inset); bottom: var(--dialog-bottom-inset);
+  max-height: min(calc(var(--legacy-vh, 1vh) * 86), calc(var(--legacy-vh, 1vh) * 100 - var(--dialog-top-inset) - var(--dialog-bottom-inset)));
+  color: var(--ink);
+}
+/* The title stands still and the texts scroll, each license in its own part of the page. */
+#licenses-dialog[open] { display: flex; flex-direction: column; }
+#licenses-dialog h2 { margin: 0; font-size: var(--text-title); line-height: var(--text-title-line); }
+.licenses-body { min-height: 0; margin-inline-end: -12px; padding-inline-end: 12px; overflow-y: auto; overscroll-behavior: contain; }
+.licenses-body > p { margin: 0 0 12px; font-size: var(--text-help); line-height: var(--text-passage-line); overflow-wrap: anywhere; }
+.licenses-body a { color: var(--accent-text); }
+.licenses-body > .disclosure-row:not([open]):not(:last-child) { margin-bottom: 0; }
+.licenses-body pre {
+  margin: 0; padding: 0 0 14px; color: var(--muted); font: inherit; font-size: var(--text-caption); line-height: var(--text-caption-line);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
 #android-remote-dialog, #cast-recovery-dialog {
   box-sizing: border-box; width: min(360px, calc(100% - 28px)); max-height: 90%; padding: 20px;
   color: var(--ink);
 }
-:is(#android-remote-dialog, #cast-recovery-dialog) > .selection-modal-head { margin-bottom: var(--panel-header-content-gap); }
+:is(#licenses-dialog, #android-remote-dialog, #cast-recovery-dialog) > .selection-modal-head { margin-bottom: var(--panel-header-content-gap); }
 #android-remote-dialog > p { margin-top: 12px; }
 :is(#android-remote-dialog, #cast-recovery-dialog) h2 { margin: 0; font-size: var(--text-title); line-height: var(--text-title-line); }
 #android-remote-status { overflow-wrap: anywhere; }
@@ -1442,9 +1459,9 @@ html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row { pa
 html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row:first-child { padding-top: 0; }
 html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row:last-child,
 html[data-host-layout="portrait"] .settings-section-card > .settings-requester-group { padding-bottom: 0; }
-/* These rows end their group although a row for another platform follows them in
-   the markup, hidden. Where that one shows, it brings the room between them. */
-html[data-host-layout="portrait"] .settings-section-card > :is(#cache-source-row, .diagnostic-panel-row, .cache-panel-subrow) { padding-bottom: 0; }
+/* This row ends its group although a row for another platform follows it in the
+   markup, hidden. Where that one shows, it brings the room between them. */
+html[data-host-layout="portrait"] .settings-section-card > #cache-source-row { padding-bottom: 0; }
 /* A switch or a pill stands 14px from the line above and below it, in every card:
    a row that is 44px high for a finger has 7px of them itself. */
 html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row ~ .settings-switch-row:not([hidden]) { margin: 12px 0 -7px; padding: 7px 0 0; }
@@ -1452,7 +1469,7 @@ html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row ~ .s
 html[data-host-layout="portrait"] .settings-section > .cast-settings-card { margin-block: -7px; }
 /* Touch: the heading row brings the room above and below its text itself. */
 @media (hover: none), (pointer: coarse) {
-  html[data-host-layout="portrait"] .settings-section-card > :is(.cache-panel-update-row, .cache-panel-danger-row) { padding-block: 8px; }
+  html[data-host-layout="portrait"] .settings-section-card > :is(.cache-panel-update-row, .cache-panel-danger-row, .diagnostic-panel-row, .cache-panel-subrow, .licenses-panel-row) { padding-block: 8px; }
   html[data-host-layout="portrait"] .settings-section-card > .settings-requester-group { margin-bottom: -5px; padding-top: 7px; }
   html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row.diagnostic-panel-row {
     padding-top: 7px;

@@ -54,6 +54,7 @@ pub use exports::{NativePlaylistExporter, PreparedPlaylistExport, render_rust_ex
 mod files;
 mod internet;
 mod library;
+mod licenses;
 pub mod lifecycle;
 mod listener;
 pub(crate) use library::{LibraryDiagnostic, SourceQueue};

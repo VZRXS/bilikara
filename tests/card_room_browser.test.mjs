@@ -63,6 +63,7 @@ const HOST = {
   ...ACCESS,
   'device dialog': [`BilikaraCast.show('devices');`, '#cast-modal .selection-modal-card'],
   'prompt for earlier names': [`document.getElementById('remote-names-prompt').showModal();`, '#remote-names-prompt'],
+  'open-source licenses': [press('#licenses-button'), '#licenses-dialog'],
 };
 const PHONE = {
   playback: ['0;', '.stage-extended-controls'],

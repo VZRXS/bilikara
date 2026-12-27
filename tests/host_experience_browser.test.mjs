@@ -1230,6 +1230,45 @@ test('the export offers every saved session on the Host and on the Remote', { sk
   }
 });
 
+for (const engine of [chromium, webkit]) test(`${engine.name()} settings show every license from the Host itself`, { skip: nativeLimit, timeout: 60000 }, async t => {
+  const { page } = await open(t, engine, 'host');
+  await page.evaluate(() => { fetchState = async () => {}; state.eventSource?.close(); activateHostWorkspace('settings'); });
+  const button = page.locator('#licenses-button'), dialog = page.locator('#licenses-dialog');
+  await button.focus();
+  await page.keyboard.press('Enter');
+  await dialog.waitFor({ state: 'visible' });
+  assert.match(await dialog.locator('.licenses-body').innerText(), /FFmpeg.*LGPL 2\.1.*bilikara-third-party-sources\.zip/su);
+  const part = name => dialog.locator(`[data-license="${name}"]`);
+  // A text that did not come says so, and opening it again asks once more.
+  let refuse = true;
+  await page.route('**/licenses/ffmpeg.txt', route => refuse ? route.abort() : route.continue());
+  const failed = await page.evaluate(() => t('licenses.failed'));
+  await part('ffmpeg').locator('summary').click();
+  await part('ffmpeg').getByText(failed).waitFor();
+  refuse = false;
+  await part('ffmpeg').locator('summary').click();
+  await part('ffmpeg').locator('summary').click();
+  for (const [name, words] of Object.entries({
+    ffmpeg: ['GNU LESSER GENERAL PUBLIC LICENSE', 'END OF TERMS AND CONDITIONS'],
+    bilikara: ['Copyright 2026 bilikara contributors', 'Apache License', 'MIT License'],
+    notices: ['Signalsmith', 'LGPL-2.1-or-later'],
+    components: ['Geraint Luff', 'SIL OPEN FONT LICENSE', 'Mozilla Public License'],
+  })) {
+    if (name !== 'ffmpeg') await part(name).locator('summary').click();
+    await page.waitForFunction(name => document.querySelector(`[data-license="${name}"] pre`).dataset.state === 'ready', name);
+    const text = await part(name).locator('pre').textContent();
+    for (const word of words) assert.ok(text.includes(word), `${name}: ${word}`);
+  }
+  // Only the texts scroll; the title and its close button stand still.
+  const seen = await dialog.evaluate(node => { const body = node.querySelector('.licenses-body'); body.scrollTop = body.scrollHeight;
+    const box = node.getBoundingClientRect(), close = node.querySelector('#licenses-close').getBoundingClientRect();
+    return { scrolls: body.scrollTop > 0, wide: body.scrollWidth - body.clientWidth, close: close.top >= box.top && close.bottom < box.bottom }; });
+  assert.deepEqual(seen, { scrolls: true, wide: 0, close: true });
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await button.evaluate(node => node === document.activeElement), true, 'the focus goes back to the button');
+});
+
 test('Host and Remote both say when the earlier sessions cannot be offered for export', { skip: nativeLimit, timeout: 60000 }, async t => {
   for (const client of ['host', 'remote']) {
     const { page } = await open(t, chromium, client);

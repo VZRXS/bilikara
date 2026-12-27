@@ -205,8 +205,8 @@ builds use the developer's debug signer unless `ANDROID_BETA_KEYSTORE_PATH` name
 
 Tags need all four release secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
 `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) and never fall back to a test package: without them
-the Android job fails and the release waits instead of publishing an incomplete set. The libav
-source kit is published beside the APK. The versionCode mapping keeps preview-to-stable upgrades
+the Android job fails and the release waits instead of publishing an incomplete set. The source
+kit of the libraries is published beside the packages. The versionCode mapping keeps preview-to-stable upgrades
 possible.
 
 ## Pure K QR codes and WeChat

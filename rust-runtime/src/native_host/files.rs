@@ -50,8 +50,13 @@ pub(super) fn asset(context: &HostContext, path: &str, head: bool) -> Result<Res
         _ => path.trim_start_matches('/'),
     };
     safe_relative(relative).ok_or_else(|| ApiError::new(404, "not_found", "资源不存在"))?;
-    let mut asset =
-        (context.assets)(relative).ok_or_else(|| ApiError::new(404, "not_found", "资源不存在"))?;
+    let mut asset = super::licenses::text(relative)
+        .map(|text| Asset {
+            bytes: text.into_bytes(),
+            mime: "text/plain; charset=utf-8".into(),
+        })
+        .or_else(|| (context.assets)(relative))
+        .ok_or_else(|| ApiError::new(404, "not_found", "资源不存在"))?;
     if matches!(relative, "index.html" | "remote.html") {
         let html = String::from_utf8(asset.bytes).map_err(|_| ApiError::invalid("页面编码无效"))?;
         // This marker comes from the native server, not from query parameters.

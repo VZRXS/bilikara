@@ -8,14 +8,14 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {ANDROID_SOURCE_KIT, collectRelease, prepareDraft, publishDraft, verifyPublishedAssets, mirrorReleaseMetadata} from '../scripts/ci_release.mjs';
+import {SOURCE_KIT, collectRelease, prepareDraft, publishDraft, verifyPublishedAssets, mirrorReleaseMetadata} from '../scripts/ci_release.mjs';
 import {verifyReleaseBytes} from '../scripts/ci_release_verify.mjs';
 import {releaseDryRun} from '../scripts/ci_release_dry_run.mjs';
 
 const sha = '0123456789abcdef0123456789abcdef01234567', tag = 'v0.9.0-preview.3', runId = 123;
 const names = ['bilikara-v0.9.0-preview.3-windows-x64.zip', 'bilikara-v0.9.0-preview.3-windows-arm64.zip',
   'bilikara-v0.9.0-preview.3-macos-arm64.zip', 'bilikara-v0.9.0-preview.3-macos-x64.zip',
-  'bilikara-v0.9.0-preview.3-android-arm64.apk', `bilikara-ios-device-arm64-unsigned-${sha}`, ANDROID_SOURCE_KIT];
+  'bilikara-v0.9.0-preview.3-android-arm64.apk', `bilikara-ios-device-arm64-unsigned-${sha}`, SOURCE_KIT];
 const ipaName = 'bilikara-v0.9.0-preview.3-ios-arm64-unsigned.ipa';
 const unsignedFixture = options => execFileSync(process.platform === 'win32' ? 'python' : 'python3',
   [fileURLToPath(new URL('./fixtures/ios_unsigned.py', import.meta.url))],
@@ -35,18 +35,18 @@ async function fixture(t) {
   return {tag, sha, runId, artifacts, directory, destination: path.join(root, 'release')};
 }
 
-test('release requires six current-SHA packages plus the Android source kit and distributes the original unsigned IPA directly', async t => {
+test('release requires six current-SHA packages plus the source kit and distributes the original unsigned IPA directly', async t => {
   const input = await fixture(t); const manifest = await collectRelease(input);
-  assert.deepEqual(manifest.assets.map(row => row.name), [...names.slice(0, 5), ipaName, ANDROID_SOURCE_KIT, 'SHA256SUMS']);
+  assert.deepEqual(manifest.assets.map(row => row.name), [...names.slice(0, 5), ipaName, SOURCE_KIT, 'SHA256SUMS']);
   assert.equal(manifest.assets[5].unsigned, true);
   assert.deepEqual(await fs.readFile(path.join(input.destination, ipaName)), unsignedFixture({direct: true}));
   await verifyReleaseBytes(manifest, input.destination);
-  for (const [index, name] of [...names.slice(0, 5).entries(), [6, ANDROID_SOURCE_KIT]]) {
+  for (const [index, name] of [...names.slice(0, 5).entries(), [6, SOURCE_KIT]]) {
     assert.deepEqual(await fs.readFile(path.join(input.destination, name)), Buffer.from(`independent target fixture ${index}`));
   }
   const sums = await fs.readFile(path.join(input.destination, 'SHA256SUMS'), 'utf8');
   assert.equal(sums.trim().split('\n').length, 7);
-  assert.ok(sums.includes(ANDROID_SOURCE_KIT));
+  assert.ok(sums.includes(SOURCE_KIT));
   assert.ok(sums.includes(ipaName));
   const file = path.join(input.destination, names[0]);
   const bytes = await fs.readFile(file); bytes[0] ^= 1; await fs.writeFile(file, bytes);
@@ -98,7 +98,7 @@ for (const event of ['push','workflow_dispatch']) test(`${event} offline distrib
   const artifactCommit = sourceCommit ?? sha;
   const sourceNames = ['windows-x64', 'windows-arm64', 'macos-arm64', 'macos-x64']
     .map(target => `bilikara-${target}-work-ci-validation-fixture-${artifactCommit.slice(0, 12)}.zip`);
-  sourceNames.push(`bilikara-work-ci-validation-fixture-${artifactCommit.slice(0, 7)}-android-arm64-${event==='push'?'ephemeral-test':'test'}.apk`, names[5], ANDROID_SOURCE_KIT);
+  sourceNames.push(`bilikara-work-ci-validation-fixture-${artifactCommit.slice(0, 7)}-android-arm64-${event==='push'?'ephemeral-test':'test'}.apk`, names[5], SOURCE_KIT);
   input.artifacts.forEach((row, index) => {row.name = sourceNames[index];});
   const output = input.destination + '-dry-run';
   const sourceRun = {id:runId,head_sha:sha,head_branch:ref,event};
@@ -108,7 +108,7 @@ for (const event of ['push','workflow_dispatch']) test(`${event} offline distrib
   assert.equal(result.publication_api_calls, 0);
   assert.equal(result.dry_run, true);
   assert.equal(result.assets.length, 8);
-  assert.ok(result.assets.some(row => row.name === ANDROID_SOURCE_KIT));
+  assert.ok(result.assets.some(row => row.name === SOURCE_KIT));
   assert.deepEqual(result.negative_checks, ['missing', 'corrupt', 'wrong-run']);
   const metadata = JSON.parse(await fs.readFile(path.join(output, 'metadata/tag.json'), 'utf8'));
   const ipa = metadata.assets.find(row => row.name.endsWith('.ipa'));

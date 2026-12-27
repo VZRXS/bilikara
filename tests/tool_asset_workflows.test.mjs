@@ -292,6 +292,10 @@ test('tool recipe/manual publication keep exact source and immutable transport r
   assert.ok(tools.indexOf('uses: actions/setup-node') < tools.indexOf('./scripts/build_portable_macos_aria2.sh'));
   excludes(tools, ['python -c']);
   includes(tools, ['python -m pip install --upgrade awscli']); // Third-party publication client only.
+  // The GPL wants the source at the place from which the program is offered.
+  includes(recipe, ['/bin/cp "$source_archive" "$output_dir/"']);
+  includes(tools, ['Publish the unmodified source beside the programs built from it', 'key="bilikara/tools/aria2/1.37.0/$name"',
+    `test "$(shasum -a 256 "$RUNNER_TEMP/$name" | awk '{print $1}')" = "$expected"`]);
 });
 
 test('actual immutable publication script is exercised offline for reuse/upload/race/corruption/failure', {skip: process.platform === 'win32'}, async () => {
@@ -418,7 +422,7 @@ test('iOS mobile lane builds the device IPA without entering Android signing or 
     'Install pinned Android tools', 'Cache Rust builds', 'Resolve Android libav C cache', 'Restore Android libav C cache',
     'Cache Gradle dependencies', 'Build and verify Android media before signing', 'Resolve APK and prepare signing', 'Build APK',
     'Compile Android playback service tests', 'Stage and verify APK', 'Upload APK test artifact',
-    'Upload corresponding Android libav source kit', 'Remove temporary signing file']) {
+    'Upload the source kit of all packages', 'Remove temporary signing file']) {
     includes(step(packages, name), ["inputs.platform == 'Android'"]);
   }
   const stage = step(packages, 'Stage iOS test artifact');
@@ -443,7 +447,7 @@ test('iOS mobile lane builds the device IPA without entering Android signing or 
 
 // Ported from R2 A7 (bilikara 98329496, fa199fc2) onto next's composite actions.
 test('Android media checker, APK gates and separate source kit run before signature inspection', () => {
-  const kitName = 'sources/bilikara-android-libav-9.0.1-arm64-v8a-source-kit.zip';
+  const kitName = 'sources/bilikara-third-party-sources.zip';
   const readelf = 'toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf';
   const checks = mobileChecks, packages = mobilePackages;
   // Checks: real media output feeds the real-library cases (skipped otherwise) and the six-library checker.
@@ -484,16 +488,16 @@ test('Android media checker, APK gates and separate source kit run before signat
   assert.equal(packages.split('verify-android-apk').length - 1, 1, 'one APK verifier call, always with --source-kit');
   // Uploaded after the APK-bound checks as the exact, unarchived kit file the APK
   // notice binds by name and SHA-256, so release collection can publish it.
-  const upload = step(packages, 'Upload corresponding Android libav source kit');
+  const upload = step(packages, 'Upload the source kit of all packages');
   includes(upload, ['uses: actions/upload-artifact@v7', 'archive: false',
     `path: src-tauri/gen/android/app/build/generated/bilikara-media/arm64-v8a/${kitName}`, 'if-no-files-found: error']);
   excludes(upload, ['name: android-libav-source-kit-arm64-v8a-']);
-  assert.ok(packages.indexOf('- name: Stage and verify APK') < packages.indexOf('- name: Upload corresponding Android libav source kit'));
+  assert.ok(packages.indexOf('- name: Stage and verify APK') < packages.indexOf('- name: Upload the source kit of all packages'));
   includes(stage, ['Sample B is required: CI never passes the Gradle sample opt-out', 'source_kit_sha256; releases publish it beside the APK']);
   // Release collection publishes the LGPL corresponding source beside the APK
   // (issue 4.12); its artifact name is the kit filename.
   includes(read('scripts/ci_release.mjs'), ["row.name?.startsWith('bilikara-')",
-    `export const ANDROID_SOURCE_KIT = '${path.basename(kitName)}';`, '{name: ANDROID_SOURCE_KIT, distribute: true}']);
+    `export const SOURCE_KIT = '${path.basename(kitName)}';`, '{name: SOURCE_KIT, distribute: true}']);
 });
 
 // Ported from R2 A7 (bilikara 98329496, fa199fc2): PR-level CI compiles Android cfg code.

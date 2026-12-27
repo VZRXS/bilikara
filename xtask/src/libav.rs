@@ -121,36 +121,6 @@ fn validate_manifest(vendor: &Path, data: &Value) -> Result<()> {
     Ok(())
 }
 
-/// What `media-libav/` gives the source kit of a desktop package besides the
-/// recipes of its platform. The kit also holds `xtask/`, which must compile there.
-const REBUILD_KIT: &[&str] = &[
-    "probe.h",
-    "probe.c",
-    "remux.c",
-    "pcm.c",
-    "live_ts.c",
-    "live_audio.c",
-    "composite.c",
-    "composite_blur.h",
-    "composite_gpu.h",
-    "composite_d3d11.c",
-    "composite_metal.m",
-    "cast_mux.c",
-    "cast_audio.c",
-    "ear_audio.c",
-    "EAR_AUDIO.md",
-    "CAST_MUX.md",
-    "stretch.cpp",
-    "test_shim.c",
-    "test_l2.c",
-    "test_metal.c",
-    "cast-exports.txt",
-    "windows_io.h",
-    "xtask.sh",
-    "REBUILD.md",
-    "fixtures/synthetic.h264",
-];
-
 pub fn stage(config: &Config, prefix: &Path, layout: &files::Layout) -> Result<()> {
     let vendor = &layout.vendor;
     let docs = &layout.docs;
@@ -211,73 +181,6 @@ pub fn stage(config: &Config, prefix: &Path, layout: &files::Layout) -> Result<(
         &prefix.join("licenses"),
         &docs.join("THIRD_PARTY_LICENSES/libav"),
         false,
-    )?;
-    let sources = docs.join("THIRD_PARTY_SOURCES");
-    fs::create_dir_all(&sources)?;
-    for source in fs::read_dir(prefix.join("source"))? {
-        let source = source?;
-        if config.platform.os != Os::Windows
-            || source
-                .path()
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("asc"))
-        {
-            files::copy(&source.path(), &sources.join(source.file_name()))?;
-        }
-    }
-    let mut rebuild = REBUILD_KIT.to_vec();
-    rebuild.extend(if config.platform.os == Os::Windows {
-        vec![
-            "build-windows.sh",
-            "build-windows-libraries.sh",
-            "prepare-windows.ps1",
-        ]
-    } else {
-        vec!["build-posix.sh", "build-posix-libraries.sh"]
-    });
-    for name in rebuild {
-        files::copy(
-            &config.root.join("media-libav").join(name),
-            &sources.join("media-libav").join(name),
-        )?;
-    }
-    files::tree(
-        &config.root.join("media-libav/signalsmith"),
-        &sources.join("media-libav/signalsmith"),
-        false,
-    )?;
-    // The migrated wrappers need this independent tool in the source kit.
-    // Include its locked sources, never a compiled tool or application Runtime.
-    for name in ["Cargo.toml", "Cargo.lock"] {
-        files::copy(
-            &config.root.join("xtask").join(name),
-            &sources.join("xtask").join(name),
-        )?;
-    }
-    files::tree(
-        &config.root.join("xtask/src"),
-        &sources.join("xtask/src"),
-        false,
-    )?;
-    for name in ["LICENSE", "NOTICE"] {
-        files::copy(&config.root.join(name), &sources.join("xtask").join(name))?;
-    }
-    // The copied xtask source retains the deprecated prepare-bbdown tool, so
-    // its license input stays with the rebuild kit. The companion source has
-    // parts that came under the MIT License.
-    for name in [
-        "BBDown-LICENSE.txt",
-        "bilikara-MIT-LICENSE.txt",
-        "ebur128-LICENSE.txt",
-    ] {
-        files::copy(
-            &config.root.join("third_party").join(name),
-            &sources.join("third_party").join(name),
-        )?;
-    }
-    files::copy(
-        &config.root.join("rust-toolchain.toml"),
-        &sources.join("rust-toolchain.toml"),
     )?;
     let host = layout
         .code
@@ -372,33 +275,4 @@ fn pe_imports(bytes: &[u8], platform: Platform) -> Result<Vec<String>> {
         }
     }
     Ok(imports)
-}
-
-#[cfg(test)]
-mod kit_tests {
-    use super::*;
-
-    /// A file that xtask includes at compile time and the kit lacks would keep
-    /// anyone from rebuilding the libraries.
-    #[test]
-    fn the_source_kit_has_every_file_that_xtask_includes() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut included = Vec::new();
-        for entry in fs::read_dir(root.join("src")).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().is_none_or(|kind| kind != "rs") {
-                continue;
-            }
-            let text = fs::read_to_string(path).unwrap();
-            included.extend(
-                text.split(concat!("include_str!(\"../../", "media-libav/"))
-                    .skip(1)
-                    .map(|rest| rest.split('"').next().unwrap().to_owned()),
-            );
-        }
-        assert!(!included.is_empty());
-        for name in included {
-            assert!(REBUILD_KIT.contains(&name.as_str()), "{name}");
-        }
-    }
 }

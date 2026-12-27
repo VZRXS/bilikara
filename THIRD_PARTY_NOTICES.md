@@ -4,6 +4,23 @@ This project, **bilikara**, may use, invoke, download, bundle, or interact with 
 
 This file is intended to document known third-party components and legal notices. It is not a complete legal analysis. Redistributors and binary packagers must verify the exact components, versions, build options, and licenses included in their own distribution.
 
+## Rust crates
+
+The packages contain about 470 crates from crates.io, among them Tauri, tokio, serde and rustls. Their names,
+versions, sources and license texts are in `third_party/rust-crates-LICENSES.txt`, which every package carries
+beside this file. `scripts/rust_licenses.mjs` makes it from the lockfiles; a changed lockfile needs a new one.
+
+## Android libraries
+
+The Android App contains AndroidX (activity, appcompat, lifecycle, webkit), Material Components for Android and
+the Kotlin standard library and coroutines, all under Apache-2.0, whose text is in `LICENSE`.
+
+## Source Han Sans
+
+`static/fonts/SourceHanSans-VF.ttf` is [Source Han Sans](https://github.com/adobe-fonts/source-han-sans) by
+Adobe, under the SIL Open Font License 1.1. Its text is in `third_party/SourceHanSans-LICENSE.txt` and in every
+package.
+
 ## Automatic volume
 
 The shared Rust runtime uses [ebur128 0.1.10](https://github.com/sdroege/ebur128)
@@ -293,8 +310,7 @@ The optional libav companion also compiles the native C++ Signalsmith Stretch
 `7bb1c8f36794d6980080ce817c91f8da8fe56a66`, under MIT
 ([upstream](https://github.com/Signalsmith-Audio/linear)). Source headers, both
 licenses and exact Git/SHA-256 provenance are in `media-libav/signalsmith/`
-and the desktop rebuild kit at
-`license/THIRD_PARTY_SOURCES/media-libav/signalsmith/`. The native wrapper is
+of the repository and of the source kit. The native wrapper is
 `media-libav/stretch.cpp`; the browser WebAssembly module remains independent.
 
 ## GStreamer playback engine (Linux desktop, v0.9 Preview 1)
@@ -356,9 +372,11 @@ It does not apply to third-party tools, platform content, downloaded media, cach
   does not enable GPL or nonfree components. The private dependency closure is
   checked for each platform and architecture before staging.
 - Packaged `license/THIRD_PARTY_LICENSES/libav/` contains the upstream license
-  texts. `libav-source.txt` identifies the library build and its corresponding
-  archive in `license/THIRD_PARTY_SOURCES/`; the same directory contains the
-  companion source and build scripts.
+  texts. `libav-source.txt` identifies the library build and its source.
+- The corresponding source of the libraries in all packages, desktop, Android and
+  iOS, is one file on the download page of every version, beside the packages:
+  `bilikara-third-party-sources.zip`. It contains the unmodified signed upstream
+  archive, the license texts, the companion source and the complete build recipes.
 - The library license and source obligations remain applicable when the CLI
   programs are omitted. The project's own license does not replace them.
 
@@ -374,11 +392,9 @@ is covered by the NDK `NOTICE`, copied into the APK as
 `assets/bilikara-media/<abi>/licenses/Android-NDK-NOTICE.txt` beside the
 Signalsmith licenses. The APK's `assets/bilikara-media/<abi>/licenses/libav-source.txt`
 records the exact configuration, source hash, signing fingerprint and
-source-kit filename. Distribute
-`bilikara-android-libav-9.0.1-<abi>-source-kit.zip` alongside the
-corresponding APK at the same download location. The separate kit contains
-the unmodified signed upstream archive, license texts, companion source,
-configuration records and rebuild tooling; it is not embedded in the APK.
+source-kit filename; its `build-info.json` has the kit's SHA-256. The kit is
+not embedded in the APK. On iOS the libraries are linked into the dynamic
+framework `BilikaraMedia.framework`, which can be rebuilt and replaced.
 See `docs/android-libav.md`.
 
 ## 4. aria2c
@@ -394,7 +410,11 @@ archive using AppleTLS and system libraries only. The DownKyi source consumes ch
 architecture-specific URL and SHA-256 locks when the user selects it and confirms preparation;
 ordinary application CI does not rebuild or republish the tool. The project-controlled mirror
 archive includes the upstream license and provenance. Homebrew is an optional fallback, not a
-prerequisite.
+prerequisite. The unmodified source of that executable is `aria2-1.37.0.tar.xz`, SHA-256
+`60a420ad7085eb616cb6e2bdf0a7206d68ff3d37fb5a956dc44242eb2f79b66b`, from the
+[upstream release](https://github.com/aria2/aria2/releases/tag/release-1.37.0); the build recipe is
+`scripts/build_portable_macos_aria2.sh`. Whoever offers the executable for download offers this
+source at the same place.
 
 ## 5. Reqwest
 

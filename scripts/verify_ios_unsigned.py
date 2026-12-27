@@ -21,7 +21,7 @@ import zipfile
 CAST_FRAMEWORK = 'Frameworks/BilikaraMedia.framework/'
 CAST_EXECUTABLE = 'BilikaraMedia'
 CAST_SOURCE_SHA = 'cf38e0e28c7e5605942c4a77755349b0145804a397af37eb1fb4c77cb237f635'
-CAST_SOURCE_KIT = 'BilikaraMedia-source-kit.zip'
+SOURCE_KIT = 'bilikara-third-party-sources.zip'
 CAST_EXPORTS = {'_' + name for name in
                 (Path(__file__).resolve().parents[1] / 'media-libav/cast-exports.txt').read_text().splitlines()}
 CAST_SYSTEM_LIBRARIES = {
@@ -106,33 +106,26 @@ def dylib_name(command):
 
 
 def verify_cast_source(ipa, licenses):
-    files = {'COPYING.LGPLv2.1', 'LICENSE.md', 'Signalsmith-Stretch.txt',
-             'Signalsmith-Linear.txt', 'libav-source.txt', CAST_SOURCE_KIT}
-    require({licenses + name for name in files} <= set(ipa.namelist()),
+    # The source kit stands beside the packages; the framework names it and keeps the
+    # configuration of its own build.
+    limits = dict.fromkeys(('COPYING.LGPLv2.1', 'LICENSE.md', 'Signalsmith-Stretch.txt',
+                            'Signalsmith-Linear.txt', 'libav-source.txt'), 65536)
+    limits.update({'config.h': 1024 ** 2, 'config_components.h': 1024 ** 2})
+    require({licenses + name for name in limits} <= set(ipa.namelist()),
             'Incomplete iOS cast companion licenses/source')
-    for name in files - {CAST_SOURCE_KIT}:
-        require(0 < ipa.getinfo(licenses + name).file_size <= 65536, 'Invalid companion license size')
-    require(0 < ipa.getinfo(licenses + CAST_SOURCE_KIT).file_size <= 32 * 1024 ** 2, 'Invalid source kit size')
-    blob = ipa.read(licenses + CAST_SOURCE_KIT)
-    digest = hashlib.sha256(blob).hexdigest()
-    notice = ipa.read(licenses + 'libav-source.txt').decode('utf-8').splitlines()
-    require(f'Source kit SHA-256: {digest}' in notice and
-            f'Original FFmpeg source SHA-256: {CAST_SOURCE_SHA}' in notice, 'iOS cast source kit binding mismatch')
-    with checked_zip(io.BytesIO(blob), 64 * 1024 ** 2, 4000) as kit:
-        archive = 'source/ffmpeg-9.0.1.tar.xz'
-        required = {archive, archive + '.asc', 'source/ffmpeg-devel.asc', 'records/config.h',
-                    'records/config_components.h', 'media-libav/probe.c', 'media-libav/cast_mux.c',
-                    'media-libav/live_audio.c', 'media-libav/stretch.cpp', 'media-libav/signalsmith/sources.json',
-                    'media-libav/build-ios-cast.sh', 'media-libav/cast-exports.txt', 'xtask/src/ios_libav.rs', 'xtask/src/mobile_libav.rs',
-                    'xtask/Cargo.lock', 'REBUILD-IOS.md'}
-        require(required <= set(kit.namelist()) and all(kit.getinfo(name).file_size > 0 for name in required),
-                'Incomplete iOS cast rebuild kit')
-        require(hashlib.sha256(kit.read(archive)).hexdigest() == CAST_SOURCE_SHA, 'Unexpected FFmpeg source archive')
-        for feature in ('AAC_ENCODER', 'H264_VIDEOTOOLBOX_ENCODER', 'MPEG2VIDEO_ENCODER',
-                        'H264_DECODER', 'MOV_DEMUXER', 'MPEGTS_MUXER', 'FLAC_DECODER'):
-            require(f'#define CONFIG_{feature} 1'.encode() in kit.read('records/config_components.h').splitlines(),
-                    f'Missing native iOS cast build capability: {feature}')
-    return digest
+    for name, limit in limits.items():
+        require(0 < ipa.getinfo(licenses + name).file_size <= limit, 'Invalid companion license size')
+    require(not any(name.endswith('.zip') for name in ipa.namelist() if name.startswith(licenses)),
+            'The source kit belongs beside the package')
+    notice = ipa.read(licenses + 'libav-source.txt').decode('utf-8')
+    require(f'Original FFmpeg source SHA-256: {CAST_SOURCE_SHA}' in notice.splitlines()
+            and SOURCE_KIT in notice and 'separately on the download page' in notice,
+            'iOS cast source kit is not named')
+    components = ipa.read(licenses + 'config_components.h').splitlines()
+    for feature in ('AAC_ENCODER', 'H264_VIDEOTOOLBOX_ENCODER', 'MPEG2VIDEO_ENCODER',
+                    'H264_DECODER', 'MOV_DEMUXER', 'MPEGTS_MUXER', 'FLAC_DECODER'):
+        require(f'#define CONFIG_{feature} 1'.encode() in components,
+                f'Missing native iOS cast build capability: {feature}')
 
 
 def verify_cast_companion(ipa, app, temporary, objdump=None, signed=False):
@@ -175,10 +168,10 @@ def verify_cast_companion(ipa, app, temporary, objdump=None, signed=False):
             symbols = set(re.findall(rb'^0x[0-9a-fA-F]+[ \t]+(_bm_\w+)[ \t]*$', output.read(), re.MULTILINE))
         require({symbol.encode('ascii') for symbol in CAST_EXPORTS} <= symbols,
                 'Missing L0/L1 cast companion exports')
-    kit_digest = verify_cast_source(ipa, framework + 'Licenses/')
+    verify_cast_source(ipa, framework + 'Licenses/')
     return dict(architecture='arm64', platform='iOS', minimum_os='15.0',
                 size=len(data), digest='sha256:' + hashlib.sha256(data).hexdigest(),
-                source_kit_digest='sha256:' + kit_digest, exports_checked=objdump is not None)
+                exports_checked=objdump is not None)
 
 
 def payload_app(names):

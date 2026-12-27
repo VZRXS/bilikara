@@ -1,4 +1,4 @@
-//! Pinned FFmpeg source, L0/L1 codec profile and corresponding-source kit for mobile companions.
+//! Pinned FFmpeg source, L0/L1 codec profile of the mobile companions and the one source kit of all packages.
 use crate::{Result, files, libav_prepare as paths};
 use sha2::{Digest, Sha256};
 use std::{
@@ -13,6 +13,9 @@ use std::{
 pub(crate) const VERSION: &str = "9.0.1";
 pub(crate) const SOURCE_SHA: &str =
     "cf38e0e28c7e5605942c4a77755349b0145804a397af37eb1fb4c77cb237f635";
+/// The corresponding source of the libraries in every package, whatever its platform. It
+/// stands beside the packages on the download page, so none of them carries a copy.
+pub(crate) const SOURCE_KIT: &str = "bilikara-third-party-sources.zip";
 pub(crate) const FINGERPRINT: &str = "FCF986EA15E6E293A5644F10B4322F04D67658D8";
 pub(crate) const CAST_CONFIGURE: &[&str] = &[
     "--disable-everything",
@@ -138,12 +141,23 @@ pub(crate) fn prepare_source(work: &Path, input: Option<&Path>) -> Result<PathBu
     Ok(prefix)
 }
 
-pub(crate) fn source_kit(
-    root: &Path,
-    prefix: &Path,
-    to: &Path,
-    instructions: (&str, &[u8]),
-) -> Result<()> {
+/// The kit holds `media-libav/` and `xtask/src/` whole and these files.
+const KIT_FILES: &[&str] = &[
+    "xtask/Cargo.toml",
+    "xtask/Cargo.lock",
+    "rust-toolchain.toml",
+    "LICENSE",
+    "NOTICE",
+    "THIRD_PARTY_NOTICES.md",
+    "third_party/bilikara-MIT-LICENSE.txt",
+    "third_party/BBDown-LICENSE.txt",
+    "third_party/ebur128-LICENSE.txt",
+    "third_party/FFmpeg-LGPL-2.1.txt",
+    "third_party/rust-crates-LICENSES.txt",
+    "third_party/SourceHanSans-LICENSE.txt",
+];
+
+pub(crate) fn source_kit(root: &Path, prefix: &Path, to: &Path) -> Result<()> {
     let mut zip = zip::ZipWriter::new(fs::File::create(to)?);
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated)
@@ -187,19 +201,16 @@ pub(crate) fn source_kit(
     for name in ["media-libav", "xtask/src"] {
         add(&mut zip, &root.join(name), Path::new(name), options)?;
     }
-    for name in [
-        "xtask/Cargo.toml",
-        "xtask/Cargo.lock",
-        "rust-toolchain.toml",
-        "LICENSE",
-        "NOTICE",
-        "THIRD_PARTY_NOTICES.md",
-        "third_party/bilikara-MIT-LICENSE.txt",
-    ] {
+    for name in KIT_FILES {
         add(&mut zip, &root.join(name), Path::new(name), options)?;
     }
-    zip.start_file(instructions.0, options)?;
-    std::io::Write::write_all(&mut zip, instructions.1)?;
+    // The guide for every platform, where somebody who opens the kit looks first.
+    add(
+        &mut zip,
+        &root.join("media-libav/REBUILD.md"),
+        Path::new("REBUILD.md"),
+        options,
+    )?;
     zip.finish()?;
     Ok(())
 }
@@ -339,6 +350,46 @@ impl Drop for Job {
     fn drop(&mut self) {
         unsafe {
             windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod kit_tests {
+    use super::*;
+
+    /// A file that xtask includes at compile time and the kit lacks would keep anyone
+    /// from rebuilding the libraries.
+    #[test]
+    fn the_source_kit_has_every_file_that_xtask_includes() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut included = 0;
+        let mut directories = vec![root.join("src")];
+        while let Some(directory) = directories.pop() {
+            for entry in fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    directories.push(path);
+                    continue;
+                }
+                let text = fs::read_to_string(&path).unwrap();
+                for name in text
+                    .split(concat!("!(\"../", "../"))
+                    .skip(1)
+                    .map(|rest| rest.split('"').next().unwrap())
+                {
+                    included += 1;
+                    assert!(
+                        name.starts_with("media-libav/") || KIT_FILES.contains(&name),
+                        "{}: {name}",
+                        path.display()
+                    );
+                }
+            }
+        }
+        assert!(included > 0);
+        for name in KIT_FILES {
+            assert!(root.join("..").join(name).is_file(), "{name}");
         }
     }
 }

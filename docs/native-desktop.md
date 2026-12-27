@@ -144,9 +144,11 @@ reached through relative links from `vendor/`. The archive adds `导入旧数据
   and their results are rejected. Windows adds the MSVC runtime files of the selected
   redistributable, with their license records; MSYS2 supplies build tools only. macOS carries the
   pinned aria2c download manifest instead of the tool.
-- `license/` holds the licenses and `THIRD_PARTY_SOURCES/` with the signed FFmpeg source, the
-  companion sources, the recipes and the locked `xtask`, so that a user can rebuild and replace the
-  libraries. This guide is not shipped.
+- `license/` holds the licenses. The signed FFmpeg source, the companion sources, the recipes and the
+  locked `xtask`, with which a user can rebuild and replace the libraries, stand beside the packages of
+  every release as `bilikara-third-party-sources.zip`, once for all platforms. This guide is not shipped.
+- Settings → Advanced Settings → Open-source licenses shows the texts from the Host itself
+  (`native_host/licenses.rs`), because nobody can open the files of a package on a phone.
 - Packages contain no Python, FFI library, FFmpeg/ffprobe program or BBDown.
 - The Host finds libav in the installed resources before any worker starts. A broken package fails
   explicitly.

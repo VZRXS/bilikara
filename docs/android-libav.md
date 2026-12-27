@@ -71,12 +71,12 @@ loader can access regular files in `ApplicationInfo.nativeLibraryDir`.
 `BILIKARA_ANDROID_LIBAV_CACHE` and `BILIKARA_LIBAV_SOURCE_DIR` name an absolute cache and an
 offline source directory.
 
-Only the generated `jniLibs` and `assets` enter the APK. Publish
-the source-kit ZIP **separately beside the corresponding APK at the
-same download location**. CI uploads it as an unarchived artifact, and the release
-collection (`scripts/ci_release.mjs`) publishes it with that exact filename and lists it in
-`SHA256SUMS`. Releases up to v0.8.0 lack this asset; their kits must be supplied on request
-from the retained build artifacts.
+Only the generated `jniLibs` and `assets` enter the APK. `bilikara-third-party-sources.zip` is
+the source kit of all six packages: publish it **beside them at the same download location**. CI
+uploads it as an unarchived artifact, and the release collection (`scripts/ci_release.mjs`)
+publishes it with that exact filename and lists it in `SHA256SUMS`. Releases up to v0.8.0 carry
+the kit in their desktop packages and lack one for the APK; it must be supplied on request from
+the retained build artifacts.
 
 The APK metadata binds the kit by filename and SHA-256. Validate both files together; the
 verifier rejects embedded or mismatched kits, missing licenses, corrupt FFmpeg sources and

@@ -730,10 +730,7 @@ fn validate_output(out: &Path) -> Result<Value> {
         return Err("Android media must contain exactly the selected library set".into());
     }
     let asset_root = format!("assets/bilikara-media/{}/", selected.name);
-    let kit_name = format!(
-        "bilikara-android-libav-{VERSION}-{}-source-kit.zip",
-        selected.name
-    );
+    let kit_name = mobile_libav::SOURCE_KIT;
     let kit = format!("sources/{kit_name}");
     if info["source_kit_sha256"] != digest(&fs::read(out.join(&kit))?)
         || info["source_kit"] != kit_name
@@ -750,9 +747,6 @@ fn validate_output(out: &Path) -> Result<Value> {
         return Err("Android output contains missing or unrelated source/license assets".into());
     }
     Ok(info)
-}
-fn source_kit(root: &Path, prefix: &Path, to: &Path) -> Result<()> {
-    mobile_libav::source_kit(root, prefix, to, ("REBUILD-ANDROID.md", b"# Android libav rebuild\n\nInstall the pinned Rust toolchain, NDK 27.0.12077973 and bash, make, gcc, tar, curl, gpg/gpgv (MSYS2 on Windows). From this extracted root run:\n\ncargo run --manifest-path xtask/Cargo.toml --locked --target host-tuple -- android-libav --ndk <absolute NDK> --abi arm64-v8a --out <absolute output> --cache <absolute cache> --source-dir <absolute extracted source/>\n\nThe original signed FFmpeg 9.0.1 tarball is unmodified. records/config.h contains the exact FFmpeg configuration. Companion source and complete xtask rebuild tooling are included. Use a fresh cache for a clean rebuild.\n"))
 }
 // The companion sources, headers and libraries are copied under the owned stage
 // directory first; NDK clang then sees only relative arguments there, so quoted
@@ -905,6 +899,8 @@ fn companion(root: &Path, o: &Options, tc: &Path, prefix: &Path, key: &str) -> R
         "NOTICE",
         "THIRD_PARTY_NOTICES.md",
         "third_party/bilikara-MIT-LICENSE.txt",
+        "third_party/rust-crates-LICENSES.txt",
+        "third_party/SourceHanSans-LICENSE.txt",
     ] {
         let file = Path::new(name).file_name().ok_or("Invalid license name")?;
         files::copy(&root.join(name), &assets.join("licenses").join(file))?;
@@ -924,13 +920,10 @@ fn companion(root: &Path, o: &Options, tc: &Path, prefix: &Path, key: &str) -> R
             files::copy(&source, &assets.join("licenses").join(name))?;
         }
     }
-    let kit_name = format!(
-        "bilikara-android-libav-{VERSION}-{}-source-kit.zip",
-        o.abi.name
-    );
+    let kit_name = mobile_libav::SOURCE_KIT;
     fs::create_dir(payload.join("sources"))?;
-    source_kit(root, prefix, &payload.join("sources").join(&kit_name))?;
-    let kit_sha256 = digest(&fs::read(payload.join("sources").join(&kit_name))?);
+    mobile_libav::source_kit(root, prefix, &payload.join("sources").join(kit_name))?;
+    let kit_sha256 = digest(&fs::read(payload.join("sources").join(kit_name))?);
     fs::write(
         assets.join("licenses/libav-source.txt"),
         format!(
@@ -1317,11 +1310,7 @@ mod tests {
         }
         fs::write(assets.join("build-info.json"), "{}").unwrap();
         fs::write(assets.join("licenses/libav-source.txt"), "source location").unwrap();
-        fs::write(
-            out.join("sources/bilikara-android-libav-9.0.1-arm64-v8a-source-kit.zip"),
-            "kit",
-        )
-        .unwrap();
+        fs::write(out.join("sources/bilikara-third-party-sources.zip"), "kit").unwrap();
         reseal(out);
     }
     fn reseal(out: &Path) {
@@ -1329,8 +1318,8 @@ mod tests {
             &out.join("build-info.json"),
             &json!({"schema_version":1,"kind":"android-libav",
             "abi":"arm64-v8a","ndk":NDK,"ffmpeg":VERSION,"signalsmith":false,
-            "source_kit":"bilikara-android-libav-9.0.1-arm64-v8a-source-kit.zip",
-            "source_kit_sha256":digest(&fs::read(out.join("sources/bilikara-android-libav-9.0.1-arm64-v8a-source-kit.zip")).unwrap()),
+            "source_kit":"bilikara-third-party-sources.zip",
+            "source_kit_sha256":digest(&fs::read(out.join("sources/bilikara-third-party-sources.zip")).unwrap()),
             "files":output_inventory(out).unwrap()}),
         )
         .unwrap();
@@ -1381,6 +1370,7 @@ mod tests {
         let prefix = temp.path().join("prefix");
         for name in [
             "media-libav/probe.c",
+            "media-libav/REBUILD.md",
             "xtask/src/main.rs",
             "xtask/Cargo.toml",
             "xtask/Cargo.lock",
@@ -1389,6 +1379,11 @@ mod tests {
             "NOTICE",
             "THIRD_PARTY_NOTICES.md",
             "third_party/bilikara-MIT-LICENSE.txt",
+            "third_party/BBDown-LICENSE.txt",
+            "third_party/ebur128-LICENSE.txt",
+            "third_party/FFmpeg-LGPL-2.1.txt",
+            "third_party/rust-crates-LICENSES.txt",
+            "third_party/SourceHanSans-LICENSE.txt",
         ] {
             let p = root.join(name);
             fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -1406,7 +1401,7 @@ mod tests {
             fs::write(p, name.as_bytes()).unwrap();
         }
         let kit = temp.path().join("kit.zip");
-        source_kit(&root, &prefix, &kit).unwrap();
+        mobile_libav::source_kit(&root, &prefix, &kit).unwrap();
         let mut archive = zip::ZipArchive::new(fs::File::open(kit).unwrap()).unwrap();
         assert!(archive.by_name("xtask/Cargo.lock").is_ok());
         assert!(archive.by_name("media-libav/probe.c").is_ok());
@@ -1420,11 +1415,14 @@ mod tests {
         assert_eq!(original, b"source/ffmpeg-9.0.1.tar.xz");
         let mut instructions = String::new();
         archive
-            .by_name("REBUILD-ANDROID.md")
+            .by_name("REBUILD.md")
             .unwrap()
             .read_to_string(&mut instructions)
             .unwrap();
-        assert!(instructions.contains("--source-dir"));
+        assert_eq!(
+            instructions, "media-libav/REBUILD.md",
+            "the guide stands in front"
+        );
     }
     #[test]
     fn cache_rejects_downstream_payload_and_inventory_mismatch() {

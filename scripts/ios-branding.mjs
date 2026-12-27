@@ -16,7 +16,8 @@ const sampleHash = '52d1298bb8c8421a49f0fc5e9186460a45e214319fb7d0ecd385b45b9b71
 const castSampleFiles = ['sample-b.ts', 'SOURCE.md'];
 // The same texts that the desktop packages carry in their license folder.
 const licenseFiles = ['LICENSE', 'NOTICE', 'LEGAL.md', 'THIRD_PARTY_NOTICES.md',
-  'third_party/bilikara-MIT-LICENSE.txt', 'third_party/ebur128-LICENSE.txt'];
+  'third_party/bilikara-MIT-LICENSE.txt', 'third_party/ebur128-LICENSE.txt',
+  'third_party/rust-crates-LICENSES.txt', 'third_party/SourceHanSans-LICENSE.txt'];
 const requireBrand = (condition, code) => {if (!condition) throw Error(code);};
 const json = file => JSON.parse(readFileSync(file, 'utf8'));
 

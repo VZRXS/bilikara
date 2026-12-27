@@ -1,5 +1,5 @@
 //! Inspect the final archive, independently of Gradle's intermediate outputs.
-use crate::{Result, android_libav};
+use crate::{Result, android_libav, mobile_libav};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -113,7 +113,7 @@ fn source_kit(data: Vec<u8>) -> Result<()> {
         "media-libav/live_audio.c",
         "media-libav/stretch.cpp",
         "media-libav/REBUILD.md",
-        "REBUILD-ANDROID.md",
+        "REBUILD.md",
         "records/config.h",
         "licenses/COPYING.LGPLv2.1",
         "xtask/Cargo.toml",
@@ -128,25 +128,18 @@ fn source_kit(data: Vec<u8>) -> Result<()> {
     }
     Ok(())
 }
-fn kit_binding(
-    info: &Value,
-    abi: &str,
-    kit: &Path,
-    data: &[u8],
-    embedded: bool,
-    notice: &str,
-) -> Result<()> {
+fn kit_binding(info: &Value, kit: &Path, data: &[u8], embedded: bool, notice: &str) -> Result<()> {
     if embedded {
         return Err("Source kit must be distributed separately from APK".into());
     }
-    let kit_name = format!("bilikara-android-libav-9.0.1-{abi}-source-kit.zip");
+    let kit_name = mobile_libav::SOURCE_KIT;
     if info["source_kit"] != kit_name
-        || kit.file_name() != Some(OsStr::new(&kit_name))
+        || kit.file_name() != Some(OsStr::new(kit_name))
         || info["source_kit_sha256"] != format!("{:x}", Sha256::digest(data))
     {
         return Err("Separate source kit does not match APK media metadata".into());
     }
-    if !notice.contains(&kit_name) || !notice.contains("separately alongside this APK") {
+    if !notice.contains(kit_name) || !notice.contains("separately alongside this APK") {
         return Err("Missing separate source-kit distribution notice".into());
     }
     Ok(())
@@ -265,6 +258,8 @@ pub(super) fn verify(ndk: &Path, apk: &Path, abi: &str, kit: &Path) -> Result<Va
         "licenses/NOTICE",
         "licenses/THIRD_PARTY_NOTICES.md",
         "licenses/bilikara-MIT-LICENSE.txt",
+        "licenses/rust-crates-LICENSES.txt",
+        "licenses/SourceHanSans-LICENSE.txt",
     ] {
         if bytes(
             &mut zip,
@@ -286,10 +281,9 @@ pub(super) fn verify(ndk: &Path, apk: &Path, abi: &str, kit: &Path) -> Result<Va
     )?)?;
     kit_binding(
         &info,
-        abi,
         kit,
         &data,
-        names.keys().any(|name| name.ends_with("source-kit.zip")),
+        names.keys().any(|name| name.ends_with("sources.zip")),
         &notice,
     )?;
     source_kit(data)?;
@@ -337,13 +331,13 @@ mod tests {
     use super::*;
     #[test]
     fn separate_kit_is_bound_to_apk_and_never_embedded() {
-        let name = "bilikara-android-libav-9.0.1-arm64-v8a-source-kit.zip";
+        let name = mobile_libav::SOURCE_KIT;
         let data = b"binding fixture only; source contents verified separately";
         let info =
             json!({"source_kit":name,"source_kit_sha256":format!("{:x}", Sha256::digest(data))});
         let notice = format!("{name} distributed separately alongside this APK");
         let check = |info: &Value, path: &str, data: &[u8], embedded, notice: &str| {
-            kit_binding(info, "arm64-v8a", Path::new(path), data, embedded, notice)
+            kit_binding(info, Path::new(path), data, embedded, notice)
         };
         assert!(check(&info, name, data, false, &notice).is_ok());
         assert!(check(&info, name, data, true, &notice).is_err());

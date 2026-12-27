@@ -62,27 +62,18 @@ pub(crate) fn run(args: Vec<OsString>) -> Result<()> {
 
     let framework = work.path().join("BilikaraMedia.framework");
     let licenses = framework.join("Licenses");
-    let kit = licenses.join("BilikaraMedia-source-kit.zip");
-    media::source_kit(&root, &prefix, &kit, ("REBUILD-IOS.md", br#"# BilikaraMedia iPhoneOS companion
-
-Install Xcode with its iPhoneOS SDK, the pinned Rust toolchain, and GnuPG.
-From the extracted kit:
-
-    cargo run --manifest-path xtask/Cargo.toml --locked --target host-tuple -- ios-libav --out /absolute/new/BilikaraMedia.framework --source-dir /absolute/extracted/kit/source
-
-This rebuilds the complete replaceable dynamic framework from the unmodified
-signed FFmpeg release, exact companion and Signalsmith sources, and the Apple
-link recipe. records/config.h records the original FFmpeg configuration.
-Re-embed and sign the app with your own authorization on iOS.
-"#))?;
+    // The kit has the recipe; this build's own result stays with the framework.
+    for name in ["config.h", "config_components.h"] {
+        crate::files::copy(&prefix.join("records").join(name), &licenses.join(name))?;
+    }
     fs::write(
         licenses.join("libav-source.txt"),
         format!(
-            "FFmpeg {} (LGPL-2.1-or-later), linked into a dynamically loaded framework.\nOriginal FFmpeg source SHA-256: {}\nSigning fingerprint: {}\nCorresponding source and framework rebuild: BilikaraMedia-source-kit.zip\nSource kit SHA-256: {}\n",
+            "FFmpeg {} (LGPL-2.1-or-later), linked into a dynamically loaded framework.\nOriginal FFmpeg source SHA-256: {}\nSigning fingerprint: {}\nConfiguration: config.h and config_components.h\nCorresponding source and framework rebuild: {}, separately on the download page of this version: https://github.com/VZRXS/bilikara/releases\n",
             media::VERSION,
             media::SOURCE_SHA,
             media::FINGERPRINT,
-            media::digest(&fs::read(kit)?)
+            media::SOURCE_KIT,
         ),
     )?;
     // The owned staging directory is a sibling on the same filesystem.

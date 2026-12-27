@@ -95,22 +95,17 @@ pub fn write(config: &Config, docs: &Path) -> Result<()> {
     }
     let licenses = docs.join("THIRD_PARTY_LICENSES");
     fs::create_dir_all(&licenses)?;
-    for name in ["bilikara-MIT-LICENSE.txt", "ebur128-LICENSE.txt"] {
+    for name in [
+        "bilikara-MIT-LICENSE.txt",
+        "ebur128-LICENSE.txt",
+        "rust-crates-LICENSES.txt",
+        "SourceHanSans-LICENSE.txt",
+    ] {
         files::copy(
             &config.root.join("third_party").join(name),
             &licenses.join(name),
         )?;
     }
-    let source_archive = config.env.text("BILIKARA_FFMPEG_SOURCE_ARCHIVE");
-    let archive_name = if source_archive.is_empty() {
-        "not recorded".into()
-    } else {
-        Path::new(&source_archive)
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned()
-    };
     fs::write(
         licenses.join("libav-source.txt"),
         format!(
@@ -121,12 +116,13 @@ programs, GPL and nonfree components; see libav/COPYING.LGPLv2.1 and libav/LICEN
 - FFmpeg library version: {}\n\
 - Official source URL: {}\n\
 - Source SHA-256: {}\n\
-- Exact source archive: ../THIRD_PARTY_SOURCES/{archive_name}\n\
-- Build scripts and companion source: ../THIRD_PARTY_SOURCES/media-libav/\n\
+- Exact source archive, build scripts and companion source: {}\n\
+- Download page with that file: https://github.com/VZRXS/bilikara/releases\n\
 - Upstream legal information: https://ffmpeg.org/legal.html\n",
             recorded(config, "BILIKARA_FFMPEG_SOURCE_VERSION"),
             recorded(config, "BILIKARA_FFMPEG_SOURCE_URL"),
             recorded(config, "BILIKARA_FFMPEG_SOURCE_SHA256"),
+            crate::mobile_libav::SOURCE_KIT,
         ),
     )?;
     // DEPRECATED (v0.9): BBDown is no longer packaged; no redistribution notes.
@@ -165,14 +161,6 @@ programs, GPL and nonfree components; see libav/COPYING.LGPLv2.1 and libav/LICEN
     //         recorded(config, "BILIKARA_BBDOWN_SHA256"),
     //     ),
     // )?;
-    if let Some(source) = archive(config)? {
-        files::copy(
-            &source,
-            &docs
-                .join("THIRD_PARTY_SOURCES")
-                .join(source.file_name().ok_or("missing archive filename")?),
-        )?;
-    }
     // DEPRECATED (v0.9): BBDown license/version records are not packaged.
     // files::copy(
     //     &bbdown_license(config)?,
