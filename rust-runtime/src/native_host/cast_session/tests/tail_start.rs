@@ -344,18 +344,24 @@ fn a_reconnect_near_the_end() {
 
 /// Nobody knows how every receiver reads. One that never gets the last part
 /// hears these seconds twice, and not for ever.
-#[test]
-#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real reconnects"]
-fn a_receiver_that_never_reads_the_end() {
+fn never_reads_the_end(l1: bool, left: f64, late: u64) {
     let _serial = serial();
-    let song = Song::reading("file", false, Some((0.0, 0.3)));
-    song.tv(|tv| tv.no_position = true);
-    song.seek(END - 3.0);
+    let song = Song::reading("file", l1, Some((0.0, 0.3)));
+    song.tv(|tv| {
+        tv.no_position = true;
+        // Then the clock of the Host reaches the end before it does.
+        tv.starts_late = Duration::from_millis(late);
+    });
+    song.seek(END - left);
     let starts = song.starts();
     song.until(30.0, |_| song.starts() == starts + 1);
     assert_eq!(song.host.snapshot()["current_item"]["id"], "song-one");
     song.until(30.0, |s| s["current_item"]["id"] == "song-two");
     song.once("song-one");
+    song.tv(|tv| tv.starts_late = Duration::ZERO);
+    song.sings("song-two");
+    let more = song.starts() - starts - 1;
+    assert_eq!(more, 1, "l1={l1} left={left} late={late}");
     let graces: Vec<_> = recent_outputs()
         .iter()
         .flat_map(|o| o["end_attempts"].as_array().cloned().unwrap_or_default())
@@ -365,6 +371,215 @@ fn a_receiver_that_never_reads_the_end() {
         graces.contains(&json!(["tail_start", "delivery_waived"])),
         "{graces:?}"
     );
+}
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real reconnects"]
+fn a_receiver_that_never_reads_the_end() {
+    for late in [0, 100, 200, 350, 500, 1000, 2000] {
+        never_reads_the_end(false, 3.0, late);
+    }
+}
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real reconnects"]
+fn less_and_more_of_an_end_that_is_never_read() {
+    for (l1, left, late) in [
+        (false, 0.3, 200),
+        (false, 1.5, 350),
+        // The new file begins almost two seconds before that.
+        (false, 2.1, 0),
+        (false, 2.5, 200),
+        (false, 5.5, 350),
+        (true, 3.0, 200),
+        (true, 2.5, 350),
+    ] {
+        never_reads_the_end(l1, left, late);
+    }
+}
+
+/// It stops too soon every time. These seconds come once more, not again and
+/// again, and what the user does in them counts.
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real reconnects"]
+fn the_end_is_repeated_once() {
+    let _serial = serial();
+    let again = || {
+        let song = Song::reading("file", false, Some((0.0, 0.3)));
+        song.tv(|tv| {
+            tv.no_position = true;
+            tv.starts_late = Duration::from_millis(350);
+        });
+        song.seek(END - 4.0);
+        let starts = song.starts();
+        song.until(30.0, |_| song.starts() == starts + 1);
+        song.sings("song-one");
+        (song, starts)
+    };
+    // The receiver gives up in the repetition as well.
+    let (song, starts) = again();
+    let from = Instant::now();
+    song.until(60.0, |s| {
+        assert_eq!(s["current_item"]["id"], "song-one");
+        if song.tv(|tv| tv.media.as_ref().unwrap().position > 0.7) {
+            song.tv(|tv| tv.state = "STOPPED");
+        }
+        s["cast"]["phase"] == "waiting_network"
+    });
+    let more = song.starts() - starts;
+    eprintln!("{more} starts in {:.1}s", from.elapsed().as_secs_f64());
+    // The limit of one recovery holds for all of them.
+    assert_eq!(more, RECONNECT_BACKOFF.len());
+    drop(song);
+
+    for command in ["seek", "pause", "next"] {
+        let (song, starts) = again();
+        match command {
+            "seek" => {
+                // The file begins later than that and has to be made again.
+                song.seek(8.0);
+                assert_eq!(song.starts(), starts + 2);
+                song.stays(8.0);
+                // The Host cannot see where such a receiver is.
+                let position = song.tv(|tv| tv.media.as_ref().unwrap().position);
+                assert!((14.0..24.0).contains(&position), "{position}");
+            }
+            "pause" => {
+                song.command("pause");
+                song.stays(10.0);
+                assert_eq!(song.host.snapshot()["cast"]["is_paused"], true);
+                assert_eq!(song.starts(), starts + 1);
+                song.tv(|tv| tv.jumps = Some(ALL));
+                song.command("play");
+                song.until(12.0, |s| s["current_item"]["id"] == "song-two");
+                song.once("song-one");
+            }
+            _ => {
+                song.command("next");
+                song.sings("song-two");
+                song.once("song-one");
+                thread::sleep(Duration::from_secs(8));
+                assert_eq!(song.host.snapshot()["current_item"]["id"], "song-two");
+            }
+        }
+    }
+}
+
+/// The place is the right one, but nothing was heard yet.
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real transport polling"]
+fn a_receiver_that_only_loads_the_end() {
+    let _serial = serial();
+    for clock in [true, false] {
+        // The output begins there: a Seek that the Host checks by the position.
+        let song = Song::reading("file", false, Some(ALL));
+        song.seek(END - 4.0);
+        let output = |on: bool| {
+            song.host
+                .post("/api/cast/output", json!({"enabled":on}))
+                .unwrap();
+            song.until(8.0, |s| s["cast"]["busy"] == false);
+        };
+        output(false);
+        song.until(8.0, |s| s["cast"]["owns_playback"] == false);
+        song.tv(|tv| tv.starts_late = Duration::from_secs(20));
+        let starts = song.starts();
+        song.host
+            .post("/api/cast/output", json!({"enabled":true}))
+            .unwrap();
+        song.until(8.0, |_| song.starts() == starts + 1);
+        // Play has to be answered by PLAYING before the Seek comes.
+        song.tv(|tv| tv.loading = Default::default());
+        song.until(8.0, |_| song.tv(|tv| tv.actions.last().unwrap() == "Seek"));
+        song.tv(|tv| tv.no_position = !clock);
+        thread::sleep(Duration::from_millis(3600));
+        song.tv(|tv| {
+            assert!(tv.loading.load(Ordering::Acquire));
+            tv.state = "STOPPED";
+            tv.media.as_mut().unwrap().position = 0.0;
+        });
+        song.stays(6.0);
+        drop(song);
+
+        // The same after a Seek of the user.
+        let song = Song::reading("file", false, Some(ALL));
+        song.tv(|tv| {
+            tv.no_position = !clock;
+            tv.starts_late = Duration::from_secs(20);
+        });
+        song.try_command("seek-absolute", Some(END - 4.0)).unwrap();
+        thread::sleep(Duration::from_millis(4300));
+        song.tv(|tv| {
+            assert!(tv.loading.load(Ordering::Acquire));
+            tv.state = "STOPPED";
+            tv.media.as_mut().unwrap().position = 0.0;
+        });
+        song.stays(6.0);
+    }
+}
+
+/// It began to play, then something came between, and it gave up.
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real transport polling"]
+fn an_end_that_was_interrupted() {
+    let _serial = serial();
+    for clock in [true, false] {
+        for between in ["TRANSITIONING", "STOPPED"] {
+            let song = Song::new("file", false);
+            song.tv(|tv| tv.no_position = !clock);
+            song.seek(END - 5.0);
+            thread::sleep(Duration::from_millis(1100));
+            song.tv(|tv| tv.state = between);
+            if between == "STOPPED" {
+                thread::sleep(Duration::from_millis(2900));
+                // Playing again, but nobody knows where.
+                song.tv(|tv| {
+                    tv.state = "PLAYING";
+                    tv.no_position = true;
+                });
+                thread::sleep(Duration::from_millis(700));
+            } else {
+                thread::sleep(Duration::from_millis(3500));
+            }
+            song.tv(|tv| {
+                assert!(tv.media.as_ref().unwrap().position < END - 2.0);
+                tv.state = "STOPPED";
+                tv.media.as_mut().unwrap().position = 0.0;
+            });
+            eprintln!("clock={clock} {between}");
+            song.stays(6.0);
+        }
+    }
+}
+
+/// STOPPED for a while after the Seek, then it plays.
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real transport polling"]
+fn a_receiver_that_begins_late_after_a_seek() {
+    let _serial = serial();
+    for wait in [3000, 6000] {
+        let song = Song::new("file", false);
+        song.try_command("seek-absolute", Some(END - 5.0)).unwrap();
+        song.until(3.0, |_| {
+            song.tv(|tv| tv.actions.iter().any(|a| a == "Seek"))
+        });
+        song.tv(|tv| tv.state = "STOPPED");
+        let (from, starts) = (Instant::now(), song.starts());
+        while from.elapsed() < Duration::from_millis(wait) {
+            assert_eq!(song.starts(), starts, "after {:?}", from.elapsed());
+            thread::sleep(Duration::from_millis(20));
+        }
+        song.tv(|tv| tv.state = "PLAYING");
+        song.ends("song-one", "song-two", 5.0, 0);
+    }
+    // It never does.
+    let song = Song::new("file", false);
+    song.try_command("seek-absolute", Some(END - 5.0)).unwrap();
+    song.until(3.0, |_| {
+        song.tv(|tv| tv.actions.iter().any(|a| a == "Seek"))
+    });
+    song.tv(|tv| tv.state = "STOPPED");
+    let (from, starts) = (Instant::now(), song.starts());
+    song.until(20.0, |_| song.starts() == starts + 1);
+    eprintln!("given up after {:.1}s", from.elapsed().as_secs_f64());
 }
 
 #[test]

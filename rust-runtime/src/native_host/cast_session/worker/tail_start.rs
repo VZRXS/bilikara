@@ -35,6 +35,8 @@ const COUNTED: Duration = Duration::from_millis(1900);
 pub(super) struct TailStart {
     held: bool,
     reconnected: bool,
+    /// They were played once more, in a recovery with this many attempts.
+    replayed: Option<usize>,
     run: Option<Run>,
 }
 
@@ -44,12 +46,15 @@ struct Run {
     began: Instant,
     /// The later of that and the last reply that was not PLAYING yet.
     idle: Instant,
+    /// Seconds since then without playing, up to the last reply that said so.
+    waited: f64,
+    waiting: Option<Instant>,
     /// The first and the last PLAYING.
     playing: Option<(Instant, Instant)>,
     /// The first STOPPED since then and the last reply while it lasted.
     stopped: Option<(Instant, Instant)>,
-    /// Its own last position in the song.
-    reading: Option<(f64, Instant)>,
+    /// Its own last position in the song, and what it had waited until then.
+    reading: Option<(f64, Instant, f64)>,
     polls: u32,
     counted: Option<Instant>,
 }
@@ -60,11 +65,21 @@ impl Run {
             from,
             began: at,
             idle: at,
+            waited: 0.0,
+            waiting: None,
             playing: None,
             stopped: None,
             reading: None,
             polls: 0,
             counted: None,
+        }
+    }
+
+    /// It neither plays nor has stopped. A change to PLAYING can have come right
+    /// after the last such reply, a stop is no sign that it played before.
+    fn wait(&mut self, at: Instant) {
+        if let Some(since) = self.waiting.replace(at) {
+            self.waited += seconds(since, at);
         }
     }
 }
@@ -78,12 +93,16 @@ impl TailStart {
     /// repeated before counts no more.
     pub(super) fn anchor(&mut self, from: f64, end: f64, at: Instant) {
         self.reconnected = false;
+        self.replayed = None;
         self.start(from, end, at);
     }
 
+    pub(super) fn near(from: f64, end: f64) -> bool {
+        from > 0.0 && (0.0..=WINDOW).contains(&(end - from))
+    }
+
     fn start(&mut self, from: f64, end: f64, at: Instant) {
-        self.run =
-            (from > 0.0 && (0.0..=WINDOW).contains(&(end - from))).then(|| Run::new(from, at));
+        self.run = Self::near(from, end).then(|| Run::new(from, at));
     }
 
     /// The song stands still at `position`. A seek during the pause has
@@ -118,8 +137,24 @@ impl TailStart {
     }
 
     /// The output is the second try of these last seconds.
-    pub(super) fn reconnected(&mut self) {
+    pub(super) fn reconnected(&mut self, replayed: Option<usize>) {
         self.reconnected = self.run.is_some();
+        self.replayed = replayed;
+    }
+
+    /// After a loss, whether and from where these seconds have to come again. A
+    /// receiver without a clock has stopped, but nothing proves that it played
+    /// them out. The estimate went on to the end of the song meanwhile, and
+    /// from there it would only stop again. Once is enough.
+    pub(super) fn replay(&self) -> (Replay, Option<f64>) {
+        if let Some(attempts) = self.replayed {
+            return (Replay::Done(attempts), None);
+        }
+        self.run
+            .as_ref()
+            .filter(|run| !self.held && run.reading.is_none())
+            .filter(|run| run.stopped.is_some() || run.playing.is_none())
+            .map_or((Replay::None, None), |run| (Replay::Now, Some(run.from)))
     }
 
     /// One reply of a receiver that is not paused. `position` is a reading of
@@ -130,26 +165,36 @@ impl TailStart {
         match state {
             TransportState::Playing => {
                 if let Some((_, still)) = run.stopped.take() {
+                    // Nothing from before the stop says where it plays now.
                     run.idle = still;
+                    run.waited = 0.0;
                     run.playing = None;
+                    run.reading = None;
                 }
+                run.waiting = None;
                 run.playing = Some((run.playing.map_or(at, |(first, _)| first), at));
                 if let Some(p) = position {
                     // A Seek often lands on an earlier picture, and the old
                     // place can still be shown for a moment.
                     if p < run.from - READING || p > run.from + seconds(run.began, at) + READING {
                         (run.from, run.began, run.idle) = (p, at, at);
+                        run.waited = 0.0;
                     }
-                    run.reading = Some((p, at));
+                    run.reading = Some((p, at, run.waited));
                 }
             }
             TransportState::Stopped | TransportState::NoMedia if run.playing.is_some() => {
+                if run.stopped.is_none() && run.waiting.is_some() {
+                    run.wait(at);
+                }
                 run.stopped.get_or_insert((at, at)).1 = at;
             }
             _ if run.playing.is_none() => run.idle = at,
             _ => {
                 if let Some((_, still)) = &mut run.stopped {
                     *still = at;
+                } else {
+                    run.wait(at);
                 }
             }
         }
@@ -163,9 +208,11 @@ impl TailStart {
         };
         let rest = end - run.from;
         rest <= WINDOW
-            && seconds(run.idle, stopped) >= rest - TOO_SHORT
+            && seconds(run.idle, stopped) - run.waited >= rest - TOO_SHORT
             && match run.reading {
-                Some((p, at)) => p + seconds(at, stopped) >= end - END_POSITION_MARGIN,
+                Some((p, at, waited)) => {
+                    p + seconds(at, stopped) - (run.waited - waited) >= end - END_POSITION_MARGIN
+                }
                 None => seconds(first, last) <= rest + TOO_LONG,
             }
     }
@@ -343,6 +390,83 @@ mod tests {
     }
 
     #[test]
+    fn loading_is_not_playing() {
+        // It played a little, loaded for long and gave up, with a clock or not.
+        for position in [None, Some(END - 4.0)] {
+            let still = [
+                (0.2, Playing, position),
+                (0.7, Transitioning, None),
+                (2.2, Transitioning, None),
+                (3.7, Transitioning, None),
+            ];
+            assert!(!ends(4.0, &[&still[..], &[(4.2, Stopped, None)]].concat()));
+            assert!(!ends(
+                4.0,
+                &[&still[..], &[(4.2, Playing, None), (5.9, Stopped, None)]].concat()
+            ));
+            assert!(ends(
+                4.0,
+                &[&still[..], &[(4.2, Playing, None), (7.4, Stopped, None)]].concat()
+            ));
+        }
+        // It loads for more once all of it was played.
+        assert!(ends(
+            3.0,
+            &[
+                (0.2, Playing, None),
+                (2.9, Playing, None),
+                (3.4, Transitioning, None),
+                (6.0, Transitioning, None),
+                (6.5, Stopped, None)
+            ]
+        ));
+        // Where it was before a stop says nothing about later.
+        assert!(!ends(
+            6.0,
+            &[
+                (0.2, Playing, Some(END - 6.0)),
+                (1.0, Playing, Some(END - 5.0)),
+                (1.5, Stopped, None),
+                (4.5, Stopped, None),
+                (5.0, Playing, None),
+                (6.0, Stopped, None)
+            ]
+        ));
+    }
+
+    #[test]
+    fn a_receiver_without_a_clock_gets_the_end_once_more() {
+        let from = Some(END - 3.0);
+        // Stopped too soon, never seen to play, or not sent.
+        for replies in [
+            &[(0.2, Playing, None), (0.7, Stopped, None)][..],
+            &[(0.2, Stopped, None)],
+            &[(0.2, Playing, None), (3.4, Stopped, None)],
+        ] {
+            let mut tail = run(3.0, replies);
+            assert_eq!(tail.replay(), (Replay::Now, from));
+            tail.reconnected(Some(1));
+            assert_eq!(tail.replay(), (Replay::Done(1), None));
+            // The user went there again.
+            tail.anchor(END - 3.0, END, Instant::now());
+            assert_eq!(tail.replay(), (Replay::Now, from));
+            tail.hold(END - 1.0, END, Instant::now());
+            assert_eq!(tail.replay(), (Replay::None, None));
+        }
+        // It still plays, says where it is, or is elsewhere.
+        for (rest, replies) in [
+            (3.0, &[(0.2, Playing, None)][..]),
+            (
+                3.0,
+                &[(0.2, Playing, Some(END - 3.0)), (0.7, Stopped, None)],
+            ),
+            (30.0, &[(0.2, Playing, None), (0.7, Stopped, None)]),
+        ] {
+            assert_eq!(run(rest, replies).replay(), (Replay::None, None));
+        }
+    }
+
+    #[test]
     fn a_receiver_without_a_clock_must_not_play_much_longer() {
         let until = |last| {
             ends(
@@ -463,7 +587,7 @@ mod tests {
 
         assert_eq!(tail.delivery(true, true), Some(vec![EndGrace::TailStart]));
         assert_eq!(tail.delivery(false, true), None);
-        tail.reconnected();
+        tail.reconnected(None);
         assert_eq!(tail.delivery(false, false), None);
         assert_eq!(
             tail.delivery(false, true),
@@ -476,13 +600,13 @@ mod tests {
         assert!(tail.delivery(false, true).is_some());
         tail.anchor(END - 3.0, END, now);
         assert_eq!(tail.delivery(false, true), None);
-        tail.reconnected();
+        tail.reconnected(None);
         tail.anchor(60.0, END, now);
         tail.anchor(END - 3.0, END, now);
         assert_eq!(tail.delivery(false, true), None);
         assert_eq!(tail.delivery(true, true), Some(vec![EndGrace::TailStart]));
         let mut elsewhere = TailStart::default();
-        elsewhere.reconnected();
+        elsewhere.reconnected(None);
         assert_eq!(elsewhere.delivery(false, true), None);
     }
 

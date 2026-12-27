@@ -582,6 +582,9 @@ struct ReceiverState {
     /// What it asked for on the last Seek is not all there yet. It waits: a
     /// file that is still being rendered can take seconds.
     loading: Arc<AtomicBool>,
+    /// With all of that there it still takes this much longer to begin, up to
+    /// two seconds of it after a Play.
+    starts_late: Duration,
     /// These Seeks are answered but not followed.
     ignore_seeks: usize,
     /// A Seek lands on a picture this many seconds before its target.
@@ -671,7 +674,13 @@ struct Receiver {
 }
 /// Requests `from..to` of a file, both as parts of its length. `loading` holds
 /// until it is there.
-fn read_part(uri: String, from: f64, to: f64, loading: Arc<AtomicBool>) -> thread::JoinHandle<()> {
+fn read_part(
+    uri: String,
+    from: f64,
+    to: f64,
+    loading: Arc<AtomicBool>,
+    late: Duration,
+) -> thread::JoinHandle<()> {
     struct Loaded(Arc<AtomicBool>);
     impl Drop for Loaded {
         fn drop(&mut self) {
@@ -697,6 +706,7 @@ fn read_part(uri: String, from: f64, to: f64, loading: Arc<AtomicBool>) -> threa
         if let Ok(mut body) = client.get(&uri).header("Range", range).send() {
             let _ = std::io::copy(&mut body, &mut std::io::sink());
         }
+        thread::sleep(late);
     })
 }
 fn field<'a>(s: &'a str, name: &str) -> Option<&'a str> {
@@ -720,6 +730,7 @@ impl Receiver {
             declared_length: false,
             jumps: None,
             loading: Default::default(),
+            starts_late: Duration::ZERO,
             ignore_seeks: 0,
             seek_short: 0.0,
             stopped_after_seek: 0,
@@ -987,7 +998,12 @@ impl Receiver {
                                     .build()
                                     .unwrap();
                                 if state.jumps.is_some() && state.file_uri {
-                                    pulls.push(read_part(uri, 0.0, 0.25, Default::default()));
+                                    let loading = Arc::<AtomicBool>::default();
+                                    if !state.starts_late.is_zero() {
+                                        state.loading = loading.clone();
+                                    }
+                                    let late = state.starts_late.min(Duration::from_secs(2));
+                                    pulls.push(read_part(uri, 0.0, 0.25, loading, late));
                                 } else if state.live_range_churn && !state.file_uri {
                                     // An IJK-style segment reader: every live request asks
                                     // for a fixed window and is dropped after the first bytes.
@@ -1170,7 +1186,14 @@ impl Receiver {
                                     let at = |part| from + (1.0 - from) * part;
                                     state.loading = Default::default();
                                     let loading = state.loading.clone();
-                                    pulls.push(read_part(uri, at(part.0), at(part.1), loading));
+                                    let late = state.starts_late;
+                                    pulls.push(read_part(
+                                        uri,
+                                        at(part.0),
+                                        at(part.1),
+                                        loading,
+                                        late,
+                                    ));
                                 }
                             }
                             if state.millisecond_rel_time {
@@ -1487,6 +1510,7 @@ fn device_snapshot_keeps_refusal_during_recovery_and_playback() {
         local_progress: None,
         handback_position_observed: false,
         was_paused: false,
+        replay: Default::default(),
         attempt: 1,
         deadline: Instant::now() + WAIT_NETWORK_LIMIT,
         wait: None,

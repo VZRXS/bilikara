@@ -925,6 +925,7 @@ fn restore_with_output(
         if state.operation == id {
             clear_file_delivery(state);
         }
+        let replay = std::mem::take(&mut state.replay);
         let mut hand_back = state.owns_playback || state.resume.is_some();
         let mut failure = failure;
         // A restart-surviving summary for the diagnostics export (session_ends).
@@ -982,7 +983,11 @@ fn restore_with_output(
                     local_progress: None,
                     handback_position_observed: false,
                     was_paused: state.paused,
-                    attempt: 0,
+                    attempt: match replay {
+                        Replay::Done(attempts) => attempts,
+                        _ => 0,
+                    },
+                    replay,
                     wait: None,
                     deadline: Instant::now() + Duration::from_secs(30),
                 });
@@ -3705,6 +3710,15 @@ async fn play_session(
                         s.error_code = Some(code.into());
                     });
                     if since.elapsed() >= RECOVERY_WINDOW {
+                        if mode == Mode::File {
+                            let (replay, from) = out.tail_start.replay();
+                            update(id, |s| {
+                                s.replay = replay;
+                                if let Some(from) = from {
+                                    s.position = bounded_reconnect_progress(from, out.duration);
+                                }
+                            });
+                        }
                         trace.end_mechanism(if silent { EndMechanism::ReceiverSilent } else { EndMechanism::TransportStopped });
                         return Err(error(code));
                     }
@@ -6246,6 +6260,20 @@ async fn start_output_once(
         ("keyframe_start", bounded_position(target, duration))
     } else if growing_file && !complete_render {
         ("growing_origin", file_origin)
+    } else if mode == Mode::File
+        && tail_start::TailStart::near(file_origin, duration)
+        && with_app(|app| {
+            Ok(app
+                .native()
+                .cast
+                .reconnect
+                .as_ref()
+                .is_some_and(|retry| retry.replay == Replay::Now))
+        })?
+    {
+        // Without a clock nobody can tell whether a Seek was followed, and so
+        // how long the receiver has to play. The file begins shortly before.
+        ("tail_replay", file_origin)
     } else {
         (
             "seek",
@@ -6313,12 +6341,15 @@ async fn start_output_once(
     };
     let mut tail_start = tail_start::TailStart::default();
     tail_start.anchor(clock_origin, duration, sought.unwrap_or(accepted));
-    if clock_origin > origin {
-        // The receiver played, and then from the target of the Seek.
-        playing = Some(Instant::now());
-    }
     // The last second can be over by now, so STOPPED is no loss there.
     let sung = clock_origin > origin && tail_start.near_end();
+    if sung {
+        // At the target of the Seek, but perhaps still loading. The first
+        // ordinary poll could come too late to see it play.
+        let op = soap(client.get_transport_info(cancel)).await;
+        trace.record_operation(Some(connection), Some(output_id), &op);
+        playing = matches!(op.result, Ok(TransportState::Playing)).then(Instant::now);
+    }
     if started.is_ok() && !sung {
         match confirm_reconnected_transport(id, client, trace, connection, output_id, cancel).await
         {
@@ -6403,7 +6434,7 @@ async fn start_output_once(
         s.admit_volume_delivery(mode);
         s.paused = false;
         if let Some(retry) = s.reconnect.take() {
-            tail_start.reconnected();
+            tail_start.reconnected((retry.replay != Replay::None).then_some(retry.attempt));
             s.resume = None;
             s.clear_published_resume();
             if retry.was_paused {

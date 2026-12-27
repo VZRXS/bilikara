@@ -750,6 +750,7 @@ mod tests {
                 local_progress: None,
                 handback_position_observed: false,
                 was_paused: false,
+                replay: Default::default(),
                 attempt: 1,
                 deadline: now + WAIT_NETWORK_LIMIT,
                 wait: (phase == Phase::WaitingNetwork).then(|| WaitNetwork {
