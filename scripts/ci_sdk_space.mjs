@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 // Reclaim unused SDK packages only on disposable GitHub-hosted Linux runners.
 // Use SDK Manager's package uninstall boundary, never recursive path deletion.
 import assert from 'node:assert/strict';

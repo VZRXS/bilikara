@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 use crate::platform;
 use crate::{

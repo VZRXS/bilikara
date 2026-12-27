@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Native HTTP session state lives under the same AppState mutex as the queue.
 //! This is transient transport/player ownership, never a second playlist or a
 //! persisted bearer-token store. Only registered LAN token digests are saved.

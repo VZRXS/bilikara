@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! next 3057fb7 L1 DSP feeding R1/P4's unique, bounded T4 producer.
 //! T5 remains the network session authority; local/Audience L1 is independent.
 use super::*;

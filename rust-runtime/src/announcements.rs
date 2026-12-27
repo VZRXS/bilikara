@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Bounded static-feed IO and installation-local presentation records.
 //! The native Host owns `State` inside the authoritative AppState; this module
 //! creates no singleton, background poller, D1 query or Python fallback.

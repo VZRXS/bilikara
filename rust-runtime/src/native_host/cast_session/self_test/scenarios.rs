@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! End-to-end self-test through actual T3/T4/T2/T9, with event-synchronized answers.
 use super::*;
 use crate::dlna::diagnostics::{Answer, UserAnswers, VideoAnswer};

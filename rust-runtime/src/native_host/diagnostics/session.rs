@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Closed diagnostic projections of the authoritative Host session.
 use crate::app_state::{PlaylistItem, native_session::NativeSession};
 use serde_json::{Value, json};

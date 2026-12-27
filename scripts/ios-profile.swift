@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 // Build-time inspection only. Never emit device IDs, certificate bytes or the
 // complete provisioning profile to Actions logs/artifacts.
 import Foundation

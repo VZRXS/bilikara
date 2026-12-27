@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Per-call packet enumeration. No decoding, normalization or acceptance policy.
 use super::{InspectionLevel, LibavMetadataProbe, ProbeError, StreamType, TimeBase};
 use crate::ExpectedMediaKind;

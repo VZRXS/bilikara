@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Overlay of the composited cast: the Host page publishes the Audience
 //! view-model (display-ready strings and expiry times); this module keeps the
 //! latest one and rasterizes what is visible at production time into

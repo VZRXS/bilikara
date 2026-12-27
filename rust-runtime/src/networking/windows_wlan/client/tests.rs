@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 use super::*;
 
 const ORIGINAL: [u8; 6] = [2, 3, 4, 5, 6, 7];

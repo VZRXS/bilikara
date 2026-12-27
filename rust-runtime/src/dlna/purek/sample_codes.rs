@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Codes for tests, in the shapes of `docs/purek-protocol.md`. All values are
 //! invented.
 use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Pairing with a scanned receiver. Every request is bounded, bound to the
 //! local address that the receiver is told, and sent once.
 

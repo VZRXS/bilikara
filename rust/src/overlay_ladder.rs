@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! How the Android compositor brings the overlay onto the picture, best first,
 //! and what follows a failure. The platform only runs the level it is given
 //! and says what failed.

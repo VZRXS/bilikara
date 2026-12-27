@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! A receiver that waits for more after the last picture of a song.
 //!
 //! A live stream names no length. Some receivers take its end for a slow

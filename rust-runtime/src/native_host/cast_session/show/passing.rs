@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! A song in its own pictures inside the show's one stream. Only parts of it
 //! are composed: from a start between two key pictures to the next one, and
 //! while something has to be drawn over it.

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Local L1 resource adapter sharing cast's lease namespace and Android service.
 //! Playback intent stays in AppState; a late notification cannot stop a new lease.
 use super::*;

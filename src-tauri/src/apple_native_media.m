@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 // Shared Apple AVFoundation/AudioQueue execution; only the stage and
 // mobile audio session are platform-specific.
 // No cache lookup, queue mutation, pitch processing or program policy here.

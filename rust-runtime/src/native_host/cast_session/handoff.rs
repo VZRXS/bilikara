@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! A held room keeps its worker and registration. Only the media generation
 //! ends. The old worker also needs the Stop fence after State::replace.
 use super::*;

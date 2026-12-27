@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 /* Text of help bubbles, shared by the Host and the Remote. Help that names
    several things ("Name: what it does", one per line) becomes a list with the
    names in bold; any other text stays as it is. */

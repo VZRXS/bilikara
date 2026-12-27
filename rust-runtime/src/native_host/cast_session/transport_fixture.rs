@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Test-only adapter to T2's existing loopback transport policy.
 use super::*;
 pub(crate) fn control(renderer: Renderer) -> Result<control::ControlClient, DlnaError> {

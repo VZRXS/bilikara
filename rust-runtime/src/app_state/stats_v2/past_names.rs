@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! The names people used before: those of v1, which holds 30, and everyone the
 //! account statistics know. v1 alone answers without admission.
 use super::*;

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! What the composited cast draws, laid out like the Audience page: the
 //! request toast, the operation cards, the up-next screen and the cache
 //! screen. Every number is a CSS pixel of that page in a 1280x720 viewport,

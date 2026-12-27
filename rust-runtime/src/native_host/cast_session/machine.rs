@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! What is known about this machine's composited pictures: on a phone what
 //! its system says about the encoder, on a computer a measured run.
 use super::profiles::{FRAME_RATES, Profiles};

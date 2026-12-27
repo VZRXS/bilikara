@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 /* Android App built-in Remote. The App serves its own copy of the Remote page
    under the scanned Host (or hosted room) origin and inserts this script before
    remote.js. It classifies Host API replies without version negotiation:

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! A composited cast while the Host's own state changes around it: another
 //! audio track, another song, a slow disk and the output switch.
 use super::endpoint::{count, start_l2, start_show};

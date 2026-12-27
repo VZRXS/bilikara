@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! T7a: session-local, bounded, thread-safe DLNA facts and export boundary.
 //! No AppState, Python, UI, raw wire payload or autonomous network operation.
 //!

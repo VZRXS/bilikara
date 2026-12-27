@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Which country's shapes the Han characters take. The bundled font holds the
 //! Japanese ones by default and the Chinese ones for text in a Chinese
 //! language, 8900 of them. The text engine cannot say what language a text is

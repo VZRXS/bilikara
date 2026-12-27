@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! What a test found out about each receiver, how its composited picture is
 //! encoded, and how fast this machine makes one. `cast-profiles.json` lies beside `cast-devices.json`: versions
 //! without it refuse that whole file for one unknown field.

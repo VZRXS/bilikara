@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Adapt the durable UID partition to the pure statistics policy. No HTTP,
 //! transport, or viewer authorization belongs here.
 use super::*;

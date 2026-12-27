@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 /* The GPU half of a transcode: pictures are fitted and overlaid as textures.
  * composite.c keeps the timeline, the overlay conversion, the parameter-set
  * checks, every limit, and the way of a picture to and from system memory

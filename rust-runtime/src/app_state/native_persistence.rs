@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Restart policy belongs to AppState, not to a Tauri or Python adapter.
 use super::*;
 use crate::native_host_storage::{Mode, NativeHostStorage, NativeStorageError};

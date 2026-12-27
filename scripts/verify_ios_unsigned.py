@@ -1,3 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+# Copied, translated or ported code keeps this notice and NOTICE.
+
 """Bounded, read-only IPA verification for release transport (not app code).
 
 No extraction onto archive-controlled paths. The sole output is the original

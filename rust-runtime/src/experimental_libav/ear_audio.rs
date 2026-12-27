@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Synchronous, optional ear-monitor AAC rendering. Run on a worker thread,
 //! outside AppState locks. The caller owns private staging and publication.
 use super::{LibavMetadataProbe, ProbeError};

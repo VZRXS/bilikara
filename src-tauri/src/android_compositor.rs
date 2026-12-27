@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! JNI bridge to HostCastCompositor (composited cast, L2 external video).
 //! Retains only the packaged class and the JVM; each stream is a Kotlin
 //! session id that Drop closes. The Runtime chooses the components and bounds

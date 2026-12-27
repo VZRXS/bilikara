@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! One search from its first question to its last stage. Everything runs in one
 //! future, except for the loads of descriptions, so nothing outlives it.
 

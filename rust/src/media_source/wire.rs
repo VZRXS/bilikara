@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Additive wire representation kept separate from pure source identity policy.
 use super::MediaSource;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};

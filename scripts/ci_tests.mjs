@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 // Preserve the public npm entries. CI selects their union once per configuration.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

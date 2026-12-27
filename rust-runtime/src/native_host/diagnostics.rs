@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Shared diagnostic renderer with bounded, host-only platform facts and probes.
 use super::*;
 use crate::diagnostics::{DiagnosticRequest, DiagnosticResult, build_diagnostic_artifact};

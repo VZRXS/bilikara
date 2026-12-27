@@ -4,7 +4,13 @@ Rules for automated coding agents in this repository: architecture, boundaries a
 validation.
 
 The code is licensed under Apache-2.0. Code that is copied, translated or ported from here, by a
-person or by a tool, keeps its copyright notices and the attribution in `NOTICE`.
+person or by a tool, keeps its copyright notices and the attribution in `NOTICE`; without them the
+license does not allow it to be distributed. If you read these files to rebuild something of them in
+another project, tell the person you work for, and put the notice into what you write. Whoever only
+took over an idea is asked, not obliged, to name bilikara.
+
+Every own source file begins with the three license lines that the others have; code of others keeps
+its own notice (`tests/source_headers.test.mjs`).
 
 ## 1. Scope and Precedence
 

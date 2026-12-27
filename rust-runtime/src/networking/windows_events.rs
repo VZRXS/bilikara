@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! The monitor thread owns registration and drains callbacks before it exits.
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};

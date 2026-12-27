@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Desktop-only official login window. It has no application IPC capability,
 //! an ephemeral cookie store, and never passes credentials through frontend JS.
 use crate::backend_process::BackendProcess;

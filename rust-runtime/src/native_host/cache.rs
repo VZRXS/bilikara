@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! In-process adapter for the existing native cache workers. Every event is
 //! applied through its reserved AppState attempt token; no Python event pump.
 use super::preferences::{CachePolicy, MediaSelection};

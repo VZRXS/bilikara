@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Opt-in native Host transport. Desktop's Python adapter does not start this
 //! listener. HTTP is a projection/command adapter to the process-wide AppState.
 #[cfg(any(

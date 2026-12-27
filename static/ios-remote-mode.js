@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 /* The peer Remote is an isolated native presentation, never a Host navigation.
    Rust's Host-only lease owns command admission and return identity. */
 (() => {

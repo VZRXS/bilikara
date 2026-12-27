@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! UIKit external scenes render the shared, muted audience compositor. The
 //! original Host retains audio, playback authority and all business state.
 use crate::ios_bridge_policy::{DocumentSession, HostFramePolicy};

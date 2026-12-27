@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Continuous composited cast: each program segment is muxed on its own
 //! clock (starting near zero). Splicing shifts every PCR, PTS and DTS of a
 //! segment onto the session clock, so the receiver sees one MPEG-TS stream.

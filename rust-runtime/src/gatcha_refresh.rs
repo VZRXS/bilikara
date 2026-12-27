@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Configured-source task service shared by the default and native Hosts.
 //! Host adapters provide trusted paths/credentials and publish to their existing
 //! status owner. Repository work and optional completion indexing never require

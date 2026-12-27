@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! The window before the deletion of a singer: songs of the others go first.
 use super::*;
 use cloud::{Error, Image, Op, Reply};

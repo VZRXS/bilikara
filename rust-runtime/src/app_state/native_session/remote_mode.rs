@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! A Host-only presentation suspension lease. AppState remains the sole owner
 //! of playback identity and command admission; no saved JS snapshot is replayed.
 use super::*;

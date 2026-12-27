@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Read-only device play statistics. The caller supplies time, UTC offsets and catalog facts.
 use serde::Serialize;
 use std::{

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 /* The Windows backend of composite_gpu.h: Media Foundation's encoder and
  * libavcodec's D3D11VA decoder share one device with the shaders below.
  *

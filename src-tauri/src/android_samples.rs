@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Resolve the packaged sample provider through the application's class loader.
 use bilikara_runtime::{
     cast_samples::{self, SamplePlatform},

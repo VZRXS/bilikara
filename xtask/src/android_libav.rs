@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Android's signed, upstream-C-only cache and separately rebuilt companion.
 //! Adapted from bilikara-next xtask/src/android_libav.rs (MIT, same author family).
 //! P11 ports R2 A1 (b49e1ae; fb7455d + 066a57b) back to next with L0/L1 enabled.

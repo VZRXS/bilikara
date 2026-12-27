@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Only the app's embedded framework can supply iOS receiver media. Local
 //! WebKit and cache/loudness routing keep their own existing capabilities.
 use std::path::{Path, PathBuf};

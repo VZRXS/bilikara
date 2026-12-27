@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Adapt the existing L1 ABI without changing its bytes or the standalone sink.
 //! The renderer reports the actual backward-seek video PTS through its PCM
 //! callback. Its first video PES supplies PTS-DTS (90 kHz); added to that

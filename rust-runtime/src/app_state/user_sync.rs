@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Private account checkpoint. Remote sharing projects only opted-in names and their room aliases.
 use super::*;
 #[cfg(feature = "native-host")]

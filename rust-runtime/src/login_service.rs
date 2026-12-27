@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Shared PR109 QR-login engine. No HostContext, listener, persistence or state owner.
 use reqwest::cookie::{CookieStore, Jar};
 use serde::Serialize;

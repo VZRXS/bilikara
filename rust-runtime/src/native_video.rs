@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Shared desktop/native metadata I/O and adaptation to the canonical Rust page-binding
 //! policy. No downloader subprocess, Python rule mirror, or client-supplied
 //! arbitrary network destination is fetched. Short-link hops are allowlisted.

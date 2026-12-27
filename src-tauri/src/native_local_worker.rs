@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Shared macOS, iOS and Windows native playback worker. The platform adapters
 //! supply the video decoder, audio sink and stage through [`Backend`]. Exact
 //! AppState admission and libav/Signalsmith PCM are shared with Android.

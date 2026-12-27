@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! JNI entries of HostCastSkia, for test builds with `cast-skia`: they draw a
 //! board's scenes on the compositor's GL thread. One thread, one drawer.
 use bilikara_runtime::cast_compositor::{Board, Drawer, Video};

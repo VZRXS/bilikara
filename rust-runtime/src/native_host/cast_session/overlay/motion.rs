@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Entries, exits and moves of the notices, as the Audience page animates
 //! them. Time is output time: one step per produced picture, never the wall
 //! clock, so a burst of pictures cannot shorten a fade and equal input gives

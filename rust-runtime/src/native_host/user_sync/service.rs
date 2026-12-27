@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Which account services take the account statistics of v2. The list says who
 //! may be asked at all. A reply of v1 says whether that service takes them
 //! now, and only decides whether the next start may upgrade the library.

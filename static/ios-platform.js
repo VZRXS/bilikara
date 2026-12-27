@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 // Injected into the native-created main WKWebView at document start. It is not
 // loaded by Host HTML or Remote. Native independently verifies every frame.
 (function(root, nativeOrigin) {

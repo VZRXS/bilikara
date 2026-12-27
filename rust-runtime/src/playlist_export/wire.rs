@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! JSON representation adaptation at the existing coarse Runtime boundary.
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};

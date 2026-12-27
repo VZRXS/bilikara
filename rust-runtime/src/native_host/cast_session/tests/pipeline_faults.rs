@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Injected platform failures through the whole cast session: the selecting
 //! compositor, the show, the worker and a loopback receiver. The platform
 //! emits real H.264 units, so only its behaviour is scripted.

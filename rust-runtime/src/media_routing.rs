@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Application media routing. The optional backend is a capability, independent
 //! of mandatory AppState. No source selection, cache ownership, or retry loop.
 #[cfg(any(

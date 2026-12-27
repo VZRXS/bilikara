@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 /* Casting from an iPhone needs the app open. This option makes that bearable:
    without input the screen turns black and dark; one tap brings it back. */
 (function (scope) {

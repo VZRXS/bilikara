@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Platform video compositor for the composited cast (L2, external video).
 //!
 //! A platform with a hardware pipeline (Android: MediaCodec decode -> GL

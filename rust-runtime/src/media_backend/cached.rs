@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Portable validation of formats the Native cache actually publishes. This
 //! is deliberately separate from MP4 download normalization: native FLAC is
 //! already an elementary output, not another DASH MP4 to remux.

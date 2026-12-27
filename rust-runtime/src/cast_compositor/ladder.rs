@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! The level (`composite_ladder`) an output of the companion's transcoder runs
 //! at, kept over its segments, and the last one that worked in this process.
 use super::switches::Switches;

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 // The licenses of the Rust crates inside the packages, as one text file for all six of them.
 //   node scripts/rust_licenses.mjs          writes third_party/rust-crates-LICENSES.txt
 //   node scripts/rust_licenses.mjs --check  fails when it does not fit the lockfiles any more

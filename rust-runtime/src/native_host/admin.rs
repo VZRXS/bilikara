@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Host-only adapters to the existing shared catalog administration service.
 use super::*;
 use crate::shared_catalog::{CatalogAction, CatalogOperation, CatalogRequest, execute_catalog};

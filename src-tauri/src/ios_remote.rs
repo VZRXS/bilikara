@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! An unprivileged peer Remote, presented above (never navigated into) Host.
 //! A new ephemeral WKWebView owns no Host user scripts, message handlers,
 //! bootstrap token, native HTTP client, Tauri IPC, or persistent cookie store.

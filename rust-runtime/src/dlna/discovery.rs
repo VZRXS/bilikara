@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Finds receivers in the network (UDA 1.1 1) and loads their descriptions.
 //!
 //! `search` asks and listens, `places` decides what is loaded and what is

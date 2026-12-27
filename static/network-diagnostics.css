@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: Apache-2.0
+   Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+   Copied, translated or ported code keeps this notice and NOTICE. */
 #network-status[hidden], #network-diagnostics-row[hidden], #network-status-advice[hidden] { display: none; }
 #network-status { flex: none; width: auto; height: 44px; }
 /* The surface and its feedback are the shared .top-control-button; the inline

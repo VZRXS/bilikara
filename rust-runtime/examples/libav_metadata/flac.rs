@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Full-decode diagnostic oracle for small developer fixtures only. No runtime
 //! API or production full-decode capability; Claxon is an existing dev dependency.
 use super::*;

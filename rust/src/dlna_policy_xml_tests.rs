@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 // B8 regression cases ported from bilikara-next integration 3057fb7,
 // rust-runtime/src/native_host/purek/tests.rs (introduced by 7061f1f).
 // The Runtime keeps its original adapter/integration assertions as well.

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! The Host's listening socket, opened again when the system has taken it.
 //!
 //! iOS drops the sockets of a suspended app. The Host page and every Remote

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Read-only sample B resources in the installed iOS app. The shared self-test
 //! loader still owns the bounded read and SHA-256 validation. A lease never
 //! copies or deletes signed bundle resources.

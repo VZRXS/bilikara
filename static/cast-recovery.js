@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 /* Shared Host/Remote way out of an automatic cast recovery. While a receiver
    reconnects (or the session waits for the network), playback controls cannot
    reach it; Rust refuses them with `cast_recovering` and publishes the stage

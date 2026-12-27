@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 #ifndef BILIKARA_LIBAV_PROBE_H
 #define BILIKARA_LIBAV_PROBE_H
 #include <stdint.h>

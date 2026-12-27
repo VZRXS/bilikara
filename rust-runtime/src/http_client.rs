@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Shared HTTP transport setup. Desktop keeps the platform trust store. Android
 //! uses Mozilla's compiled root certificates, so networking does not depend on
 //! a JVM/class-loader initialization hook. Chain, hostname and expiry validation

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Pause, seek and other songs during a composited cast, as the receiver
 //! gets them: its own Pause and Play, a new address, or nothing at all.
 use super::endpoint::{count, start_show};

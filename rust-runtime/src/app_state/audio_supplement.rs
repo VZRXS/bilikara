@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Additional audio is prepared as a complete immutable candidate. Publication
 //! does not replace the playing program; an explicit audio selection adopts it.
 use super::*;

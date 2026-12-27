@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! FB-13B review reproductions (bilikara-next-35). Each test states the
 //! behavior a reviewer expects; a failure demonstrates the reported defect.
 use super::*;

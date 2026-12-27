@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 /* The browser's Back on the Remote closes what is open, then goes up one level,
    and only then leaves the page. Every open level has one entry in the history,
    made while a person opens it; closing it on the page takes the entry back.

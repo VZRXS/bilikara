@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Cast generator adapted from bilikara-next experimental_libav/live_ts.rs
 //! (MIT, Copyright (c) 2026 bilikara contributors). No HTTP or AppState owner.
 use super::{LibavMetadataProbe, ProbeError};

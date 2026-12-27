@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Host-wide DLNA pacing preference. Never coupled to a device entry or
 //! the current playlist. AppState owns both the value and its revision.
 use super::super::{MAX_SAFE_JSON_INTEGER, PlayerSettingsSeed};

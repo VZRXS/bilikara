@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 // Concurrent, read-only Remote SSE connection pressure. No login, mutations or
 // interpreter subprocesses; every connection belongs to this bounded run.
 import http from 'node:http';

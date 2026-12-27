@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! FFI for `bm_live_l2_v1`: the L1 request plus the composited video source.
 use super::super::composite::{
     CompositeReport, CompositeSource, CompositeVideo, EncodedUnit, Encoder, KIND_EXTERNAL,

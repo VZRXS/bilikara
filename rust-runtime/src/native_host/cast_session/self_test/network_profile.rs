@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Only the selected IPv4 route's category is exported, never network names/IDs.
 use crate::dlna::diagnostics::{NetworkProfile as Profile, NetworkProfileReason as Reason};
 use std::net::Ipv4Addr;

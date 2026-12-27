@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Native HTTP and Internet adapters share the same catalog service as Python FFI.
 use super::*;
 use crate::shared_catalog::{CatalogOperation, CatalogRequest, execute_catalog};

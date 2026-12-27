@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! One GStreamer pipeline per authorized program.
 //!
 //! A program is one video artifact plus one selected audio variant. Each file

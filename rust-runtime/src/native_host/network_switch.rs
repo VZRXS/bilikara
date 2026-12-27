@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Private Wi-Fi observations and time-bounded Host projections.
 use super::*;
 use crate::network_platform::{self, Capability, Scan, ScanStatus};

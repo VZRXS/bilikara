@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 pub(crate) fn normalize_machine_arch_impl(machine: &str) -> String {
     let normalized = machine.trim().to_lowercase().replace(' ', "");
     match normalized.as_str() {

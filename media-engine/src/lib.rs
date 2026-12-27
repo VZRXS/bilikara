@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Native GStreamer playback engine for the bilikara desktop Host.
 //!
 //! Rust AppState remains the only business authority. This crate executes one

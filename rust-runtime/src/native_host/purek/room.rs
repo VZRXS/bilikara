@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! What the Host connects to: a scanned code or a typed DLNA description.
 use super::{ApiError, authorization_error, t9};
 use crate::dlna::dlna_policy::AddressScope;

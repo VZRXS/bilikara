@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! The retained DownKyi transfer, supervised by Rust. No scheduler or publication
 //! authority here. Only trusted Host configuration can construct an Executable.
 use super::*;

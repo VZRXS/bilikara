@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Retained next L1 local/Audience pipeline; network delivery belongs to T4/T5. All session admissions/transitions use AppState;
 //! worker handles, bounded transport buffers and libav resources do no policy.
 use super::*;

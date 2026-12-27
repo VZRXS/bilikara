@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Recover only inaccessible main windows after a native display/work-area change.
 //! This hook is independent of the WebView's maximize hit area and remains alive
 //! while fullscreen hides the toolbar. Ordinary dragging never requests recovery.

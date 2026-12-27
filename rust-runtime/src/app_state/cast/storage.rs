@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Optional preferences under the existing NativeHostStorage lifetime lock.
 //! A corrupt file never prevents Host startup and is never overwritten.
 use super::Preferences;

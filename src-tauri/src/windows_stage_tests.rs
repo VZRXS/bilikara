@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! The real picture on the screen of a Windows machine: the stage under a window
 //! like the ones of the product, read back from the desktop.
 use std::{

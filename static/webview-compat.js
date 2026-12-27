@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 /* Shared missing-feature adapters. Android keeps its explicit legacy choice;
    the iOS Host/startup and owned audience select WebKit adapters by capability.
    These rendering hints grant no native bridge or navigation permission. */

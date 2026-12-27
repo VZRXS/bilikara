@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 /* Synchronous, descriptor-only P1 copy pipeline. FFmpeg 9.0.1 public APIs.
  * Rust owns cancellation, pacing, bounded queues, reader leases and HTTP. */
 #include <libavcodec/bsf.h>

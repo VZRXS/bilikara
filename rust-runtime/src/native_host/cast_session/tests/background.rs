@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! The Host of a locked phone goes on with the song of its page.
 use super::*;
 use crate::native_host::background::{BLOCK, RATE, Speaker};

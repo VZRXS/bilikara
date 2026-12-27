@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 // CI metadata only. List run-wide artifacts so a partial rerun cannot hide
 // downloads produced by successful jobs in an earlier attempt.
 import assert from 'node:assert/strict';

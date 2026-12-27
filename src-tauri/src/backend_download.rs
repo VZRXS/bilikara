@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 use crate::backend_process::{
     BackendAddress, BackendProcess, parse_local_http_url, window_origin_authorized,
 };

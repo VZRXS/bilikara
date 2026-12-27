@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 let playbackRestartMenu = null;
 // Keep range focus cues for keyboard use without leaving them after touch input.
 document.addEventListener("pointerdown", () => {

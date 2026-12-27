@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Replaces a desktop installation after its owners exit, then reopens it.
 //! Started by the Host from the update workspace: `bilikara-updater --plan PATH`.
 #![windows_subsystem = "windows"]

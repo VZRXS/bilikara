@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Whether a receiver can be reached at all, asked before anything is said to
 //! it. Networks of one name need not be connected with each other, and a request
 //! into the wrong one waits for its whole time limit.

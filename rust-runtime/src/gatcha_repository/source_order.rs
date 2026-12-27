@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Card display preferences only. Never change scan, search or draw inputs.
 use super::*;
 use sha2::{Digest, Sha256};

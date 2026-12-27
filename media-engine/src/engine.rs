@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Engine thread: serializes commands, owns the current program pipeline and
 //! turns GStreamer bus traffic into identity-bound observations.
 //!

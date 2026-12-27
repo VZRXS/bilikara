@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::panic::{UnwindSafe, catch_unwind};

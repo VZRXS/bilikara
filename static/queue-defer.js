@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 // Experimental Host gesture. No local playlist mutation: one guarded Rust
 // command both promotes the next song and retains the current request/cache.
 (function (root) {

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Device-local UI learning receipt. No application/media state or arbitrary key.
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};

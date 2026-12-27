@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Actual loopback SOAP and HTTP reads with T3's trusted companion.
 use super::*;
 use crate::app_state::{AppStateRequest, native_session::GLOBAL_APP_TEST_LOCK};

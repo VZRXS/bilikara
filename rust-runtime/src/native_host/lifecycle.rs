@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! When the system moved the app to the background, and whether it ran there.
 //!
 //! Phases and seconds only, for diagnostics. The file survives a kill, so the

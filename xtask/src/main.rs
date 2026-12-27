@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Independent desktop construction and prerequisite tool;
 //! neither links the application Runtime nor executes project Python.
 mod android_apk;

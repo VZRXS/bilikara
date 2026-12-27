@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Bounded facts about one composited output: which components really ran,
 //! how long each stage took and what failed. Aggregates only; nothing here
 //! logs per frame, reads the GPU back or waits for it to take a sample.

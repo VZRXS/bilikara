@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Pure admission for an isolated, unprivileged iOS Remote WebView.
 //! It never changes the Host WebView's navigation or IPC allowlist.
 use std::net::Ipv4Addr;

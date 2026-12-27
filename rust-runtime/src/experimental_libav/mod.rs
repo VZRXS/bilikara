@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Explicit, optional libav stream metadata discovery.
 //!
 //! `avformat_open_input` + `avformat_find_stream_info` may read packets and do

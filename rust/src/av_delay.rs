@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 use serde::{Deserialize, Serialize};
 
 pub const MAX_AV_DELAY_MS: i32 = 5_000;

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Pinned FFmpeg source, L0/L1 codec profile of the mobile companions and the one source kit of all packages.
 use crate::{Result, files, libav_prepare as paths};
 use sha2::{Digest, Sha256};

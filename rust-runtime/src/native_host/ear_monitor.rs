@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! LAN ear-monitor transport. Clock samples share the playback-anchor origin.
 //! GET /api/ear-monitor/clock is authenticated before sampling and bypasses
 //! ordinary API slots. Listener leases are transient; only Q5 is persisted.

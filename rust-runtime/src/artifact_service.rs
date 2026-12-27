@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Coarse local-only ABI adapter. No HTTP deletion API or second runtime.
 use crate::app_state::{artifact_lifetime::collect_artifacts, with_cache_application};
 use serde::Deserialize;

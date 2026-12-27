@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Shared Rust library repository exposed through the existing Host/Remote API.
 //! All Bilibili I/O runs outside AppState. A startup refresh may overlap one
 //! manual source; ordinary full refresh and local deletion stay exclusive.

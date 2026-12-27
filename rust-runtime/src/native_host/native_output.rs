@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Retained standalone next L1 preview, isolated from receiver sessions (P6).
 //! P8 reuses the L1 producer for T4; this module never connects a receiver.
 use super::*;

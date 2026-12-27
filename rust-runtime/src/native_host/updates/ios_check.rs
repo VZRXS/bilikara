@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! iOS release metadata only. The installed version comes from the native
 //! shell; an HTTP request cannot choose it, a source URL or an installer.
 use super::*;

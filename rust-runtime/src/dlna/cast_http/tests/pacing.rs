@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! A single simulated Wi-Fi bottleneck, with real HTTP connections on both sides.
 use super::*;
 use crate::http_downloader::{DownloadCandidate, DownloadRequest, download_to_path_cancellable};

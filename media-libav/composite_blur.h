@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 /* The backdrop filter of a BmPanel on the processor, for pictures in system
  * memory. Like composite_metal.m: a Gaussian over the whole samples that the
  * box touches and no others, mirrored at their edges; chroma positions are

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Exercise discover(), not just DiscoveryLease. Only network inputs are replaced:
 //! real socket creation, UDP M-SEARCH, collection, cancellation and Drop still run.
 use super::*;

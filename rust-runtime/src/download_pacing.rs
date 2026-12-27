@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! The native session owns this execution handle. There is one bucket for the
 //! whole Host, including transfers which were already running at cast start.
 use bilikara_rust::download_pacing::Policy;

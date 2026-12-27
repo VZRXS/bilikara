@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Whole-track integrated loudness over the optional, negotiated PCM visitor.
 use super::{LibavMetadataProbe, ProbeError};
 use std::{path::Path, sync::atomic::AtomicBool};

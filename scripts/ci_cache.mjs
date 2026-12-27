@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 // Only versioned CI/Bundle cache families are owned by this collector.
 function family(key) {
   return key.match(/^(?:v\d+-)?(bk-(?:rust|apt|npm|pip)-[\w.-]+?)--/)?.[1]

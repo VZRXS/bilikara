@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Public YouTube watch extraction. No yt-dlp process, account cookies, D1 or
 //! mutable playlist state. Signed URLs stay in memory for one cache attempt.
 use bilikara_rust::media_source::{MediaSource, valid_youtube_id};

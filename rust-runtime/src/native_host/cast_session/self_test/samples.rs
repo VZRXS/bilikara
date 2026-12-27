@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 use super::*;
 use crate::experimental_libav::cast_mux::{
     CastEvent, CastFile, CastFormat, CastInputs, CastPacing, CastSession, CastStart, CastSummary,

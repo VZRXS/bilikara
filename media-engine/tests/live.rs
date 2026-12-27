@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Real GStreamer pipelines on CPU-only software decoders. Run with
 //! `BILIKARA_TEST_GSTREAMER_ENGINE=1 CUDA_VISIBLE_DEVICES='' cargo test -- --ignored --test-threads=1`.
 mod support;

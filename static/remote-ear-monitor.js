@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 /* LAN Remote ear monitor. Backend anchors are authoritative; this client only
  * estimates clock offset, projects those anchors and aligns its own audio.
  * Pure clock/projection/correction functions below have no DOM or I/O access.

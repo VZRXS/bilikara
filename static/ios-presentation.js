@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 // Injected only into native-created Host/audience frames. Each document has a
 // separate lease; native still validates the actual WK frame and origin.
 (function(root, origin, audienceGeneration) {

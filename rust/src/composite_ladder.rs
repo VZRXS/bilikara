@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Where the parts of a composited cast run on libav's platforms (Windows,
 //! macOS and iOS), and where to go when one of them fails.
 //!

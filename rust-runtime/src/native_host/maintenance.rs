@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Remove only native-owned, no-longer-referenced immutable cache generations.
 //! No recursive deletion of the cache root and no following directory symlinks.
 use super::*;

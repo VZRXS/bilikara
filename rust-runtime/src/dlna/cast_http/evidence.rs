@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Project only numbers and fixed protocol vocabulary. A trace may retain this
 //! handle after listener shutdown without keeping sockets or media leases alive.
 use super::Reason;

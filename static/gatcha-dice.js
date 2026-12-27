@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 // Shared pixel dice for the Host and Remote Gacha draw. Presentation only: the
 // caller keeps its draw sequence, busy guard and result state. play() waits for
 // the caller's request and finishes one complete throw before resolving, so a

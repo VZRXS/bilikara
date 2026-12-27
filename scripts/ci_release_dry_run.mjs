@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 // Offline transport rehearsal: consumes real, run-bound artifacts and cannot
 // import a publication client or contact GitHub/R2. Outputs are never publishable.
 import assert from 'node:assert/strict';

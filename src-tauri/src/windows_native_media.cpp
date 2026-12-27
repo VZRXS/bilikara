@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 // Windows native local playback candidate. All business admission, timeline,
 // DSP, command fencing and EOS stay in the shared Rust worker. This file owns
 // only the Win32 stage, Media Foundation reader and WASAPI render client.

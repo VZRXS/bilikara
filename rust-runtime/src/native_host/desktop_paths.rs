@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Trusted desktop launch facts. No request body can choose these paths.
 use super::*;
 use crate::native_host_storage::upgrade::unfinished;

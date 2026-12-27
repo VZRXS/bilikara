@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Private, restart-safe statistics. Only the playback lifecycle owns room rows.
 //! Public history, queue projections and the v1 account store never carry v2 IDs.
 use super::*;

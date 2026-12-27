@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Windows Native Wifi adapter for the Host network service.
 use crate::cast_platform::WifiObservation;
 use crate::network_platform::{

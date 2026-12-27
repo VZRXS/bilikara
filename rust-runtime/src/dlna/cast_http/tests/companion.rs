@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Real schema-2 companion, local fixtures, actual loopback HTTP delivery. This
 //! is simulated receiver evidence, never DLNA hardware qualification.
 use super::*;

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Test-only file adapter: executes the same disk implementation as the shell.
 #[path = "../src/update_preferences.rs"]
 mod update_preferences;

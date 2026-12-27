@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! The contract of one picture between decoder, compositor and encoder, for
 //! memory planes and native textures alike. The companion fills it per picture
 //! (`BmFrame` in `probe.h`), the Android bridge from the track and the times

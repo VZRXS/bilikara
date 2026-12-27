@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! An owned, thread-confined PCM stream from the bundled libav companion.
 use super::{LibavMetadataProbe, wire};
 use std::{

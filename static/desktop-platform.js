@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 // Narrow desktop OS operations. The shell separately checks main-window origin
 // and the backend privately authorizes update activation; these flags grant no authority.
 (() => {

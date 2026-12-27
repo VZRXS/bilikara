@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Explicit experimental file operation. Rust owns staging/checks/no-replace
 //! publication; C owns only libav resources. No application/cache state effects.
 use super::{LibavMetadataProbe, Metadata, PacketScan, ProbeError};

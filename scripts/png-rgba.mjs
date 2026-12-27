@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 // Bounded PNG inspection for build assets, independent of platform UI/Runtime.
 // Tauri's icons and sips-normalized asset-catalog PNGs are 8-bit RGB/RGBA.
 import {crc32, inflateSync} from 'node:zlib';

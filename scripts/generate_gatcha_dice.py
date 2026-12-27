@@ -1,3 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+# Copied, translated or ported code keeps this notice and NOTICE.
+
 """Regenerate the pixel-art Gacha dice sprite sheets (not part of any build).
 
     python scripts/generate_gatcha_dice.py static/pic

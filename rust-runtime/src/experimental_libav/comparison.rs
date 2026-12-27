@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! M2 allowlisted metadata comparison. No I/O, routing, state or fallback.
 //! A successful enumeration is never a media acceptance/validation result.
 use super::{BackendInfo, Metadata, ProbeError, StreamType, TimeBase};

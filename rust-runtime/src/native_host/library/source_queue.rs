@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Bounded manual additions owned by AppState. One foreground job can overlap
 //! a nonblocking startup refresh; source single-flight is shared by both lanes.
 use super::*;

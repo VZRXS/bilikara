@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 /* Windows-only OS/CRT adaptation; no media rules. FFmpeg and this TU use /MD. */
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX

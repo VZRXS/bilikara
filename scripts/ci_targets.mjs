@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 // One target map for manual builds and tag releases. No credentials or I/O in
 // selection; the CLI validates inputs before any native build job is scheduled.
 import fs from 'node:fs';

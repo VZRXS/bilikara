@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! JNI-only cast resource bridge. Retain the packaged class and JVM, never an
 //! Activity/WebView. HostCastPlatform retains only the Application and weak UI.
 use bilikara_runtime::cast_platform::{

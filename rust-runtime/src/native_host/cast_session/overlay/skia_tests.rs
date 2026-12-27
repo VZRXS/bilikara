@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! The painter against the pixel renderer, through the GLES of software Mesa
 //! (surfaceless EGL). `Host` plays HostCastCompositor.kt: it draws the video
 //! from an external texture, blends uploaded patches the same way and never

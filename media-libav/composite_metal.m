@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 /* The Metal backend of a composited cast: VideoToolbox decodes into pixel
  * buffers, one compute kernel per plane fits, converts and overlays them, and
  * VideoToolbox encodes the result. Both ends are pixel buffers Metal maps as

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Independent overlay layers: the request toast, each operation card, the
 //! pause mark, and a full-frame card on its backdrop. A layer keeps its pixels until its own
 //! content changes, so moving, hiding or replacing one never redraws the

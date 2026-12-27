@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Synchronous developer orchestration, outside the runtime application graph.
 use bilikara_runtime::experimental_libav::{LibavMetadataProbe, comparison::*};
 use bilikara_runtime::{ExpectedMediaKind, MediaPathRequest, probe_media};

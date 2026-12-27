@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Demand-driven conversion. AppState owns decisions; one joined worker owns
 //! blocking reads/encoding. No source path or decoder error enters projections.
 use super::{

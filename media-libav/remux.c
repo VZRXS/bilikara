@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 /* Private M5 implementation, included only by probe.c (and its test TU).
  * API authority: installed 9.0.1 headers, codec_par.c, packet.c, mux.c,
  * movenc.c, mux_utils.c, flacenc.c, flacdec.c. No encoder/BSF/tag-copy path. */

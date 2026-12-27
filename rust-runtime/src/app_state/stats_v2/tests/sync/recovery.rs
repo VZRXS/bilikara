@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Rejection, restart and out-of-order delivery against synthetic UID partitions.
 use super::*;
 use cloud::{Error, Image, Op, Reply};

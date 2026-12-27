@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! What the product does with a checkpoint that already has a format.
 //! Nothing here asks for an upgrade: the file alone decides.
 use super::*;

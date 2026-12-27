@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! One-time desktop layout reader. The source is never opened for writing.
 //! Existing storage publishes the checkpoint; import completion is committed
 //! last, so an interrupted import cannot be mistaken for a usable installation.

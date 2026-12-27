@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 // iOS build assets only. This does not change app identity, data or signing.
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';

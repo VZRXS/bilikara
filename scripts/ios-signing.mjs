@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 // Optional official iOS Ad Hoc distribution. Tauri owns certificate import and
 // temporary keychain lifetime; this gate checks the profile and final seal.
 import {spawnSync} from 'node:child_process';

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 /* A locked iPhone goes on with its song: the Host plays it while the page may
    not, and gives it back. This keeps the user's choice, which is on by itself.
    The Host forgets it with every start, so each page repeats it. */

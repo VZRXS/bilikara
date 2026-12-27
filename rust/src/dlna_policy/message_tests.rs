@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 use super::*;
 use crate::dlna_policy::{AV_TRANSPORT, MAX_XML_DEPTH, pairing_uuid, parse_upnp_time};
 use roxmltree::Document;

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Ephemeral, one-time KTV assistance under the authoritative AppState lock.
 //! Official URLs travel only in explicit, private connection/Host replies.
 use super::*;

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Pictures for the receiver test, made by the real composited pipeline: a
 //! cached song (or black) with a large number on it, then the same at another
 //! size. A song's own test shows what a receiver does with other people's

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Narrow UIKit operations from this process's Host main WKWebView. No Tauri
 //! remote IPC permission, arbitrary URL opener or parallel business authority.
 use crate::ios_bridge_policy::{

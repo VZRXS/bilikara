@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! What a phone's system says about its chip and its video encoder. A phone
 //! is judged by this; computers are measured instead.
 use bilikara_rust::cast_capability::{Encoder, Speed};

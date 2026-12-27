@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! The prebuilt Skia archive of test builds with the feature `cast-skia`.
 //! Its build script would download without any check, or compile Skia when no
 //! archive fits. This verifies one pinned archive first; the build then reads

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Immutable cache resources share AppState's admission lock, not its snapshots.
 //! Lock order: a caller enters AppState only. Retirement closes admission and
 //! renames under that lock; recursive deletion happens after releasing it. No

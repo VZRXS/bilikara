@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 // Host-local, one recording at a time. All observers and frame callbacks live
 // inside start(); the last stopped snapshot is just data.
 window.BilikaraPerformanceRecording = (() => {

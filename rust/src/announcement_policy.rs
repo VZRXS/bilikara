@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Announcement eligibility is installation-wide, not karaoke-session policy.
 //! All clocks, version/platform facts and shown IDs are supplied by the caller.
 use std::collections::BTreeSet;

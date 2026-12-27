@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Desktop acceptance harness for the same native Host embedded on Android.
 //! Not linked into the application. Optional fixtures never perform network I/O.
 use bilikara_runtime::{

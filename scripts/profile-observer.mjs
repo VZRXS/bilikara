@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 // Test-only observers. Never imported by the shipped Host/Audience.
 export function distribution(values) {
   const numbers=values.filter(Number.isFinite).sort((a,b)=>a-b);

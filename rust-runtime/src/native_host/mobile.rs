@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Shared in-process mobile startup. This is operational I/O, not another
 //! application-state owner. Platform shells supply private storage and assets;
 //! TLS, native media libraries, windows and system bridges remain in the shell.

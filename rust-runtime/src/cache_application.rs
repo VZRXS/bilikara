@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! CacheRuntime event application shared by both Hosts. The runtime owns this
 //! state and serializes draining, recovery and application; Hosts only observe.
 use crate::app_state::{

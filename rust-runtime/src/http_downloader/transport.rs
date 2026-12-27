@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Interruptible HTTP I/O for the synchronous download coordinator. Dropping a
 //! pending reqwest future aborts that request; all range workers still join
 //! before staging files or an attempt reservation can be released.

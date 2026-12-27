@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! One picture of the overlay as drawing instructions, for a painter on the
 //! GPU. Layout, theme, motion and shaping are the ones of the pixel renderer:
 //! its drawing calls are written down instead of carried out. [`Software`]

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! In-app immersive UI only. Tao owns its existing UIViewController; we use
 //! the pinned shell's status-bar setters and restore their previous values.
 use crate::ios_platform::HostWebView;

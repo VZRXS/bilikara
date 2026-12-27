@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Submission policy over the existing workers, AppState and artifact owner.
 //! Lock order: orchestration -> worker state -> AppState. No event observer,
 //! network operation or filesystem collection runs under these locks. A source

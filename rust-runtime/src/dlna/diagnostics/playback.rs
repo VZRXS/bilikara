@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Session-relative facts only. No receiver strings or client-supplied annotations.
 use super::evidence::TimedPoll;
 use super::*;

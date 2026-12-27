@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Approved S1 metadata projection. Retain fixed vocabulary and conservative
 //! product codes, never descriptions, protocol extensions or arbitrary names.
 use super::privacy::{bounded_metadata, bounded_model};

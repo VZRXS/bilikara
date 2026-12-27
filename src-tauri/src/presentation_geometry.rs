@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Closed, numeric-only audience geometry diagnostics. These are WebView/OS
 //! measurements, not media identities or authoritative playback state.
 use serde::{Deserialize, Serialize};

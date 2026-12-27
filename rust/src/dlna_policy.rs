@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Protocol rules for finding and controlling a UPnP media renderer: local
 //! addresses, announcements, device descriptions, SOAP messages and XML limits.
 //! Pure functions of their arguments: no sockets, clocks, state or other I/O.

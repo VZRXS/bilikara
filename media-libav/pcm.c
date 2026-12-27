@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 /* Included by probe.c. Read-only, bounded decode using its restricted fd input.
  * The decoder applies skip_samples (gapless priming) by default. The stream's
  * presentation interval also clips encoder padding/edit-list tails. */

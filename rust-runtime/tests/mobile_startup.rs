@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Actual shared mobile startup in isolated native processes. This exercises the
 //! Rust service, not WKWebView, iOS signing, device playback or LAN reachability.
 #![cfg(feature = "native-host")]

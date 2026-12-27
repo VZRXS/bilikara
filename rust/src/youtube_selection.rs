@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! YouTube quality policy. Only separate AVC/MP4 and stereo AAC/MP4 tracks
 //! fit every shipped player/normalizer without a decoder or transcoder.
 use crate::quality_policy::{QualityPolicyRequest, VideoQuality, decide_quality_policy};

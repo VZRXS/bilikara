@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 // Pinned, native Signalsmith. Exceptions must never cross the project C ABI.
 #include "probe.h"
 #include "signalsmith/signalsmith-stretch.h"

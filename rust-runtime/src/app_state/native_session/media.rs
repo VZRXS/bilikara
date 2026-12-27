@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Cache lifetime decisions share the queue's lock. An open HTTP body and the
 //! mounted player each pin their immutable artifact; GC never races a new read.
 use super::*;

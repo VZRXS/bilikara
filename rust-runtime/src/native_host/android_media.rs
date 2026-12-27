@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Optional Android media provisioning; no AppState or Host startup dependency.
 use crate::{
     experimental_libav::{LibavMetadataProbe, ProbeError},

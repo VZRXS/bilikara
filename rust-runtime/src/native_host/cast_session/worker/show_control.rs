@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! What a person asks of a composited cast, on its way to the receiver.
 //!
 //! The stream is made ahead and the receiver buffers it, so that whatever is

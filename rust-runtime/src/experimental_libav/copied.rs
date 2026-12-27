@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! The pictures of an H.264 file as they are, one access unit at a time
 //! (`bm_copy_*`): a song that joins the composited stream undecoded.
 use super::live_audio::{Unit, composite::EncodedUnit};

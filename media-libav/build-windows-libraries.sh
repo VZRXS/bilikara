@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+# Copied, translated or ported code keeps this notice and NOTICE.
+
 # Windows runner only: MSYS2 provides shell/make, MSVC builds all native code.
 set -euo pipefail
 case "${VSCMD_ARG_TGT_ARCH:-}" in

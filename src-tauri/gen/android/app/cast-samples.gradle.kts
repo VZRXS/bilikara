@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 import com.android.build.api.dsl.ApplicationExtension
 
 // Test packages include the offline comparison clip by default. Distribution

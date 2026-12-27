@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Opt-in storage for an in-process Host. It is not the desktop JSON adapter.
 //! AppState supplies restart-safe snapshots and publishes mutations only after
 //! the new checkpoint has atomically replaced the old one.

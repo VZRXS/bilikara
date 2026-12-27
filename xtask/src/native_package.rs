@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Independent inspection and execution of a supplied, already-built package.
 //! No construction, repair, application Runtime linkage or source-tree fallback.
 mod host;

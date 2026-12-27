@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Shared native local-input admission. The player can only open the
 //! two inputs for AppState's exact local claim; caches remain pinned until drop.
 use serde::{Deserialize, Serialize};

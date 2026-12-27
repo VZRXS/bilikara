@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Volatile observations only. No user values, positions or identifiers are persisted.
 use super::{Mode, State};
 use crate::app_state::cast::session_ends::{

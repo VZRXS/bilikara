@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Authenticated Host transport. Remote clients cannot poll R2 or change this
 //! installation's shown records. Network IO never holds the AppState lock.
 use super::*;

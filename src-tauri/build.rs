@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 fn main() {
     // Native iOS system adapters only. Rust owns playback identity, DSP,
     // scheduling and transport; this file supplies AVFoundation/AudioQueue.

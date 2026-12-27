@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 use super::*;
 use crate::app_state::user_sync::{Rows, Singer, Song, Store};
 const A: &str = "77000000-0000-4000-8000-000000000001";

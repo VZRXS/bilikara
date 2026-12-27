@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Separate import-tool mode. Native dialogs collect consent and paths; the
 //! existing packaged Rust Host performs bounded, offline, one-shot operations.
 use serde::Deserialize;

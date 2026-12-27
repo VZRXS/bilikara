@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Native edge input drives the existing shared Settings transition. No native
 //! navigation stack, additional WebView, route owner or media reparenting.
 use crate::{

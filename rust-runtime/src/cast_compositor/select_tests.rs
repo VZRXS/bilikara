@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Failure injection for the platform pipeline: every device outcome is a
 //! script, so selection, release order and bounds are checked without one.
 use super::*;

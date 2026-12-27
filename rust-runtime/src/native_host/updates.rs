@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Android release checks reuse the shared Rust version/channel policy. APK I/O
 //! and package/signature verification belong to Android's system adapter. The
 //! desktop Host uses the same decisions with a native package installer.

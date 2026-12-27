@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 /* iOS viewport and presentation facts. The shared Host owns routes and media;
    the document-bound native adapter owns system UI and edge input. */
 (function (scope) {

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Tells the Host when the app leaves the screen and comes back.
 //!
 //! iOS suspends an app soon after it leaves. It grants a little extra time on

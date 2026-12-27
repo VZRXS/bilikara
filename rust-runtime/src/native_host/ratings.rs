@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Native rating admission lives in AppState. Cloud I/O happens outside its
 //! lock, and success is acknowledged only after the existing service accepts it.
 use super::*;

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Release notices and exact source materials; no dependency acquisition.
 use crate::{Result, config::Config, files, tools};
 use sha2::{Digest, Sha256};

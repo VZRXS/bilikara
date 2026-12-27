@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Isolated processes exercise Android provisioning using actual host libraries.
 use super::*;
 use crate::native_host::{NativeHost, android_media};

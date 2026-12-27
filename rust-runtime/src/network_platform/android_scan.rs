@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Decode HostNetwork's private JNI arrays. Scanned BSSIDs are consumed here.
 use super::{Band, Scan, ScanSource, ScanStatus, physical_ap_count, valid_bssid};
 use crate::cast_platform::WifiObservation;

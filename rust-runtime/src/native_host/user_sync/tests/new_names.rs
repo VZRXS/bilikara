@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! After the upgrade a request updates the names that v1 has and adds none.
 use super::*;
 use crate::app_state::{AppStateRequest, AppStateSeed, native_session::GLOBAL_APP_TEST_LOCK};

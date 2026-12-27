@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! A durl is one complete presentation, possibly split into consecutive files.
 //! Resolve before transfer, then copy one elementary stream into private scratch.
 //! Only ordinary normalized tracks can reach cache publication.

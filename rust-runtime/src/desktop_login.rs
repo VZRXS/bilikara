@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Desktop adaptation of the shared QR engine to the existing Runtime status
 //! owner and BBDown.data. No native HTTP Host or native library-refresh caller.
 use crate::ffi::status_service;

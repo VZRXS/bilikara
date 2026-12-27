@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 /* Android visibility/touch adapter. The shared Host player owns media intent;
    these transient leases distinguish background/scrub pauses from user intent.
    Neither is persisted or reused for a replacement playback generation. */

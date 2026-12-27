@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Native desktop installation facts and preparation. These typed inputs are
 //! trusted process facts, never deserialized from a browser request.
 use super::*;

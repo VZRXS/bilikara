@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Native resource adapters, never a second playback authority. IDs fence late
 //! platform callbacks and RAII releases resources even when an async scan drops.
 use serde::{Deserialize, Serialize};

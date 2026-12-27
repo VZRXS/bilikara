@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Live engine fixtures. Requires the GStreamer runtime plugins and ffmpeg;
 //! the selected live tests fail (never skip) when either is unavailable.
 #![allow(dead_code)]

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 /* AAC/resampler portions adapted from bilikara-next live_audio.c (MIT).
  * Copyright (c) 2026 bilikara contributors; see ../third_party/bilikara-MIT-LICENSE.txt.
  * Single selected track only: no L1 DSP, pitch or offset control. */

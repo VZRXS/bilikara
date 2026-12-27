@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Parent-shell adapter. No AppState or caller-selected path in this process.
 use crate::backend_process::BackendProcess;
 use bilikara_runtime::{experimental_libav::LocalPcm, native_host::android_local::Program};

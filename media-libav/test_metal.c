@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 /* The Metal backend on a real Metal device, hosted runners' virtual ones
  * included. Every sample must equal the picture composite.c makes of the same
  * input in system memory, whether the source comes from a hardware decoder or

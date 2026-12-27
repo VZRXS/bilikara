@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! The copy of the older checkpoint that an upgrade to v5 leaves behind, and
 //! its end. `at_start` holds the upgrade itself.
 use super::*;

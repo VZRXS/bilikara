@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Immutable source facts and the LAN ear-monitor conversion policy.
 //! No device, filesystem, clock or application state participates in this rule.
 

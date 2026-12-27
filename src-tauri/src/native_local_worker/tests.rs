@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Executable failure-path tests for the shared worker. A scripted backend
 //! replaces only the platform decoder, sink, stage and input; the worker,
 //! bridge, retirement fence, tickets and timeline are the production code.

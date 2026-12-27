@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Windows x64 preview loader. No process-global DLL search mutations.
 use crate::MediaErrorKind;
 use crate::experimental_libav::{

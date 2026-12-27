@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Native hit testing for the existing integrated Windows maximize button.
 //! This is window-shell adaptation only; no playback or application-state policy.
 use crate::{backend_process::BackendProcess, presentation};

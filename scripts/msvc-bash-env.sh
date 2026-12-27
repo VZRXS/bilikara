@@ -1,3 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+# Copied, translated or ported code keeps this notice and NOTICE.
+
 # Git Bash prepends its own link.exe even after VsDevCmd initialized PATH.
 # BASH_ENV runs after that startup path setup, before each noninteractive step.
 if [ -z "${VCToolsInstallDir-}" ] || [ -z "${VSCMD_ARG_HOST_ARCH-}" ] || [ -z "${VSCMD_ARG_TGT_ARCH-}" ]; then

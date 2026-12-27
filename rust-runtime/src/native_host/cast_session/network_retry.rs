@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! A receiver that the present network does not reach is asked for again when
 //! the network of this Host changes, without another scan. That a network has
 //! the right name says nothing, and not every system tells the name: only the

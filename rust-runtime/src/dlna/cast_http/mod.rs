@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Serves a cast to its receiver: a listener of its own with one secret address
 //! per song (a file) or stream (live) and with diagnostics. No `/media` route of
 //! the Host is involved. AppState decides what is played and how.

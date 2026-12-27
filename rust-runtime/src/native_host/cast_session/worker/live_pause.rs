@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Pure live outputs use `Hold`. A retained generation keeps its original HTTP
 //! address, producer and timestamps until resume or fallback. What a receiver
 //! is known to do with Pause is one fact for both kinds of live output:

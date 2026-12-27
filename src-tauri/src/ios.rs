@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! iOS in-process Host entry. Packaged startup has read-only Tauri IPC.
 //! System operations use a separate, frame-scoped WK bridge on the local Host.
 use crate::ios_bridge_policy::HostFramePolicy;

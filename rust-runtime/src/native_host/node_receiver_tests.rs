@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! The actual Host for the Node receiver scripts in `tests/`, which npm starts
 //! through these ignored tests. Network coverage lives beside the transports.
 use super::*;

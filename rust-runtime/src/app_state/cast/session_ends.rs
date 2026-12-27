@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Cast session end summaries that survive a Host restart (diagnostics only).
 //! A bounded `cast-session-ends.json` beside `cast-devices.json`, outside the
 //! checkpoint. Records are typed: names must exactly match the classified

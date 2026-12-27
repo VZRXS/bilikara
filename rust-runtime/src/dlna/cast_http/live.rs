@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Whole-GOP, bounded multi-reader storage for T3's schema-2 event stream.
 use super::continuity;
 use crate::experimental_libav::{LibavMetadataProbe, ProbeError, cast_mux::*};

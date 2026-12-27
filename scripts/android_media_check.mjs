@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 // Independent CI package gate. No application modules or build-info ELF claims.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';

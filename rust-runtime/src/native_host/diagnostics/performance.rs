@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Project only the v1 Host performance fields. Never pass through DOM text,
 //! native device paths, long-task container URLs or arbitrary attribution.
 use serde_json::{Value, json};

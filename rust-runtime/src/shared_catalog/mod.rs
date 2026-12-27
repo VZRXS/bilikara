@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! One catalog service for Python FFI, native Host and Internet Remote.
 //! D1 is primary; the verified public Sheets snapshot is a read-only search fallback.
 #[cfg(feature = "native-host")]

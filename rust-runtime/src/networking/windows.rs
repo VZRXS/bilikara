@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! IP Helper facts for Windows adapters: default gateway and interface metric,
 //! adapter description, hardware flag, physical medium and interface type.
 //! These replace the PowerShell `Get-NetIPConfiguration`/`Get-NetAdapter`

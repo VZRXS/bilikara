@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 use super::places::{CANDIDATE_TTL, FAILURE_TTL, Failure, Heard, Places};
 use super::scan::{MAX_STAGES, Scan, StageLog, record};
 use super::search::{Ear, Ears};

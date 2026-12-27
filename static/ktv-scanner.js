@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 /* Shared client scanner. Decoding stays local; only the decoded text can enter
    the separately authorized assistance protocol. No network or storage here.
    The same file runs as the photo-decoding worker (see the worker block). */

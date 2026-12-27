@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Post-commit catalog append, using the desktop's bounded background service.
 //! A sharing failure must never undo a successful local song request.
 use super::*;

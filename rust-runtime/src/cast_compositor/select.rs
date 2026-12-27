@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Runs a platform codec pipeline with the shared component policy: starts
 //! the best pair, requires a real key picture, and on a typed failure
 //! releases everything before the next bounded attempt. The platform only

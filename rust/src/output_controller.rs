@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Deterministic lifecycle and transport policy for an explicitly selected
 //! network output. Operational I/O and mutable authority remain in AppState.
 

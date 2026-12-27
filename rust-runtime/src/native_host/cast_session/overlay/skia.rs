@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Draws scenes with Skia on the platform's GL context. Every Skia type stays
 //! in this file. The platform owns the context, draws the video and presents;
 //! this code adds the overlay between the two and leaves the state of the

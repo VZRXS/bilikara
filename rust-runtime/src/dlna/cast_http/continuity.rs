@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! One legal transport stream for each reader of the common one (ITU-T H.222.0, 2.4.3).
 //!
 //! A reader starts at some key picture and may be moved to a newer one. Only the counters and

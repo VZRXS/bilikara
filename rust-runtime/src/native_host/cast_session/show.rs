@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! The continuous composited cast ("show"). Songs, the pause picture and the
 //! between-song cards are generated as segments (L2 runs) whose PCR/PTS/DTS
 //! are spliced onto one session clock, so that songs follow each other in one

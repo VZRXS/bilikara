@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 use crate::app_state::{
     CacheAttemptReservation, authorize_cache_publication_for_runtime,
     begin_cache_attempt_for_runtime,

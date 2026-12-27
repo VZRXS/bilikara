@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Descriptor-only optional live MPEG-TS capability. No CLI/network fallback.
 use super::{LibavMetadataProbe, ProbeError};
 #[cfg(all(

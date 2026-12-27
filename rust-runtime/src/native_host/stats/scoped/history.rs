@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Display-only join. Retain the authenticated Host's mirror snapshot without
 //! changing the v1 store or creating profiles or events for upload.
 use super::*;

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Display-only v1 account state. No implicit pull and no new checkpoint fields.
 use super::*;
 use std::sync::Arc;

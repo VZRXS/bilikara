@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! iOS 27 scene-accessory registration, scoped to the existing Host controller.
 //! Public selectors are dynamically guarded because objc2's pinned SDK bindings
 //! predate this API. Older systems keep the existing automatic Scene route.

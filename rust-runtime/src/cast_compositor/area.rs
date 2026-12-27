@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Rectangles of the overlay, shared by its layers and both compositors.
 
 /// Pixels at even positions and sizes: one chroma sample covers 2x2 of them.

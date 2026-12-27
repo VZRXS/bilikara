@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Keeps the Host of an iPhone going while it is locked or shows another app.
 //!
 //! iOS suspends an app soon after it leaves the screen, and the Remotes lose

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! JNI entry points invoked only by the Activity-owned local media worker.
 use bilikara_runtime::native_host::android_local::{LocalProgram, Program, available};
 use jni::{

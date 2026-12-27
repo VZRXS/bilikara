@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Turns an older library into v5 while it is being opened, under its lock and
 //! before anybody uses it. Whatever goes wrong, the older checkpoint is in
 //! place again before the Host continues.

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! A Pure K room or a Dolphinstar receiver at home: reads the code a person
 //! scanned, registers this Host as the page behind the code does and withdraws
 //! the registration again. Playback itself is ordinary DLNA.

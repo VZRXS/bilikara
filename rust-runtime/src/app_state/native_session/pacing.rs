@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Session controller: authority and attempt selection live under AppState.
 //! The single sampler reads the sockets and publishes the bucket outside it.
 use super::{AppState, with_app};

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Pinned Signalsmith pitch processor as a GStreamer element.
 //!
 //! The processor has a fixed look-ahead of `L` frames. Instead of hiding that

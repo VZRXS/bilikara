@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Stateless QR encoding and monochrome PNG serialization. No URL or login policy.
 use qrcode::{Color, EcLevel, QrCode, types::QrError};
 use serde::Serialize;

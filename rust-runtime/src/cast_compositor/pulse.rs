@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Whether the thread that composes still comes back from the companion. A
 //! graphics driver that stopped answering keeps a call forever: no deadline and
 //! no cancellation inside of it can end it, so somebody else has to look.

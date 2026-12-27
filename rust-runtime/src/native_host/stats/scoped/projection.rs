@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Adapt private v2 records to the typed policy and explicitly project public fields.
 //! Only already-ranked songs are eligible for local display hints at publication.
 use super::*;

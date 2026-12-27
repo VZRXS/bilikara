@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! The text and number formats of the Android bridge, kept out of the shell
 //! so they are checked on every platform.
 use super::failure::Failure;

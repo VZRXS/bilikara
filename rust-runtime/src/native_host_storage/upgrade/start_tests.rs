@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! The upgrade while a library is being opened, cut off or refused at every
 //! step. Records of the older checkpoint must survive all of it.
 use super::*;

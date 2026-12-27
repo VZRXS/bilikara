@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Package the shared mobile cast companion for the iPhoneOS device ABI.
 use crate::{Result, libav_prepare as paths, mobile_libav as media};
 use std::{env, ffi::OsString, fs, path::PathBuf, process::Command};

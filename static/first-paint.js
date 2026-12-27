@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 // Blocking head script. The page's own scripts are deferred, so without this a
 // dark or Japanese client first shows the light page with its Chinese markup.
 (function (root) {

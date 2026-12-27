@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! What proves the end of a song that begins to play shortly before it.
 //!
 //! A seek, another track, a resume or a reconnect in the last seconds leaves

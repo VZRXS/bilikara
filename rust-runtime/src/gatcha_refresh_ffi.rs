@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Coarse C ABI adapter for the existing default Host status owner. Callbacks
 //! are observer notifications only; no callback is needed to finish a task.
 use crate::ffi::status_service;

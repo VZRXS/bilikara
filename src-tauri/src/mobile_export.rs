@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Playlist export rendering for the in-process Android and iOS Hosts.
 //! Both use the shared Rust service and the bundled font, exactly as desktop.
 use bilikara_runtime::native_host::RemoteExportRenderer;

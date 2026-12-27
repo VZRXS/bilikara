@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! The service is switched off, or taken back to the one that knows only v1,
 //! for any length of time. The client talks to a real loopback socket.
 use super::*;

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Reading XML elements by name. Receivers declare wrong namespaces or none, so
 //! neither the namespace nor its prefix is compared.
 

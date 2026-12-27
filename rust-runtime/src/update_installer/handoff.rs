@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Private, bounded startup handshake in the existing update workspace.
 //! The updater cannot install until the Host acknowledges readiness. A slow
 //! or abandoned launch therefore cannot unexpectedly install on a later quit.

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Opt-in offline measurement. Count payload bytes handed to the file writer,
 //! not filesystem allocation or OS cache traffic. Exclude setup and lock wait.
 use super::*;

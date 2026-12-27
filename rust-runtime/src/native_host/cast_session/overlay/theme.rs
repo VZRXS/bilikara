@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! The three themes of the Audience page, as its style sheets compute them.
 //! `tests/cast_stage_browser.test.mjs` compares the page with
 //! `tests/fixtures/cast_stage.json`, and a unit test compares this file.

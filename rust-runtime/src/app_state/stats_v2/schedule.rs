@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Both workers sleep without owning AppState. Notifications are coalesced hints,
 //! never a queue of stale timers, mutable account copies or network jobs.
 use super::*;

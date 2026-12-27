@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Loss of the Host listener, independently of SOAP and receiver health.
 use super::*;
 use crate::dlna::cast_http::diagnostic_fixture;

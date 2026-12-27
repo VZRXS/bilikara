@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Bounded local presentation of the actual L1 MPEG-TS output. No receiver,
 //! room identity or authorization is fabricated for this application sink.
 use super::*;

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Whole-Host "Find devices": the real native HTTP Host, cast worker, Rust
 //! discovery and production static pages. Kept outside `cast_session`, whose
 //! ignored cases form the companion list CI pins; this one needs Node and

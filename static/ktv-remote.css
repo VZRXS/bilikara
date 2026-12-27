@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: Apache-2.0
+   Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+   Copied, translated or ported code keeps this notice and NOTICE. */
 /* Reuse the shared menu, controls, floating dialog surface and modal backdrop. */
 .ktv-menu-content .settings-tool-button { justify-self:end;white-space:normal;overflow-wrap:anywhere; }
 .ktv-menu-content { display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px;padding-top:4px;min-width:0; }

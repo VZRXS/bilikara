@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: Apache-2.0
+   Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+   Copied, translated or ported code keeps this notice and NOTICE. */
 :root { font-family: system-ui, sans-serif; color-scheme: light dark; background: #f7f1e8; color: #29231f; }
 @media (prefers-color-scheme: dark) { :root { background: #221e1b; color: #f7f1e8; } }
 body { margin: 0; }

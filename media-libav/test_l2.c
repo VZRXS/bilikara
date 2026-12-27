@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 /* Test-only stand-ins for the L2 components this machine cannot run. The
  * system's "h264_mf" becomes an I_PCM H.264 writer: every picture is an IDR
  * picture that carries its samples unchanged, so the bytes of two runs are

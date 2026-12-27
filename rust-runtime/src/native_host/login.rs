@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Bilibili's existing web QR flow, using native HTTP and the shared runtime
 //! login-generation guard. The QR/key/cookie never appears in Remote snapshots.
 use super::*;

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 /* Adapted from bilikara-next media-libav/live_ts.c (MIT).
  * Copyright (c) 2026 bilikara contributors; see ../third_party/bilikara-MIT-LICENSE.txt.
  * Synchronous descriptor-only cast pipeline. FFmpeg 9.0.1 public APIs.

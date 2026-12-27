@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! P5 QR and next KTV assistance adapter. T5 is the sole receiver authority.
 use super::*;
 use crate::dlna::purek as t9;

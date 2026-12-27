@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: Apache-2.0
+   Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+   Copied, translated or ported code keeps this notice and NOTICE. */
 .cast-settings-card {padding-block:7px;}
 .cast-settings[hidden], #cast-modal [hidden] { display: none !important; }
 /* The menu's upper section, laid out like the external screen below it. */

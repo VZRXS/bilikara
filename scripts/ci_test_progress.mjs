@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 // Loaded into each test file process by scripts/ci_tests.mjs (--import). A file
 // process reports every test event to the runner on stdout as it happens, even
 // while the runner buffers that file's output behind an earlier file. Counting

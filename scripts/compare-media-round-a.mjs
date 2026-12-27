@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 // A0 product UI; A1 stripped experiment UI; A2 renderer process only. These
 // scopes are explicit: CPU differences cannot all be attributed to one decoder.
 import assert from 'node:assert/strict';

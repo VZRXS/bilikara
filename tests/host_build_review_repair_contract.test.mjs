@@ -29,7 +29,8 @@ async test_host_and_remote_share_one_theme_accent_palette() {
 let accent, palette, rule, selector, styles;
 palette = readFileSync(path.join(path.join(ROOT, "static"), "accent-palette.css"), "utf8");
 for (const styles of iterableValues([this.styles, this.remote_styles])) {
-assert.ok(hasContent(styles.startsWith("@import url(\"./accent-palette.css\");")));
+// The first rule: only the license stands before it.
+assert.ok(hasContent(styles.replace(/^\/\*[^]*?\*\/\s*/, "").startsWith("@import url(\"./accent-palette.css\");")));
 assert.doesNotMatch(styles, new RegExp("--accent(?:-deep|-soft|-soft-hover)?\\s*:",""));
 }
 for (const [selector, accent] of iterableValues([[":root", "#d05a3f"], [":root[data-theme=\"dark\"]", "#e06c53"], [":root[data-theme=\"blue\"]", "#00d2ff"]])) {

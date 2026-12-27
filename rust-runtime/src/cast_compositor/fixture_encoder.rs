@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! A platform pipeline for Linux tests: the FFmpeg command encodes H.264, as
 //! a phone's or a desktop's system would. It draws no overlay.
 use super::*;

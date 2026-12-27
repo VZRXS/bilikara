@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+# Copied, translated or ported code keeps this notice and NOTICE.
+
 set -euo pipefail
 [[ ${1:-} =~ ^([1-9][0-9]{0,3})/([1-9][0-9]{0,3})$ ]] || exit 2
 shard=${BASH_REMATCH[1]}

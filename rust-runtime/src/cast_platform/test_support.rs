@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Thread-scoped registry: tests exercise production acquire/install paths without
 //! replacing the process platform or affecting concurrent tests/worker threads.
 use super::*;

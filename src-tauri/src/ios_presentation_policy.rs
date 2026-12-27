@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Shell presentation leases only. Playback and application state stay in the
 //! Host; this adapter forwards the shared compositor's versioned envelope.
 use serde::Deserialize;

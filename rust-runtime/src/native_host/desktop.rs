@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Desktop product entry: one Runtime/AppState, PR109 transport, P02/P03 services.
 //! Legacy desktop data is read only through an explicit one-time import.
 use super::*;

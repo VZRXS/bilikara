@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! The up-next screen in time, as the Audience page runs it: it fades in over
 //! the picture of the next song, counts down, and fades out over the song.
 //! Time is output time, see `motion`.

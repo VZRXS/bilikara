@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Casting to one receiver. Every session has a thread of its own that talks to
 //! the receiver and never holds the AppState lock while it waits. All that a
 //! page, a Remote or a report can see lies in `State`, which AppState owns.

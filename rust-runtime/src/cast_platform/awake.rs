@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! A computer that casts shows and plays nothing itself, so its system takes it
 //! for idle and sleeps, and the receiver loses the song. The request lives as long
 //! as the connection. The screen may still go dark. Phones have their own leases.

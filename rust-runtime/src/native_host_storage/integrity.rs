@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Only v5. Stamps and the sweep cursor are process-local. The durable
 //! authority is still the content-addressed manifest, fully read on open.
 use super::*;

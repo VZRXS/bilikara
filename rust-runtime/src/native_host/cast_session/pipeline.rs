@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Receiver-free T3 -> T4 check. URLs, paths and input media never enter its result.
 use super::*;
 use crate::dlna::cast_http::{CastEndpoint, TsMime};

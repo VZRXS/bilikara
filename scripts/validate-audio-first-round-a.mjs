@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 // Experimental qualification, with explicit failed gates rather than a device claim.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';

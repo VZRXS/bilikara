@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Optional trusted platform I/O for packaged self-test data, separate from cast
 //! network leases and application state. Never configured by HTTP or JavaScript.
 use crate::dlna::diagnostics::SkipReason;

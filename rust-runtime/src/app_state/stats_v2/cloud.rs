@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! The transport works on an immutable lease and a private staging image.
 //! No checkpoint, cursor or receipt changes until the lease is checked again.
 use super::*;

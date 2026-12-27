@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Stats v2 policy. Inputs are validated, immutable projections of one Host snapshot.
 //! No wire types. Keys in results are private joins for the caller, never public handles.
 mod access;

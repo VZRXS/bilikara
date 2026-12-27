@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Native transport for the shared Internet Remote protocol. Only Rust-validated
 //! Host effects reach I/O; never interpret an unvalidated peer envelope here.
 use super::*;

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! The composed pictures of a transcode alone (`bm_l2_video_*`), for a song
 //! that otherwise passes in its own pictures.
 use super::l2::{L2Request, OverlayState, ResultData as Counters, Unit, VideoState, request};

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Internal switches for the ways a composited cast is made. Rust reads them
 //! once per published output; the companion only sees what the request allows.
 use bilikara_rust::composite_ladder::Level;

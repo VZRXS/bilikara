@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 // Stage priority adapted from bilikara-next 7750dca, purek/trace.rs (MIT,
 // Copyright (c) 2026 bilikara contributors), including 0870f2b. Stop tolerance
 // follows bilikara's T2 contract, not next's narrower tolerated-701 exception.

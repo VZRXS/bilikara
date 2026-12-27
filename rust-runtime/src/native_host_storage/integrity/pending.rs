@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Capture the stamp of the bytes we verified, never a later occupant of
 //! the destination path. Same-directory rename preserves this stamp.
 use super::*;

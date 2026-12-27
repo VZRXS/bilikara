@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! A native presentation of the shared five-page navigation, never a second
 //! controller/state machine. UIKit owns material, accessibility and hit testing.
 use crate::{

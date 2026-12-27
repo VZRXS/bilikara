@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Canonical output sample-clock policy. No I/O, clocks, serde or mutable state.
 use std::f64::consts::FRAC_PI_2;
 

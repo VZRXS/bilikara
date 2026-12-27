@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Bounded offline AAC-LC/FLAC analysis. This decoder never owns playback,
 //! calibration or queues; the Host supplies an AppState-owned artifact lease.
 use crate::loudness::{ALGORITHM, LoudnessMeasurement};

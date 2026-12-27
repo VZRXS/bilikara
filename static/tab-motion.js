@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 /* The selected block of a row of tabs slides to the tab somebody chose, and the
    content follows from the same side. All of it exists only while it moves: at
    rest a selected tab paints its own background, as its style says. The module

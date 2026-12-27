@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Windows desktop lifetime: the Host owns a kill-on-close job, and watches
 //! the shell's process handle so an unexpected shell exit also stops the Host.
 pub(crate) static JOB_OWNED: std::sync::atomic::AtomicBool =

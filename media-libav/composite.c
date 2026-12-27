@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 /* L2: the composited cast. L1 audio with a video stream that was decoded,
  * overlaid and re-encoded. The video either arrives from the caller as encoded
  * H.264 access units (a platform hardware pipeline, e.g. Android MediaCodec)

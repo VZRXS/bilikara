@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 // Release tooling, not application policy. Only this run's verified six-target
 // outputs, plus the one source kit of their libraries, can reach a draft.
 // The unsigned IPA is a direct release asset.

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! v5 only. Keep the manifest's nine fields, with a typed tuple per UID
 //! inside each of the two account records. Boundaries do not depend on the
 //! encoded length of earlier fields. Cache names, never unverified bytes.

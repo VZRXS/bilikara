@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Shared transient player delivery, extracted from native_session's FIFO.
 //! LAN HTTP/FFI and native Host use this one queue under the AppState mutex.
 use super::*;

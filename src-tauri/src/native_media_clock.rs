@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Audio-consumption timeline shared by macOS, iOS and Windows native local playback.
 
 pub(crate) const RATE: i64 = 48_000;

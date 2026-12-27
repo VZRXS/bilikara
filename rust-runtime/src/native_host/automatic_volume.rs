@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! One supervised worker, asleep on a bounded command channel while OFF.
 //! No decoder/file work occurs under AppState's serialized lock.
 use super::*;

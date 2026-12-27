@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! The Android Activity has already finished when Wry loses its last window.
 //! Keep Tao's loop alive until the Host drain completes off the event thread.
 use std::time::{Duration, Instant};

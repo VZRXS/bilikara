@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! Local application payload telemetry. Only the Host preference enables the I/O taps.
 //! Sampling piggybacks on receiver health reads and on Host requests; no worker or probe socket.
 use super::*;

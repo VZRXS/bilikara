@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 //! These tests execute real HWND sizing on the Windows CI runner. They exercise
 //! the adapter beneath Tauri, including intermediate work-area/maximize requests.
 use super::{FullscreenState, Placement, Window, native};

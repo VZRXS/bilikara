@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 /* Settings finder for the Host Settings workspace. It lists the visible groups
    and locates a visible group or field label in place: the page scrolls to the
    original row, its own control takes focus and the row is briefly marked. It

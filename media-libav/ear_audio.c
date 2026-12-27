@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 /* Included after cast_mux.c: shared descriptor decoder/resampler/AAC encoder
  * and bounded MP4 staging I/O. No video, DSP, publication or network I/O. */
 typedef struct {

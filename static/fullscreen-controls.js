@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+// Copied, translated or ported code keeps this notice and NOTICE.
+
 /* Fullscreen layout changes can leave WebView :hover latched at its old location.
    Require a pointer move on the actual control; touch uses explicit tap pinning. */
 (() => {
