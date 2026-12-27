@@ -144,14 +144,18 @@ impl Song {
         let plays = played.iter().filter(|p| p["item_id"] == id).count();
         assert_eq!(plays, 1, "{played:?}");
     }
-    /// The song is not over: nothing advances until the receiver starts it again.
+    /// The song is not over: nothing advances, and nothing starts it again.
     pub(super) fn stays(&self, seconds: f64) {
         let (from, starts) = (Instant::now(), self.starts());
-        while from.elapsed().as_secs_f64() < seconds && self.starts() == starts {
+        loop {
+            let seen = from.elapsed().as_secs_f64();
             assert_eq!(self.host.snapshot()["current_item"]["id"], "song-one");
+            assert_eq!(self.starts(), starts, "another start after {seen:.1}s");
+            if seen >= seconds {
+                return;
+            }
             thread::sleep(Duration::from_millis(20));
         }
-        assert_eq!(self.host.snapshot()["current_item"]["id"], "song-one");
     }
 }
 
