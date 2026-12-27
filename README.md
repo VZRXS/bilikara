@@ -51,14 +51,14 @@
 <table><tr>
   <td width="33%" align="center" valign="top"><img src="images/remote_top.png" alt="Remote 快速点歌与队列管理" width="100%"><br><sub>点歌与管理队列</sub></td>
   <td width="33%" align="center" valign="top"><img src="images/remote_control_panel.png" alt="Remote 播放控制抽屉：音轨、进度、音量、音画延迟与升降调" width="100%"><br><sub>播放控制</sub></td>
-  <td width="33%" align="center" valign="top"><img src="images/remote_rating.png" alt="Remote 视频打分页：为当前歌曲选择星级并保存" width="100%"><br><sub>视频打分</sub></td>
+  <td width="33%" align="center" valign="top"><img src="images/remote_rating.png" alt="Remote 歌曲评分：为当前或上一首歌曲选择星级并保存" width="100%"><br><sub>歌曲评分</sub></td>
 </tr></table>
 
 没有电脑时，Android 和 iPhone / iPad 也可以[作为 Host](docs/quick-start.md#手机怎样当-host)，点歌、播放和投屏都在手机上完成。
 
 ## 投屏到电视
 
-电视与 Host 处于同一网络时，点击右上角「投屏设备」中的「连接设备」，即可直接投送歌曲，无需接线或镜像屏幕。支持带 DLNA 的电视、投影仪和电视盒子，也支持 KTV 房间和家用卡拉 OK 设备的扫码投屏。切歌时，电视可以显示后续歌曲和倒计时。步骤、画面选择和常见问题见**[投屏到电视](docs/casting.md)**。
+电视与 Host 处于同一网络时，点击右上角「投屏设备」中的「连接设备」，即可直接投送歌曲，无需接线或镜像屏幕。支持带 DLNA 的电视、投影仪和电视盒子，也支持 KTV 房间和家用卡拉 OK 设备的扫码投屏。切歌时，电视可以显示后续歌曲和倒计时。步骤、画面选择和常见问题见[投屏到电视](docs/casting.md)。
 
 <table><tr>
   <td width="65%" align="center" valign="top"><img src="images/cast_up_next.png" alt="电视上的切歌画面：下一首、后续点歌列表与倒计时" width="100%"><br><sub>切歌时的电视画面</sub></td>
@@ -89,7 +89,7 @@
 
 <table><tr>
   <td width="39%" align="center" valign="top"><img src="images/server_settings.png" alt="运行设置菜单示例：缓存快调和 Bilibili 扫码登录" width="100%"><br><sub>运行设置与扫码登录</sub></td>
-  <td width="61%" align="center" valign="top"><img src="images/ui_settings.png" alt="设置工作区：语言、主题、更新与维护" width="100%"><br><sub>语言、外观与维护</sub></td>
+  <td width="61%" align="center" valign="top"><img src="images/ui_settings.png" alt="设置：语言、主题、点歌人显示、播放引擎与下载器" width="100%"><br><sub>设置：外观、播放与下载</sub></td>
 </tr></table>
 
 ## 开发
@@ -111,4 +111,4 @@
 
 使用者应自行确保使用场景符合相关法律法规、平台规则、版权要求，以及公开播放 / 商业使用所需的许可。请勿将本项目用于未经授权的下载、缓存、传播、公开播放、商业放映、规避访问限制、批量抓取或其他可能侵犯第三方权益或违反平台规则的用途。
 
-更完整的法律边界、第三方工具说明和责任说明请阅读 [LEGAL.md](LEGAL.md) 和 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+更完整的法律边界、第三方工具说明和责任说明请阅读 [LEGAL.md](LEGAL.md) 和 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。软件内也可以在「设置 → 高级与系统维护 → 开源许可」中查看各组件的许可证。
