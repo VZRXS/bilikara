@@ -50,6 +50,11 @@
     return changed && !task.busy && !task.background_busy
       && ["success", "partial", "failed"].includes(task.last_status);
   }
+  // Until a chosen source answers, another one's songs must not stand under its name.
+  function dataFor(data, key, selected) {
+    if (!data || String(data[key] || "") === selected) return data;
+    return {...data, [key]: selected, query: "", items: [], matched_count: undefined, has_more: false, next_offset: 0};
+  }
   function setBusy(button, busy) {
     button.classList.add("source-action-button");
     if (busy) button.setAttribute("aria-busy", "true");
@@ -136,11 +141,17 @@
     const active = status === "running";
     card.classList.toggle('source-card-loading', Boolean(active));
     card.classList.toggle('source-card-failed', status === "failed");
+    card.classList.toggle('source-card-noted', Boolean(status));
+    const line = card.querySelector('.follow-up-count'), amount = line?.firstChild;
+    if (status && amount?.nodeType === 3) {
+      const total = document.createElement('span'); total.className = 'source-card-amount';
+      amount.replaceWith(total); total.append(amount);
+    }
     let label = card.querySelector('.source-card-status');
     if (status && status !== "running") {
       if (!label) {
         label = document.createElement('span'); label.className = 'source-card-status';
-        (card.querySelector('.follow-up-count') || card).append(label);
+        (line || card).append(label);
       }
       label.textContent = translate(status === "queued" ? "gatcha.sourceWaiting" : "gatcha.sourceFailedShort");
     } else label?.remove();
@@ -152,7 +163,7 @@
       spinner = document.createElement('span');
       spinner.className = 'source-card-spinner';
       spinner.setAttribute('role', 'status');
-      (card.querySelector('.follow-up-count') || card).append(spinner);
+      (line || card).append(spinner);
     }
     spinner.setAttribute('aria-label', translate('gatcha.pullingSources'));
     spinner.title = translate('gatcha.pullingSources');
@@ -164,5 +175,5 @@
     }
   }
   root.BilikaraSourceStatus = {showSharingResult, sync, syncCard, sourceState, emptyText, setBusy, queueReload, flush, takeCompletion, takeSourceChanges,
-    queuedSources, rememberSource, selectedFolderId, selectedFolder};
+    queuedSources, rememberSource, selectedFolderId, selectedFolder, dataFor};
 })(window);

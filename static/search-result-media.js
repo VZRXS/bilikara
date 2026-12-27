@@ -125,6 +125,7 @@ globalThis.BilikaraTextMarquee = {
   const measure = document.createElement("canvas").getContext("2d");
   const segmenter = typeof Intl.Segmenter === "function"
     ? new Intl.Segmenter(undefined, {granularity: "grapheme"}) : null;
+  const wordSegmenter = segmenter ? new Intl.Segmenter(undefined, {granularity: "word"}) : null;
   let frame = null;
   const toggle = (node, name, enabled) => {
     if (node.classList.contains(name) !== enabled) node.classList.toggle(name, enabled);
@@ -137,7 +138,7 @@ globalThis.BilikaraTextMarquee = {
     pending.add(title);
     if (frame === null) frame = requestAnimationFrame(flush);
   }
-  function splitTitle(text, width) {
+  function splitTitle(text, width, remainderWidth) {
     const chars = segmenter ? Array.from(segmenter.segment(text), item => item.segment) : Array.from(text);
     let low = 0, high = chars.length;
     while (low < high) {
@@ -146,11 +147,22 @@ globalThis.BilikaraTextMarquee = {
       else high = middle - 1;
     }
     let first = chars.slice(0, low).join("");
-    // Prefer a word boundary for Latin text; CJK may break between characters.
-    if (low < chars.length) {
-      const space = first.lastIndexOf(" ");
-      if (space > first.length / 2 && /^[\p{Script=Latin}\p{Number}]/u.test(first.slice(space + 1))) {
-        first = first.slice(0, space + 1);
+    // Start a Latin word on the second line instead of cutting it, unless that wastes
+    // the first line for a word too long to fit; CJK may break between characters.
+    const rest = text.slice(first.length);
+    const word = /^[\p{Script=Latin}\p{Number}]/u.test(rest) ? /[\p{Script=Latin}\p{Number}'’]+$/u.exec(first) : null;
+    if (word && word.index > 0 && (word.index > first.length / 2
+      || measure.measureText(text.slice(word.index)).width <= remainderWidth)) first = first.slice(0, word.index);
+    // Japanese and Chinese names break between words where both lines hold them,
+    // and never leave one character alone on the second line.
+    if (!word && low > 3 && low < chars.length) {
+      const words = wordSegmenter ? Array.from(wordSegmenter.segment(text), item => item.index) : [];
+      const lone = chars.length - low === 1;
+      if (lone || (words.length && !words.includes(first.length))) {
+        const start = words.reverse().find(index => index >= first.length / 2 && index < first.length
+          && measure.measureText(text.slice(index)).width <= remainderWidth);
+        if (start) first = text.slice(0, start);
+        else if (lone) first = chars.slice(0, low - 1).join("");
       }
     }
     return [first, text.slice(first.length)];
@@ -169,7 +181,7 @@ globalThis.BilikaraTextMarquee = {
       if (signature === entry.signature) continue;
       measure.font = font;
       if ("letterSpacing" in measure) measure.letterSpacing = style.letterSpacing === "normal" ? "0px" : style.letterSpacing;
-      const [first, rest] = splitTitle(entry.text, width);
+      const [first, rest] = splitTitle(entry.text, width, remainderWidth);
       changes.push({title, entry, signature, first, rest, remainderWidth,
         distance: Math.max(0, Math.ceil(measure.measureText(rest).width - remainderWidth))});
     }

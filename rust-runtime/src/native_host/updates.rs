@@ -167,7 +167,7 @@ impl UpdateState {
         self.status["message"] = json!(match body["result"].as_str() {
             Some("installer") => "系统安装器已打开；取消后可重新点击更新",
             Some("permission") => "请允许安装此来源的应用，再返回点击更新",
-            _ => "APK 下载、校验或安装未完成，可重试；测试包不能覆盖正式签名包",
+            _ => "APK 下载、校验或安装未完成，可重试；已安装的测试版不能直接升级为正式版",
         });
         Ok(self.snapshot())
     }

@@ -32,7 +32,17 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Remote sheet column
   await page.locator('#remote-identity-modal').waitFor({state:'hidden'});
   const sheet=page.locator('#playback-sheet'),primary=page.locator('.playback-sheet-primary'),secondary=page.locator('.playback-sheet-secondary');
   const open=async()=>{await page.locator('#playback-dock').tap();await sheet.waitFor({state:'visible'});await page.waitForFunction(()=>!playbackSheetGesture?.active);};
+  // Opening measures the sheet once, then writes. A read between those writes
+  // restyles the whole sheet again, a visible delay on a slow phone.
+  await page.evaluate(()=>{
+    const panel=elements.playbackSheetPanel;let writing=false;window.sheetReadsBetweenWrites=[];
+    const settled=()=>elements.playbackSheet.classList.contains('is-gesturing');
+    const write=CSSStyleDeclaration.prototype.setProperty,box=Element.prototype.getBoundingClientRect;
+    CSSStyleDeclaration.prototype.setProperty=function(name,...rest){if(this===panel.style&&name.startsWith('--sheet-gesture-'))writing=true;return write.call(this,name,...rest);};
+    Element.prototype.getBoundingClientRect=function(){if(writing&&!settled())window.sheetReadsBetweenWrites.push(this.className);if(settled())writing=false;return box.call(this);};
+  });
   await open();
+  assert.deepEqual(await page.evaluate(()=>window.sheetReadsBetweenWrites),[]);
   await page.evaluate(()=>{state.eventSource?.close();fetchState=async()=>{};});
   async function layout(width,height,language='zh',cache='ready',long=false){
     await page.setViewportSize({width,height});

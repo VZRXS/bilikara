@@ -158,7 +158,7 @@
       : portrait ? document.getElementById("android-host-dock") : null)?.getBoundingClientRect();
     const scrollport = remote ? null : (row.closest(".list-stage.is-whole-list-scrollable")
       || row.closest(".playlist, .history-list"))?.getBoundingClientRect();
-    const left = Math.max(viewportLeft + inset, rowBox.left + padding);
+    let left = Math.max(viewportLeft + inset, rowBox.left + padding);
     const right = Math.min(anchor.left - gap, rowBox.right - padding,
       viewportLeft + (viewport?.width || innerWidth) - inset);
     const top = Math.max(viewportTop + inset, scrollport?.top ?? -Infinity);
@@ -169,7 +169,29 @@
       const next = `${value.toFixed(2)}px`;
       if (menu.style.getPropertyValue(name) !== next) menu.style.setProperty(name, next);
     };
-    set("--row-menu-max-width", Math.max(0, right - left));
+    // Keep one line: start left of the row, inside the list, before wrapping.
+    // A line that still cannot fit becomes two whole rows, never a lone action: the
+    // ordering pair above the rest or, for wide labels, beside the first of them.
+    delete menu.dataset.menuRows;
+    // Measured free of the screen's width, which would already wrap it and hide what the rows need.
+    menu.style.setProperty("--row-menu-max-width", "none");
+    // offsetWidth drops part of a pixel, enough to push the last action down.
+    const line = menu.offsetWidth + 1;
+    let width = right - left;
+    if (line > width) {
+      const edge = Math.max(viewportLeft + inset, fixed ? -Infinity : (scrollport?.left ?? -Infinity));
+      const ordering = menu.querySelectorAll(".queue-move-button");
+      if (line <= right - edge) {
+        left = Math.max(edge, right - line);
+        width = right - left;
+      } else if (ordering.length) {
+        const gap = parseFloat(style.columnGap) || 0;
+        const secondRow = Array.from(ordering).reduce((rest, button) => rest - button.offsetWidth - gap, line);
+        width = Math.min(right - edge, Math.ceil(secondRow));
+        menu.dataset.menuRows = secondRow > width ? "shared" : "two";
+      }
+    }
+    set("--row-menu-max-width", Math.max(0, width));
     set("--row-menu-max-height", Math.max(0, bottom - top));
     const x = Math.max(left, right - menu.offsetWidth);
     const y = Math.max(top, Math.min((anchor.top + anchor.bottom - menu.offsetHeight) / 2, bottom - menu.offsetHeight));
@@ -260,5 +282,69 @@
   for (const template of document.querySelectorAll("#playlist-item-template, #queue-item-template, #history-item-template")) {
     for (const button of template.content.querySelectorAll("[data-trash-icon]")) button.innerHTML = trashIcon;
   }
-  window.BilikaraMediaList = Object.freeze({ renderRequester, requestedSong, showRequested, applyNameTone, setMembers, toneFor, trackActions, trashIcon });
+  // A list title keeps its line. A count that does not fit beside it follows the
+  // small line (eyebrow or phone subtitle). Before either line is cut or reaches an
+  // action, a phone toolbar gives up its spacing and a desktop one takes its shorter
+  // export label and only then narrower buttons; then the count takes the whole small line.
+  function fitListCount(heading) {
+    const count = heading.querySelector(".queue-count, .list-count"), title = count?.previousElementSibling;
+    const tag = heading.parentElement.querySelector(".section-tag, .panel-tag"), phone = heading.closest(".android-page-heading");
+    const bar = phone || heading.closest(".queue-card-head");
+    if (!title || !tag) return;
+    const width = node => { const range = document.createRange(); range.selectNodeContents(node); return range.getBoundingClientRect().width; };
+    const size = node => parseFloat(getComputedStyle(node).fontSize);
+    const clear = () => { delete heading.dataset.countBelow; delete tag.dataset.listCount; delete tag.dataset.listCountOnly; };
+    clear(); if (bar) delete bar.dataset.headingTight;
+    if (!heading.clientWidth) return;
+    const place = () => {
+      clear();
+      // English and Japanese phone pages already show the count on the small line.
+      if (getComputedStyle(count).position !== "absolute") {
+        if (width(title) + 8 + width(count) <= heading.clientWidth + 0.5) return true;
+        heading.dataset.countBelow = ""; tag.dataset.listCount = count.textContent;
+      }
+      // The first action starts 12px after a desktop heading, whose small line runs on above it.
+      return title.scrollWidth <= title.clientWidth && width(title) <= heading.clientWidth + 0.5
+        && width(tag) + 6 + width(count) * size(tag) / size(count) <= heading.clientWidth + (phone || !bar ? 0.5 : 4);
+    };
+    if (place()) return;
+    if (bar) for (const step of phone ? [""] : ["", "more"]) { bar.dataset.headingTight = step; if (place()) return; }
+    if (tag.dataset.listCount) tag.dataset.listCountOnly = "";
+  }
+  const listHeadings = [...document.querySelectorAll("h2")].filter(node => node.querySelector(".queue-count, .list-count"));
+  let fitFrame = 0;
+  const fitListCounts = () => { fitFrame = fitFrame || requestAnimationFrame(() => { fitFrame = 0; listHeadings.forEach(fitListCount); }); };
+  if (listHeadings.length && typeof ResizeObserver === "function" && typeof MutationObserver === "function") {
+    const resized = new ResizeObserver(fitListCounts), changed = new MutationObserver(fitListCounts);
+    for (const heading of listHeadings) { resized.observe(heading); changed.observe(heading, { characterData: true, childList: true, subtree: true }); }
+    document.fonts?.addEventListener?.("loadingdone", fitListCounts);
+  }
+  // A song joins at its singer's turn, often in the middle of the queue. Its row
+  // is tinted for a moment, so the room sees where it went. The first list, a
+  // reorder and more than three songs at once (a restored session) stay plain.
+  const ADDED_MS = 2600;
+  function additions() {
+    let known = null;
+    const since = new Map();
+    return {
+      sync(items) {
+        const ids = items.map(item => String(item.id || "")), now = performance.now();
+        const fresh = known ? ids.filter(id => id && !known.has(id)) : [];
+        known = new Set(ids);
+        for (const [id, at] of since) if (now - at >= ADDED_MS || !known.has(id)) since.delete(id);
+        if (fresh.length <= 3) for (const id of fresh) since.set(id, now);
+      },
+      paint(node, id) {
+        const elapsed = performance.now() - (since.get(String(id || "")) ?? -Infinity), added = elapsed < ADDED_MS;
+        if (added && !node.classList.contains("is-just-added")) {
+          node.style.setProperty("--added-elapsed", `-${Math.round(elapsed)}ms`);
+          // Also in a list that is hidden meanwhile, where no animation runs.
+          setTimeout(() => node.classList.remove("is-just-added"), ADDED_MS - elapsed);
+        }
+        node.classList.toggle("is-just-added", added);
+      },
+    };
+  }
+
+  window.BilikaraMediaList = Object.freeze({ additions, renderRequester, requestedSong, showRequested, applyNameTone, setMembers, toneFor, trackActions, trashIcon });
 })();

@@ -326,7 +326,7 @@ right component. [Design decisions](docs/ui/design-decisions.md) gives the reaso
 | Closing by a press beside | `BilikaraExportGuard.bindBackdropDismiss` | `dialog_outside_browser` |
 | Toast and fonts | `.app-toast`, `--font-*` in `ui-surfaces.css` | `ui_toast_ownership`, `request_toast_browser` |
 | Columns, stage and phone picture | `data-host-columns`; `fitPersistentStage`, `fitPhoneStageFrame` in `app.js` | `desktop_tablet_layout_browser`, `shared_host_layout_browser` |
-| Phone pages, Web dock, native iOS dock | `host-layout.css`, `host-layout.js`, `ios-host.js` | `mobile_host_browser`, `android_phone_ui_browser` |
+| Phone pages, Web dock, native iOS dock | `host-layout.css`, `host-layout.js`, `ios-host.js` | `mobile_host_browser`, `android_phone_ui_browser`, `mobile_shell_browser` |
 | Scroll owners and gutters | `host-layout.css`, `result-pagination.css` | `scroll_contract_frontend`, `scroll_contract_browser` |
 | Request bars, grids, cards, page capacity | `request-tabs.css`, `--request-*`, `result-pagination.js` | `request_topslot_contract`, `source_pagination_browser`, `request_grid_contract_browser` |
 | Swipes between tabs and pages | `subtab-swipe.js`, `result-pagination.js` | `subtab_swipe`, `subtab_swipe_browser`, `source_pagination_browser` |
@@ -334,6 +334,10 @@ right component. [Design decisions](docs/ui/design-decisions.md) gives the reaso
 | Lists that failed to load; Back on the Remote | `browse-search.js`; `remote-back.js` | `browse_retry_browser`; `remote_back_browser` |
 | Casting menu, device dialog, compatibility test | `media-output.js`, `cast-ui.js`, `cast-self-test.js` | `cast_menu_layout_browser`, `cast_browser`, `cast_self_test_browser` |
 | Volume, Remote playback sheet, restart | `volume-control.css`, `playback-sheet-gestures.js`, `playback-restart.js` | `remote_volume_steps_browser`, `playback_sheet_columns_browser`, `playback_restart_browser`† |
+| Playback after a late reply, a lost connection or the next song | `app.js`, `remote.js`, `playback-restart.js` | `playback_recovery_browser` |
+| Requests, queue, confirmations and ratings while a reply is on its way | `app.js`, `remote.js`, `export-guard.js` | `request_flow_browser` |
+| The page before its first snapshot | `first-paint.js`, `loadTranslations` | `first_paint_browser` |
+| Keyboard, screen reader, contrast themes | `app.js`, `remote.js`, `ui-surfaces.css` | `keyboard_focus_browser`, `mobile_focus_browser` |
 | Console, up-next screen, feedback cards | `host-desktop.css`, `presentation-renderer.js`, `presentation-feedback.js` | `desktop_run4_browser`, `cast_stage_browser`, `presentation_feedback` |
 
 † No CI job starts this file; `localOnly` in `tests/ci_tests.test.mjs` says why. Run it by hand when its piece changes.
@@ -374,6 +378,8 @@ right component. [Design decisions](docs/ui/design-decisions.md) gives the reaso
 
 - With two columns, title, video and track strip stay fixed. A few missing pixels come from the video;
   beyond that only the control tray scrolls.
+- Where a popup holds the controls, the button that opens it shares one row with the track pills, in the
+  neutral fill.
 - The rail has no tools destination (`tools` in an old route opens Settings). Settings alone stands at its
   lower end. DOM, keyboard and visual order match, and a short rail scrolls.
 - Native fullscreen hides toolbar, rail and workspace at every width and restores the same nodes. Test it
@@ -429,13 +435,22 @@ An action that waits for the network, the Host or a native call:
 2. Rejects a second activation of the same action while the first is pending.
 3. Restores state and text in `finally`, never after a fixed time.
 4. Keeps the way to cancel it enabled.
+5. Keeps its width and takes back the focus that disabling dropped (`keepBusyPlace` in
+   `static/export-guard.js`).
 
+- A late reply closes the question, menu or details it belongs to, never one opened since.
 - Opening a panel or switching a tab needs no busy state.
+- `static/first-paint.js` is the blocking head script of Host, Remote and the audience page: it applies the
+  saved theme and language before anything is painted and hides the Chinese markup until the catalog arrives.
+- The startup page of the phone apps shows only the name until a start fails or takes long. CSS alone brings
+  up the checks then, because a script that never ran cannot.
+- Claim no state, such as signed out or no singers, before the first snapshot.
 - Keep the check of snapshot order. A new revision or timestamp alone must not repaint a workspace.
 - Live lists keep their nodes, open menus and pending actions when unchanged content arrives.
 - Paint progress at most once per second. Never delay final states or playback controls.
 - Measure layout when content, size or fonts change, not on timers or playback ticks.
 - Translate labels in place without resetting forms or busy guards.
+- Fields for links, names and song searches turn autocorrection and spell checking off.
 - Session-user edits use stable IDs and a roster version. A stale batch is rejected as a whole, an
   interrupted drag commits nothing, and new users start unselected.
 - A rename changes future requests only. Songs, history and exports keep the name of their time; device
@@ -462,6 +477,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
 
 - Do not add another size or a fractional line height. One-line text in a control of fixed height names only
   the size; the control centers it.
+- A box for a fixed number of text lines gives its height in `lh`, after a px value for older engines.
+  Android WebView scales text with the system font size, but no px or em length.
 - Icons, brand marks, rail and dock labels, text on covers, posters and scaled screens keep their own sizes.
   Only the posters use heavier weights.
 
@@ -474,6 +491,7 @@ Choose a component by its role and reuse the shared definition. How to choose em
 | Top-bar triggers, actions on the full-screen picture and the audience window | 44px, 14px bold | 14px corners |
 | Compact preference selects | 34px, 12px bold, 44px touch target | Fully round |
 | Dialog close; refresh and regenerate | 32px, 44px touch target | Circle |
+| One level up inside a browse path (category, name, artist, UP, favorites) | 44px, chevron only | Circle |
 | Request tabs, rating and scope tabs | 48px track | Shared segments, `request-tabs.css` |
 | Page arrows; page number | 44px in a 52px slot; 32px field | Same parts on both clients |
 | Remote seek and next; play | 44px; 48px | Circles on one line |
@@ -508,7 +526,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - White on the Light orange `#d05a3f` is about 4.03:1. This is an approved product decision and a known
   limitation, not a pass. Do not deepen the palette, replace the brand accent or recolor single pages.
 - Accent-colored text uses `--accent-text`. `--accent` and `--accent-deep` are fills. Selected segments in
-  Dark and Blue use an accent tint with ink text. Danger stays red in every theme.
+  Dark and Blue use an accent tint with ink text. Danger stays red in every theme; as text it is
+  `--danger-text`, because `--red` is unreadable in Dark.
 - Danger (`action-destructive`) means: the press loses data or settings, ends a cast connection or closes
   the public room. The confirmation wears the same color; in forced colors the button gets a border. Reset
   player belongs to it, because it reloads the song and restores 100% volume and sound; its confirmation
@@ -533,6 +552,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
   stand under the play badge of the current song, and the menu circle ends where that song's buttons end.
   The numbers stand free, so that the list looks no wider than its heading.
 - Remote shows the current song in its dock and keeps the insets of the phone Host.
+- The row of a newly requested song is tinted for a moment, because it joins at its singer's turn. A first,
+  restored or reordered list tints nothing.
 - Row menus keep their node and anchor through the exit. Host's closes after its motion and reopens cleanly;
   Remote's closes at once and does not animate again when a snapshot restores it.
 
@@ -555,11 +576,13 @@ Choose a component by its role and reuse the shared definition. How to choose em
 
 **Volume and delay**
 
+- Every client shows volume, then pitch, then delay: a delay is set once for a device, the other two change
+  with the song.
 - The volume row shows a slider or four exact steps (−5, −1, +1, +5), chosen per client at the end of the
   volume editor. Remotes and phones start with the steps, desktops with the slider. The editor keeps its own
   steps in both.
 - The delay setting has its own help. Its headings, like those of pitch and volume, wrap together with their
-  controls.
+  controls, and only where one line cannot hold both.
 - Automatic volume is one row: label, help and the Host's switch or the Remote's short state. A second line
   appears only for what the switch does not say.
 - Number fields of volume, delay and pitch keep the round shape in every layout.
@@ -575,8 +598,9 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - Turning the output off keeps connection, platform lease and Pure K registration and restores local
   playback. Only Disconnect releases them.
 - The state line says one thing: what the output does, or else the connection. The player page and Remote's
-  playback sheet show a line only while output waits, recovers, is held or fails. Clear a passing error when
-  menu or dialog closes or the device changes.
+  playback sheet show a line only while output waits, recovers, is held or fails. While a TV does not answer
+  it says where the song plays now. A request that failed is not told as a stopped output. Clear a passing
+  error when menu or dialog closes or the device changes.
 - The device dialog (`#cast-modal`) has two views, Devices and Scan QR code. It opens in the one used last;
   a connection that begins moves to the list. The camera runs only in the scan view. On every client its preview
   zooms with two fingers or the pill at its lower edge, and the corner button lets it fill the screen without a new
@@ -584,6 +608,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
   views stand still, only the body scrolls, and nothing of the menu is repeated here.
 - A found device can be connected at once: the search stops, found rows stay, and the button keeps its busy
   state through later lists until the authoritative final snapshot.
+- The confirmation that a link belongs to this venue holds for one address. A new address, a scan or opening
+  the dialog again asks again.
 - After a revision conflict a preference is sent again once, and only if device and action are still valid.
 - One device at a time shows its options, each with Automatic first and by default. A choice that failed or
   is too slow for this machine stays selectable; one line says why and offers "Use anyway". A running output
@@ -596,15 +622,16 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - The compatibility test opens from its device row only while the snapshot has `cast.self_test`. It has no
   second Pure K input: it uses the prepared room of its row and shows a mismatch instead of retrying in
   silence.
+- A test result belongs to one test and to the receiver it names; another receiver starts from nothing.
 - `retain_room: true` keeps only a room the Host has authorized, with normal release and registration.
   Disconnect discards unconnected assistance candidates before the room generation advances, so an old one
   never clears a newer room; a completed one is an ordinary connection.
 - The check of this machine has its own row in Settings and needs neither receiver nor Pure K. It uses the
   real pipeline and the local or audience output; where that is missing it says unavailable and local Web
   playback stays.
-- While a receiver plays without the L1 or L2 pipeline (`media_output.pipeline_level`), pitch and delay are
-  disabled on Host and Remote, with the reason in their help and as their description. Never infer the level
-  from receiver metadata.
+- While a receiver plays without the L1 or L2 pipeline (`media_output.pipeline_level`), pitch, delay and the
+  way a delay is applied are disabled on Host and Remote, with the reason in their help and as their
+  description. Never infer the level from receiver metadata.
 - A change of pitch or delay reaches the receiver two seconds later or more; do not present it as immediate.
   With file delivery the file is made again: show `media_output.file_regenerating` as pending and confirm
   when the receiver has resumed (see `docs/cast-media-output.md`).
@@ -615,13 +642,18 @@ Choose a component by its role and reuse the shared definition. How to choose em
   show the 1px line only, inside the edge.
 - Exactly one owner paints focus: the field, or the shell around a wrapped field, or the visible switch
   track. Hide native paint only where that replacement is visible.
-- The color follows the theme and the actual surface; on a filled action it is the action's own foreground.
-  Correct contrast by color, never by a wider line. Focus changes nothing else: no size, position, fill or
-  resting shadow.
+- The color follows the theme and the actual surface; on a filled action it is the action's own foreground,
+  inside the fill. A check box and a radio button carry the line outside. Correct contrast by color, never by
+  a wider line. Focus changes nothing else: no size, position, fill or resting shadow.
 - Keep keyboard focus visible, also after a dialog closes. A pointer press leaves no ring and does not
   suppress later keyboard focus. Leave room for the halo at scroll edges; solve clipping there, not with an
   inset shadow for a whole client.
-- The legacy WebView keeps its fallback. Forced colors may use a stronger tested indicator.
+- An update that repaints a list leaves the focus on the row action it was on.
+- Escape ends one thing at a time: the candidates of an input method, a selection or an edit, then the layer.
+- The legacy WebView keeps its fallback.
+- Contrast themes drop author fills, gradients and shadows. One layer at the end of `ui-surfaces.css` gives
+  selection, switches, sliders, masked icons and button edges system colors, and focus 3px. A new control
+  whose state is only a fill joins it.
 
 ### 5.4 Interaction, gestures and motion
 
@@ -633,9 +665,13 @@ Choose a component by its role and reuse the shared definition. How to choose em
   pressed styles outside it. Mouse events that a touch creates open no help and pause no countdown.
 - Host buttons with an outline lift by a pixel and return when pressed; search icons lift too and have no
   shadow.
+- `ui-surfaces.css` picks the mouse pointer by state: usable, unavailable or busy. Drag handles, sliders and
+  text fields keep theirs.
 - Triggers of the top bar keep size, position and shadow when hovered or open, so that their menus do not
   move. An open one has a stronger accent outline, a pressed one a darker surface.
 - Close icons change color only; they never move or grow.
+- The system's tap highlight is off, so `ui-surfaces.css` tints every enabled action while it is pressed. A
+  component with a pressed surface of its own sets `--press-tint` to transparent.
 - Menus open by click, Enter or Space. The hover preview of the phone QR code is separate: opening the full
   menu replaces it at once, and closing the menu must not flash it.
 - A label may toggle its switch within its own row, never over a neighbor. The guide-vocal switch shows no
@@ -690,6 +726,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - Floating panels share one surface in `ui-surfaces.css`, without overrides per dialog or client.
 - Only the outer panel blurs, never its header, groups or controls. The Remote dock and a narrow desktop
   tool sheet follow the same rule. Look at the blur; the computed style does not prove it.
+- Follow every `backdrop-filter` with a `-webkit-` twin whose blur is a literal: older WebKit knows only the
+  prefixed name and ignores a custom property there. Page veils are excepted.
 - Desktop dialogs neither dim nor blur the page. Large dialogs on phones, tablets and the Remote dim it,
   without blur. Small anchored menus, help and the volume editor have a shadow only.
 - A press beside any dialog or menu closes it like its Close action, except while its own action runs,
@@ -727,10 +765,21 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - On a phone the title, its divider, tabs, fields and cards of a page end at one edge, 14px from the screen.
   Large dialogs do too, the statistics 8px. This holds on both clients: compare where parts end against
   their neighbors, not only the parts themselves.
+- In a window too short for a whole card only the picture and the facts scroll; title, tabs and actions stay.
+  No sticky action lies over the text of a translucent panel.
 - A dialog has one close icon, in the upper right corner. It and its neighbors center on the first line of
   the title, not on a wrapped block, and move as one group.
 - Body and footer have no line between them. A removed line leaves no room behind.
 - Confirmations are at most 440px wide, the Host's export 420px. No fixed aspect ratio for translated text.
+- One rule in `ui-surfaces.css` keeps the last line of confirmations and notices from holding one character
+  and breaks Japanese between phrases; a new text joins it. In `i18n.json` a no-break space joins a number to
+  its Japanese counter, a zero-width space marks where a category name may break. No line starts with a small
+  kana or a long vowel mark.
+- The confirming button names its action (`CONFIRM_ACTION_KEYS` in `static/app.js`).
+- The Remote asks in its own page, never with the browser's `confirm()`: a web view without dialogs answers
+  that with no, and the button would do nothing.
+- A confirmation starts on the harmless choice. A review's Reject alone starts on Reject, where Enter
+  confirms by design.
 - Menus of the Host's top bar end at their trigger's right edge and stay 12px inside the window. Measure
   them without their animation. Phone access, Cast devices and runtime settings exclude each other; a dialog
   opened from Cast devices brings the menu back when it closes.
@@ -763,6 +812,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
   title and its line stand at one place in all tools of the desktop.
   Navigation labels, playback status and names of controls are no such pairs. Settings groups have one
   language.
+- A list title keeps its line; a count that does not fit beside it moves to the small line (`fitListCount` in
+  `static/media-list.js`).
 - A narrow phone title may end in an ellipsis; the DOM keeps the full text.
 - Loading, hints and empty results are one plain muted line at the start of the list, not a card, not at the
   bottom of a tall panel and not repeated in a footer.
@@ -775,7 +826,15 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - Errors a person can act on stay in the toast or message that owns them. A button that already says
   "checking" needs no second message; keep failures and results.
 - After a request the toast names the song on one line, its singer and its place in the list on the next.
+- A toast stays for as long as its text takes to read (`toastTime` in `static/part-selector.js`) and never
+  takes a tap from what it covers.
 - A failed download has the red mark and the reason in the row, on both clients.
+- The Host words its refusals and failures in Chinese or English. A page looks them up in
+  `localizedApiMessage` and then among the entries of `i18n.json` with the same Chinese text
+  (`hostError.*`, `cache.reason.*`, `nativeError.*` for the shells), so a new refusal needs an entry in all
+  three languages.
+- English nouns after a number are written `{count|song|songs}`. The statistics keep a second `…One` entry
+  instead.
 
 ### 5.8 Request navigation, search and list layout
 
@@ -793,6 +852,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - Main searches have the shared magnifier, busy spinner and translated name. In a contextual search the
   toggle stays in its place (magnifier closed, X open) and a second magnifier inside the field submits.
   Clear edits the draft; X leaves the search and restores the list. Back restores tab, page and filter.
+- The word Back belongs to the tab row. One level up inside a path is the round chevron beside the path on
+  every client; its text stays as the accessible name.
 - The Back of a browser or phone closes the top layer of the Remote first, then goes up one level, and only
   then leaves the page. `remote-back.js` keeps one history entry per open level.
 - Category covers keep their height (Host 74px, 64px in a narrow window; Remote 64px) and their scroll cue.
@@ -804,8 +865,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
 **Grids**
 
 - Song cards are at least 200px wide on the Host; only inside an admitted two-column workspace may two of
-  them share less. Add columns before cards grow too large. Entries for names, artists, UPs and favorites
-  are compact cards.
+  them share less. Add columns before cards grow too large. The phone Host and the Remote take their columns
+  from `--request-phone-song-columns`. Entries for names, artists, UPs and favorites are compact cards.
 - The desktop keeps wider gaps than phones, tablets and the Remote. The platform markers decide this, not
   the width; an unmarked Web Host counts as desktop. Do not unify the values.
 - Host pages fit whole rows into the measured space, on phones at least three rows of songs. A page never
@@ -830,6 +891,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
   `scrollbar-gutter: stable`. On phones it reserves none: the indicator shows only while the page moves, and
   the cards end where the fields above end.
 - The decision about that room uses the width without it, so that it cannot feed back into itself.
+- Desktop lists and dialogs share one drawn 8px scrollbar in `styles.css`. Chromium ignores it wherever
+  `scrollbar-color` or `scrollbar-width` is set, so do not add those there.
 - Rows that are too many for a low screen scroll in one area. Cards never scroll inside. Lists end as far
   from the bottom as from the sides.
 - Phone lists have their side insets inside a scroll area of full width, so that the indicator stands at the
@@ -878,6 +941,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - Do not draw a second transport over the video. On iOS the system's overlay serves the single screen after
   a deliberate touch; only the opt-in native engine, which has none, uses the application's own: a tap shows
   it, a double tap plays or pauses, a horizontal swipe seeks.
+- A drag of a seek bar, or a key held on it, belongs to the song it began on: once the next one plays,
+  letting go seeks nothing (`seekGesture` in `playback-restart.js`).
 - Hide only the top edge effect of our own iOS scroll view, through the public API; no device has confirmed
   it yet.
 - Pages on an iPhone may stay portrait. Fullscreen may turn to landscape and restores the former rule; it is
@@ -905,6 +970,11 @@ Choose a component by its role and reuse the shared definition. How to choose em
   replaces the oldest without a queue. Replays and translations do not extend them. They take no input and
   no focus, and cast no shadow, which would darken the card beside them.
 
+**Remote page in two columns**
+
+- In a wide window and on a phone held sideways the page shows Request beside the queue. Reading and tab
+  order stay Request, queue, lucky pick.
+
 **Remote playback sheet**
 
 - The transport stands next to the song without a stretched gap, and a change between one and two columns
@@ -919,6 +989,7 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - The rating can always be opened, without a label for pending or sent; the dialog enforces who may rate. A
   draft survives snapshots, belongs to one singer, session and play, and stays editable until it is sent.
   Afterwards the dialog shows the saved score.
+- Every client names the song being rated: the tabs switch between two songs.
 
 **Parts and titles**
 
@@ -927,7 +998,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - The current title uses two lines if it fits them whole, else one scrolling line. Cache progress takes the
   uploader's line without adding height.
 - The part dialog says “选择分 P”, “视频画面（选一个）” and “音频轨道（至少选一个）”. A shorter label keeps the whole condition in
-  its help.
+  its help. On the Remote each closed list names its choice in its heading, and the audio list, which has no
+  default, starts open.
 
 **Console and up-next screen**
 
@@ -957,15 +1029,20 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - The idle stage shows the local QR code with its full link, only without a current song and with an empty
   queue. Its button opens the one phone access menu; never build a second code or controller. While a song
   is cached the compact status stays instead.
+- The idle audience window and the idle TV picture show the same code and address. Rust takes the address from
+  its own access state, never from the page, and neither shows the password of a public room.
 - The note about the mobile app stands only in the full phone access menu, as plain text with its own help
   button, last in the column beside the code.
 - The help of the public section also explains the lifetime, because a button beside that field would share
   its touch target with the heading.
+- On a dark card the white frame of an access or login code is about two modules wide (`--qr-frame-padding`),
+  or cameras lose the code.
 - Show the password in use, also while a new one is being typed. A long password scrolls and never widens
   the panel.
 - Compact cards and the Remote's own cards leave out scan hints and help; local links always show the whole
   address with its protocol.
-- All QR cards have one white frame; do not draw another one in the SVG.
+- All QR cards have one white frame; do not draw another one in the SVG. The idle screens keep the code's own
+  light margin instead.
 - The count means connected Remotes: several tabs of one phone are one, Host and audience are none. The full
   menu says it in words, at the right edge of its row; compact cards show an icon and the number at the
   right edge of their column.
@@ -980,7 +1057,9 @@ Choose a component by its role and reuse the shared definition. How to choose em
   320px. Where the label names the page size, the options are short (`200 per page`).
 - Below the range stand the number of songs and the first two titles in the export's own order, taken from
   the client's snapshot. Archived sessions are not in it and show none.
-- Small icons are `.ui-icon` masks, so that a busy label or a translation cannot remove them.
+- Small icons are `.ui-icon` masks, so that a busy label or a translation cannot remove them. Sheets the
+  Remote loads keep their pictures as files in `static/pic/`: the hosted page refuses `data:` pictures, and
+  also `style` attributes in markup.
 - The Cast devices button is one television whose picture is the state: outline off, dashed on its way,
   filled in use; waves for casting, the play sign for an external screen, an exclamation mark for a failure.
   One sign at a time, no dot. Its name says the state in words.

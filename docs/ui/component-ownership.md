@@ -14,7 +14,7 @@ owner. Client sheets add only the variants listed here.
 | Pill actions | `static/ui-surfaces.css` | One rule sizes every pill. Client sheets add color and place only; long names beside the phone QR code may take a second line. |
 | Top-bar triggers | `static/styles.css` | The chip around a trigger is its surface; one without a chip takes `.top-control-button`, which owns size, corners and feedback. `static/network-diagnostics.css` and `static/host-layout.css` add only padding, text and icon size. |
 | Compact touch targets | `static/ui-surfaces.css` | The control needs a positioned box; `position: relative` on a corner action must not replace its own absolute place. |
-| Field and action focus | `static/ui-surfaces.css`, field shells | Each wrapped field delegates to its shell, which draws the line once. |
+| Field and action focus | `static/ui-surfaces.css`, field shells | Each wrapped field delegates to its shell, which draws the line once. Filled actions use the paired foreground, set 3px into the fill so it never merges with a light page; checkboxes and radios carry the line 2px outside. |
 | Setting switches | `static/ui-surfaces.css` | One drawn switch on every platform. The external-screen switch, a button, shares track and thumb. |
 | Help buttons and bubbles | `static/ui-surfaces.css`, `static/help-text.js`, `static/styles.css`, `static/remote.css`, `static/app.js` | `--info-gap` and the targets are shared; each client positions its own bubble from the icon. Host adds hover for a fine pointer. |
 | Room above and below rows | The sheet of each card | Name a new card or a new hidden state in `tests/card_room_browser.test.mjs`. |
@@ -29,13 +29,14 @@ owner. Client sheets add only the variants listed here.
 | Request tabs, rating and gacha scope tabs | `static/request-tabs.css` | Client rating drafts, eligibility and submission guards stay with the client dialogs. |
 | Grid gaps | `static/ui-surfaces.css` | Song and compact gaps with scoped desktop values. Client sheets only read the tokens. |
 | Song-grid columns | `static/styles.css` | The measured two-column admission alone allows the narrower minimum. |
+| List title and count | `static/media-list.js` (`fitListCount`), `static/ui-surfaces.css` | Measured on content, size and font changes, on every Host layout and the Remote. English and Japanese phone pages always have the count on the small line (`static/host-layout.css`). |
 | Song-card rows | `static/ui-surfaces.css` | Equal cover, title and metadata rows, also without an owner name. |
 | Page capacity, pager and scroll inset | `static/result-pagination.js`, `static/styles.css` | Native panels fit measured rows; Remote uses the fixed budgets of `documentPageSize`. The pager's parts look the same on the phone Host and the Remote. `static/remote.css` hides the outer arrows earlier than the Host. |
 | Gesture ownership | `static/result-pagination.js`, `static/subtab-swipe.js` | The pager owns every free place of a view while it shows cards (`data-has-cards`); without cards the resolver changes the tab. `host-subtab-swipe.js` and `remote.js` commit the route and name in `stage()` the page, its neighbor, both tabs and the box that clips them. |
 | Tab motion | `static/tab-motion.js` | Slides the selected block and brings the content in after a press; `follow()` moves the block while a finger holds the page. A row names content without `aria-controls` in `data-tab-content`. The desktop rail moves its content through the workspace transition in `app.js` and `styles.css`. |
 | Short landscape scrolling (iPhone only) | `static/host-layout.css`, `static/result-pagination.js`, `static/source-removal.js` | See [whole-panel scrolling](../shared-host-ui.md#short-landscape-request). |
 | Category strip position | `static/catalog-categories.js` (`revealStrip`) | Input of the reader ends a reveal where it stopped. |
-| Pool weights and source counts | `static/catalog-categories.js` (`syncPoolBalance`), `static/ui-surfaces.css` | The UID share stands at the slider's start and the favorites share at its end. Up to 480px the caption takes its own row; below 360px only the numbers show and the word stays for assistive technology. |
+| Pool weights and source counts | `static/catalog-categories.js` (`syncPoolBalance`, `syncPoolSides`), `static/ui-surfaces.css` | Below 600px the two shares become tabs that show one source list at a time; both selections stay in one draft and save together. The UID share stands at the slider's start and the favorites share at its end. Up to 480px the caption takes its own row; below 360px only the numbers show and the word stays for assistive technology. |
 
 ## Queue, history and requesters
 
@@ -43,7 +44,7 @@ owner. Client sheets add only the variants listed here.
 | --- | --- | --- |
 | Requester identity and appearance | `static/media-list.js`, `static/ui-surfaces.css` | One tone resolver for Host, local and public Remote. Color supplements the name and is never an authorization or identity key. |
 | Row actions | `static/media-list.js`, `static/ui-surfaces.css` | Geometry follows the trigger, stays inside the visible list and above the dock, and never replaces row or action nodes. Host animates in `app.js`; Remote enters through CSS and closes at once. Arrow keys, Home and End skip disabled actions; Escape closes the row menu before its workspace. |
-| Current and pending rows | `static/styles.css`, `static/host-layout.css`, `static/host-desktop.css` | Covers and dividers on desktop, compact rows on phones. Stage and playback-sheet headings have their own roles. |
+| Current and pending rows | `static/styles.css`, `static/host-layout.css`, `static/host-desktop.css` | Covers and dividers on desktop, the same covers on one-column tablets, compact rows on phones. Stage and playback-sheet headings have their own roles. |
 
 ## Host layout and settings
 
@@ -63,7 +64,7 @@ owner. Client sheets add only the variants listed here.
 
 | Piece | Owner | Variants and limits |
 | --- | --- | --- |
-| Volume editor | `static/volume-control.js`, `static/volume-control.css` | Shares step, reset and number shells with delay and owns the slider/buttons choice of the inline row. |
+| Volume editor | `static/volume-control.js`, `static/volume-control.css` | Shares step, reset and number shells with delay and owns the slider/buttons choice of the inline row. The unfilled track of every volume and weight slider is `--range-track-bg` from `ui-surfaces.css`. |
 | Restart | `static/playback-restart.js`, `static/ui-surfaces.css` | Inline on the Host and in landscape Remote, a capsule in portrait Remote. |
 | Remote drawer settings | `static/remote.css`, `static/remote.html`, `static/remote.js` | `media-output.js` owns the single conditional output line. The guide-vocal switch reflects the engine state. |
 | Idle invitation and cache status | `static/app.js`, `static/host-desktop.css` | Reuses the shared QR image, address checks and retries. |

@@ -62,7 +62,7 @@ impl Language {
             (_, "retry") => "重新加载",
             (Self::English, "loading") => "Connecting to Remote…",
             (Self::Japanese, "loading") => "Remote に接続中…",
-            (_, "loading") => "正在连接点歌台…",
+            (_, "loading") => "正在连接 Remote…",
             (Self::English, "expired") => {
                 "This invitation has expired. Return to Host and scan a new code."
             }
@@ -77,14 +77,14 @@ impl Language {
             (_, "cancel") => "取消",
             (Self::English, "blocked") => "This link cannot open inside Remote.",
             (Self::Japanese, "blocked") => "このリンクは Remote 内では開けません。",
-            (_, "blocked") => "此链接不能在点歌台内打开。",
+            (_, "blocked") => "此链接不能在 Remote 内打开。",
             (Self::English, _) => {
                 "Remote could not load. Check the Host and local network access, then reload or return."
             }
             (Self::Japanese, _) => {
                 "Remote を読み込めません。Host とローカルネットワーク権限を確認して再読み込みするか、Host に戻ってください。"
             }
-            _ => "点歌台加载失败。请检查对端 Host 和局域网权限，重新加载或返回。",
+            _ => "Remote 加载失败。请检查对端 Host 和局域网权限，重新加载或返回。",
         }
     }
 }

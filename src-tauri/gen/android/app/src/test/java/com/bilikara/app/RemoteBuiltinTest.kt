@@ -99,6 +99,12 @@ class RemoteBuiltinTest {
     assertEquals(0xFF1C1815.toInt(), RemoteBuiltin.background("dark"))
     assertEquals("remote.css --bg-top for blue", 0xFF0B1120.toInt(), RemoteBuiltin.background("blue"))
     assertEquals(RemoteBuiltin.background("light"), RemoteBuiltin.background(null))
+    assertEquals("the page's floating panels", listOf(0xFFFFFAF4, 0xFF1E1A17, 0xFF111928).map { it.toInt() },
+      listOf(null, "dark", "blue").map(RemoteBuiltin::panel))
+    // Native text sits on that background, so both follow the same theme.
+    assertEquals(listOf(true, true, false, false), listOf("dark", "blue", "light", null).map(RemoteBuiltin::night))
+    assertEquals(RemoteBuiltin.primary("light"), RemoteBuiltin.primary(null))
+    assertEquals(0xFF071C2A.toInt(), RemoteBuiltin.onPrimary("blue"))
   }
 
   @Test fun stateShapeAcceptsEitherRevisionFieldButNeedsTheWholeContract() {

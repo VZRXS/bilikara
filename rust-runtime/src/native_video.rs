@@ -633,7 +633,7 @@ fn network_error(error: crate::bilibili_service::BilibiliServiceError) -> Native
         Some(-101) => "B 站登录已失效，请在 Host 重新登录".to_owned(),
         Some(-404 | 62002) => "视频不存在或不可访问".to_owned(),
         Some(-352 | -412 | 412) => "B 站暂时限制请求，请稍后重试".to_owned(),
-        Some(code) => format!("B 站返回错误 ({code})"),
+        Some(code) => format!("B 站返回错误（{code}）"),
         None => match error.status_code {
             Some(412 | 429) => "B 站暂时限制请求，请稍后重试（HTTP 412/429）".to_owned(),
             Some(status) => format!("获取视频信息失败（HTTP {status}），请稍后重试"),

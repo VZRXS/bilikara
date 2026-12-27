@@ -83,7 +83,7 @@
     } catch (error) {
       // Keep the choice available for an explicit retry, without a timer loop.
       failed = true;
-      byId("native-session-choice-error").textContent = error.message;
+      byId("native-session-choice-error").textContent = browserFailureMessage(error.message);
     } finally {
       buttons.forEach((item,index) => { item.disabled = disabled[index]; });
       button.removeAttribute("aria-busy");

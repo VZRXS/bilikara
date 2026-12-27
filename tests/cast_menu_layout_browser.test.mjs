@@ -11,6 +11,7 @@ import {root} from './desktop_construction_support.mjs';
 import {buildNativeAlpha, buildNativeHost} from './native_runtime_artifacts.mjs';
 import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
 import {openCastMenu, openHostSettingControl} from './browser/host_tool_navigation.mjs';
+import {useShippedFont} from './browser/native_page.mjs';
 
 const hostBinary = process.env.BILIKARA_TEST_NATIVE_HOST_BINARY;
 const alphaBinary = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY;
@@ -45,7 +46,7 @@ async function open(t, kind, {width, height}) {
   await context.addInitScript(() => localStorage.setItem('bilikara.update.automatic', 'false'));
   if (isAlpha) await context.addInitScript(() => {
     window.BilikaraHostWindow = {postMessage(raw) {
-      if (['enter', 'exit'].includes(raw)) return;
+      if (!raw.startsWith('{')) return;
       const {id} = JSON.parse(raw);
       queueMicrotask(() => this.onmessage({data: JSON.stringify({id, ok: true, data: {layout: 'auto', orientation: 'system'}})}));
     }};
@@ -193,6 +194,65 @@ for (const [kind, size] of [['desktop', {width: 1280, height: 800}], ['desktop',
   });
 }
 
+test('the narrowest phone keeps both titles of the casting menu on one line beside their help', {skip, timeout: 90000}, async t => {
+  const page = await open(t, 'phone', {width: 320, height: 640});
+  await useShippedFont(page);
+  await openCastMenu(page);
+  for (const connected of [false, true]) for (const language of ['zh', 'en', 'ja']) {
+    const seen = await page.evaluate(([language, connected]) => {
+      setLanguage(language);
+      const target = connected ? 'purek' : 'local', data = state.data;
+      state.data = {...data, cast: {...data.cast, phase: connected ? 'active' : 'idle', connected, busy: false},
+        purek: {...data.purek, connected, connection_type: 'dlna', room_name: connected ? 'Living room TV' : null, busy: false},
+        media_output: {...data.media_output, available: true, can_manage: true, authorized: connected, busy: false, target, requested_target: target, status: connected ? 'streaming' : 'local'}};
+      BilikaraCast.sync(state.data.purek); syncMediaOutputComponents();
+      const panel = document.getElementById('presentation-settings-panel');
+      return [...panel.querySelectorAll('.presentation-panel-heading')].filter(node => node.getClientRects().length).map(heading => {
+        const label = heading.querySelector('.cache-panel-label'), range = document.createRange(); range.selectNodeContents(label);
+        const lines = new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size, text = range.getBoundingClientRect();
+        const glyph = heading.querySelector('.cache-advanced-info-button svg, .cache-advanced-info-button')?.getBoundingClientRect();
+        return {lines, help: Math.round((glyph.left + glyph.width / 2 - text.right) * 10) / 10, sideways: panel.scrollWidth - panel.clientWidth};
+      });
+    }, [language, connected]);
+    assert.equal(seen.length, 2, language);
+    for (const title of seen) assert.ok(title.lines === 1 && title.help > 0 && title.help <= 28 && title.sideways <= 1, `${language} ${connected} ${JSON.stringify(seen)}`);
+  }
+});
+
+test('casting texts never leave one character on their last line', {skip, timeout: 60000}, async t => {
+  const page = await open(t, 'phone', {width: 393, height: 740});
+  await page.evaluate(() => { BilikaraCast.show('devices'); });
+  await page.locator('#cast-modal').waitFor({state: 'visible'});
+  const lone = await page.evaluate(() => {
+    const found = [], dialog = document.createElement('dialog');
+    dialog.className = 'cast-self-test'; document.body.append(dialog); dialog.showModal();
+    const samples = [['zh', 'cast.test.handoffHint', 'p'], ['ja', 'cast.test.handoffHint', 'p'], ['zh', 'cast.test.continue', 'button'], ['ja', 'cast.test.continue', 'button'], ['zh', 'cast.test.numbers', 'legend'], ['ja', 'cast.foundCount', 'title']];
+    for (const [language, key, kind] of samples) {
+      setLanguage(language);
+      const text = t(key, {count: 3}), title = document.getElementById('cast-devices-title');
+      const node = kind === 'title' ? title : document.createElement(kind);
+      const holder = kind === 'title' ? title.parentElement : document.createElement('div');
+      if (kind !== 'title') { if (kind === 'button') { node.className = 'toolbar-button'; holder.className = 'cast-actions'; } holder.append(node); dialog.append(holder); }
+      node.textContent = text; node.hidden = false;
+      const size = parseFloat(getComputedStyle(node).fontSize), range = document.createRange(), leaf = node.firstChild;
+      let wrapped = 0;
+      for (let width = size * 7; width < size * (text.length + 1); width += size / 4) {
+        node.style.cssText = `flex:none;box-sizing:content-box;width:${width}px`;
+        const tops = []; for (let i = 0; i < text.length; i++) { range.setStart(leaf, i); range.setEnd(leaf, i + 1); const rect = range.getClientRects()[0]; if (rect?.width) tops.push(Math.round(rect.top)); }
+        const last = tops.filter(top => top === tops.at(-1)).length;
+        if (last < tops.length) wrapped++;
+        if (last === 1) found.push([language, key, width]);
+        // Engines without phrase breaks keep the words of a button whole as well.
+        if (kind === 'button' && language === 'ja' && width >= size * 8) if (tops[text.indexOf('\u200b')] === tops[text.indexOf('\u200b') - 1] && last < tops.length) found.push([language, key, 'inside a word', width]);
+      }
+      if (!wrapped) found.push([language, key, 'never wrapped']);
+      node.style.cssText = ''; if (kind !== 'title') holder.remove();
+    }
+    dialog.remove(); return found;
+  });
+  assert.deepEqual(lone, []);
+});
+
 // The Remote's menu: every row has its picture, title and place alike, and only
 // phone access (its connection) and casting show a state.
 for (const [width, language, theme] of [[320, 'en', 'dark'], [360, 'ja', 'blue'], [390, 'zh', 'light']])
@@ -281,4 +341,62 @@ test('without a device the menu has one action, which opens where a device was l
   await page.locator('#cast-view-devices').click();
   await leave(); await visit();
   assert.equal(await selected(), 'devices');
+});
+
+for (const [kind, size] of [['desktop', {width: 900, height: 640}], ['phone', {width: 393, height: 640}]])
+  test(`a long device list stops above the dialog's actions (${kind})`, {skip, timeout: 90000}, async t => {
+    const page = await open(t, kind, size);
+    await page.evaluate(() => { BilikaraCast.show('devices'); });
+    await page.locator('#cast-modal').waitFor({state: 'visible'});
+    const seen = await page.evaluate(() => {
+      const renderers = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'].map(key => ({device_key: key, label: `TV ${key}`}));
+      const list = connected => {
+        const data = structuredClone(state.data);
+        // A listed TV is disconnected from its own row; a room outside the list needs the actions below.
+        data.cast = {...data.cast, phase: connected ? 'active' : 'idle', busy: false, connected, selected: null, renderers, discovery_outcome: 'found'};
+        data.purek = {...data.purek, connected, connection_type: 'purek', room_name: connected ? 'Room 8' : null, busy: false};
+        for (const part of [data, data.purek, data.media_output]) for (const key of ['revision', 'state_revision']) if (part && key in part) part[key] += 1000;
+        state.data = data; render();
+        const body = document.getElementById('cast-body'), actions = document.querySelector('.cast-modal-actions'), card = body.closest('.selection-modal-card');
+        const last = [...body.querySelectorAll('.cast-device')].at(-1).getBoundingClientRect(), box = body.getBoundingClientRect();
+        body.scrollTop = body.scrollHeight;
+        return {devices: body.querySelectorAll('.cast-device').length, scrolls: body.scrollHeight > body.clientHeight + 1, actions: actions.checkVisibility(),
+          gap: actions.getBoundingClientRect().top - box.bottom, inset: card.getBoundingClientRect().bottom - box.bottom, last: last.height};
+      };
+      return [list(true), list(false)];
+    });
+    for (const view of seen) assert.deepEqual([view.devices, view.scrolls], [8, true], JSON.stringify(seen));
+    assert.deepEqual(seen.map(view => view.actions), [true, false]);
+    assert.equal(Math.round(seen[0].gap), 12, 'the list ends above the actions');
+    assert.ok(seen[1].inset <= 12, `without actions the list reaches into the inset: ${JSON.stringify(seen[1])}`);
+  });
+
+test('the audio track can be chosen while this computer tests its own output', {skip, timeout: 60000}, async t => {
+  const page = await open(t, 'desktop', {width: 1280, height: 800});
+  const sent = await page.evaluate(async () => {
+    state.eventSource?.close(); fetchState = async () => {}; pollHostState = async () => {}; render = () => {};
+    const sent = [];
+    apiPostExactStateCommand = async (url, body) => { sent.push([url, body.variant_id]); return {commandApplied: true}; };
+    state.data.current_item = {id: 'song', selected_audio_variant_id: 'one',
+      audio_variants: [{id: 'one', label: '原唱', audio_url: '/a'}, {id: 'two', label: '伴奏', audio_url: '/b'}]};
+    // The second song of the test never mounts an ordinary local player.
+    state.data.media_output = {...state.data.media_output, target: 'native', pipeline_level: 'L1'};
+    state.hostPlaybackSession = null; state.audioVariantSwitchUnlockAt = 0;
+    await selectHostAudioVariant('two');
+    return sent;
+  });
+  assert.deepEqual(sent, [['/api/player/audio-variant', 'two']]);
+});
+
+test('screens cannot be numbered while a cast holds their windows', {skip, timeout: 60000}, async t => {
+  const page = await open(t, 'desktop', {width: 1280, height: 800});
+  const seen = await page.evaluate(() => {
+    state.eventSource?.close(); fetchState = async () => {}; pollHostState = async () => {};
+    tauriInvoke = () => async () => null;
+    const display = (id, index) => ({id, index, name: id, width: 1920, height: 1080, scaleFactor: 1, controller: index === 0, primary: index === 0, selectable: index > 0, identifiable: true});
+    state.presentationDisplayInfo = {displays: [display('laptop', 0), display('tv', 1)]};
+    const disabled = (mode, phase) => { state.presentationSession = {...state.presentationSession, mode, phase}; renderPresentationOutputControl(); return elements.presentationIdentifyButton.disabled; };
+    return [disabled('singleScreen', 'inactive'), disabled('networkRenderer', 'active'), disabled('networkRenderer', 'inactive')];
+  });
+  assert.deepEqual(seen, [false, true, false]);
 });

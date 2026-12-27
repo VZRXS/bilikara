@@ -73,6 +73,9 @@ async function stageTests() {
     }
     addEventListener(name, fn) { this.listeners[name] = fn; }
     setAttribute() {}
+    getAttribute() { return null; }
+    toggleAttribute() {}
+    querySelectorAll() { return []; }
     removeAttribute(name) { if (name === "src") this.src = ""; }
     getBoundingClientRect() { return {width:20}; }
     querySelector(selector) { return selector === ".player-delay-overlay" ? null : new Element(); }

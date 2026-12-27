@@ -32,6 +32,22 @@ html:not([data-host-layout="portrait"]) #gatcha-panel .gatcha-dice {
   height: 170px;
 }
 
+/* The tool sheet of a short narrow window does not: with the 4x die the draw
+   button would start below the fold. */
+@media (max-height: 720px) {
+  html:not([data-host-layout="portrait"]):not([data-host-columns="two"]) #gatcha-panel .gatcha-dice {
+    --gatcha-dice-scale: 3;
+    height: 138px;
+  }
+}
+
+@media (max-height: 640px) {
+  html:not([data-host-layout="portrait"]):not([data-host-columns="two"]) #gatcha-panel .gatcha-main-view {
+    gap: 6px;
+    padding-block: 4px 0;
+  }
+}
+
 /* Phone Host and Remote: a landed die becomes a small marker beside the result,
    so the card and its actions stay above the dock. A new draw restores it. */
 .gatcha-dice[data-dice-result="true"] {

@@ -20,6 +20,7 @@ document.addEventListener("keydown", (event) => {
 const playerSettingsEchoSuppressMs = 1800;
 const remoteVolumeCommitDebounceMs = 160;
 const avDelayRequestTimeoutMs = 8000;
+const audioVariantRequestTimeoutMs = 8000;
 const viewportScaleResetDelaysMs = [0, 120, 360];
 const eventStreamInitialRetryMs = 1000;
 const eventStreamMaxRetryMs = 15000;
@@ -411,6 +412,7 @@ const elements = {
   remoteIdentityDescription: document.getElementById("remote-identity-description"),
   remoteIdentityInput: document.getElementById("remote-identity-input"),
   remoteIdentityCancel: document.getElementById("remote-identity-cancel"),
+  remoteIdentityClose: document.getElementById("remote-identity-close"),
   remoteIdentitySubmit: document.getElementById("remote-identity-submit"),
   urlInput: document.getElementById("url-input"),
   searchForm: document.getElementById("search-form"),
@@ -626,6 +628,8 @@ function localizedApiMessage(message) {
   if (raw === "这个范围暂时没有歌曲") return t("gatcha.scopeEmpty");
   if (raw === "Invalid YouTube video link") return t("request.youtubeInvalid");
   if (raw === "Multiple YouTube videos found; paste one video link") return t("request.youtubeMultiple");
+  const refusal = globalThis.BilikaraPartSelector?.hostMessage?.(raw);
+  if (refusal) return refusal;
   const bbdownMessage = localizedBBDownLoginMessage(raw);
   if (bbdownMessage && bbdownMessage !== raw) {
     return bbdownMessage;
@@ -639,6 +643,15 @@ function localizedApiMessage(message) {
     return cacheMessage;
   }
   return raw;
+}
+
+// The Host words its failures in Chinese. Elsewhere an unlisted one is
+// replaced by the general sentence.
+function nativeFailureText(error, fallback) {
+  // A desktop shell names the step that failed in front of the sentence: "[write_file] …".
+  const raw = window.BilikaraExportDownload.normalizedErrorMessage(error, fallback).replace(/^\[[a-z_]+\]\s*/, "");
+  const text = localizedApiMessage(raw);
+  return text === raw && state.language !== "zh" && /[\u4e00-\u9fff]/.test(raw) ? fallback : text;
 }
 
 function renderOwnerBadgeLabel(element, ownerName) {
@@ -722,7 +735,10 @@ function t(key, replacements = {}) {
   const source = Object.prototype.hasOwnProperty.call(activeMessages, key)
     ? activeMessages[key]
     : fallbackMessages[key] || key;
-  return String(source).replace(/\{([a-zA-Z0-9_]+)\}/g, (match, name) => (
+  // "{count|song|songs}" picks the word for a counted noun.
+  return String(source).replace(/\{(\w+)\|([^|{}]*)\|([^|{}]*)\}/g, (match, name, one, other) => (
+    Number(replacements[name]) === 1 ? one : other
+  )).replace(/\{([a-zA-Z0-9_]+)\}/g, (match, name) => (
     Object.prototype.hasOwnProperty.call(replacements, name) ? String(replacements[name]) : match
   ));
 }
@@ -781,7 +797,7 @@ function applyStaticI18n(root = document) {
   });
   root.querySelectorAll("[data-duration-seconds]").forEach((node) => {
     const seconds = Number(node.dataset.durationSeconds);
-    node.textContent = seconds > 0 ? t("player.durationSeconds", { seconds }) : t("player.durationUnknown");
+    node.textContent = seconds > 0 ? formatPlaybackClockSeconds(seconds) : t("player.durationUnknown");
   });
   root.querySelectorAll("[data-rating-score]").forEach((node) => {
     node.setAttribute("aria-label", t("rating.scoreAria", { score: Number(node.dataset.ratingScore) }));
@@ -822,13 +838,14 @@ function setLanguage(language) {
   invalidateLanguageSensitiveRenderCache();
   applyStaticI18n();
   window.BilikaraCatalogCategories?.syncPoolBalance(elements.poolConfigSheet, t);
+  renderBindingAccordion();
   renderLanguageSwitch();
   renderRemoteConnectionStatus();
   if (state.data) {
     render();
   }
   syncBilikaraSearchView();
-  remoteResultPagers.get(elements.searchResults)?.localize(state.language);
+  localizeLocalSearchResults();
   renderCategoryBrowseView();
   renderD1BrowseView("name");
   renderD1BrowseView("artist");
@@ -840,6 +857,9 @@ function applyTheme(theme) {
   const nextTheme = normalizeTheme(theme);
   state.theme = nextTheme;
   document.documentElement.setAttribute("data-theme", nextTheme);
+  // Phone browsers color their own bar from this.
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content",
+    getComputedStyle(document.documentElement).getPropertyValue("--bg-top").trim());
   writeLocalPreference(storageKeys.theme, nextTheme);
   renderThemeSwitch();
 }
@@ -854,19 +874,37 @@ function renderThemeSwitch() {
   });
 }
 
-async function loadTranslations() {
+async function fetchTranslations() {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (attempt) await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
+    // Only the wait for an answer is limited: a slow file still arrives whole.
+    const unanswered = new AbortController(), limit = setTimeout(() => unanswered.abort(), 5000);
+    try {
+      const response = await fetch("/i18n.json", { cache: "no-store", signal: unanswered.signal });
+      clearTimeout(limit);
+      if (response.ok) return await response.json();
+    } catch { /* asked again below */ } finally { clearTimeout(limit); }
+  }
+  return {};
+}
+
+async function loadTranslations(waited = 0) {
   state.language = normalizeLanguage(readLocalString(storageKeys.language, state.language));
-  try {
-    const response = await fetch("/i18n.json", { cache: "no-store" });
-    if (response.ok) {
-      state.translations = await response.json();
-    }
-  } catch {
-    state.translations = {};
-  } finally {
-    state.translationsLoaded = true;
-    applyStaticI18n();
-    renderLanguageSwitch();
+  state.translations = await fetchTranslations();
+  state.translationsLoaded = true;
+  const loaded = Boolean(state.translations.languages);
+  // Without the words the markup keeps its own until the file arrives.
+  if (loaded) applyStaticI18n();
+  else {
+    const wait = Math.min(60000, waited * 2 || 5000);
+    setTimeout(() => { void loadTranslations(wait); }, wait);
+  }
+  globalThis.BilikaraFirstPaint?.ready();
+  renderLanguageSwitch();
+  if (loaded && waited) {
+    invalidateLanguageSensitiveRenderCache();
+    renderBindingAccordion();
+    if (state.data) render();
   }
 }
 
@@ -1668,6 +1706,8 @@ function renderRemoteQr(url, targets = []) {
 }
 
 window.addEventListener("remote-connection-message", (event) => {
+  // A failed first join is stated in the join form, next to its own retry.
+  if (event.detail?.isError && event.detail.firstJoin) return setAppMessage("");
   setAppMessage(event.detail?.message, event.detail?.isError, event.detail?.recovering || Boolean(state.finishManualReconnect));
 });
 
@@ -1724,15 +1764,18 @@ function setFormMessage(message, isError = false) {
   setAppMessage(message, isError);
 }
 
+// A request that never reached the Host carries only the browser's own
+// English words, which differ between engines.
+function browserFailureMessage(message) {
+  const raw = String(message || "");
+  if (/\baborted\b|^The request timed out\.?$/i.test(raw)) return t("error.requestTimeout");
+  return /^(?:Failed to fetch|Load failed|NetworkError|The network connection was lost|The Internet connection appears|Could not connect to the server)/i.test(raw)
+    ? t("remote.connectionOfflineToast") : message;
+}
+
 function setAppMessage(message, isError = false, offerReconnect = false) {
   if (state.lanDisplaySuspended && (offerReconnect || (!message && state.toastOffersReconnect))) return;
-  // A request that never reached the Host carries only the browser's own
-  // English words, which differ between engines.
-  if (isError && /^(Failed to fetch|Load failed|NetworkError|The network connection was lost|The Internet connection appears|Could not connect to the server)/i.test(message)) {
-    message = t("remote.connectionOfflineToast");
-  } else if (isError && /^(signal is aborted|Fetch is aborted|This operation was aborted|The (user|operation)( was)? aborted)/i.test(message)) {
-    message = t("error.requestTimeout");
-  }
+  if (isError) message = browserFailureMessage(message);
   if (state.lanRecoveryFailed && message === t("remote.connectionOfflineToast")) message = t("remote.resumeLanFailed");
   if (String(message).includes("下载需要登录 Bilibili")) message = localizedCacheMessage(message);
   if (!elements.appToast) {
@@ -1762,7 +1805,7 @@ function setAppMessage(message, isError = false, offerReconnect = false) {
       if (remoteIssueSignatureSet().has("remote-connection-offline")) {
         setAppMessage(t("remote.connectionOfflineToast"), true, true);
       }
-    }, isError ? 5200 : 3200);
+    }, globalThis.BilikaraPartSelector?.toastTime?.(message, isError) || (isError ? 5200 : 3200));
   }
 }
 
@@ -1814,58 +1857,7 @@ function setMessageForSource(source, message, isError = false) {
 }
 
 function localizedCacheMessage(message, cacheStatus = "") {
-  let raw = String(message || "").trim();
-  if (raw.includes("\n")) {
-    raw = raw.split("\n")[0].trim();
-  }
-  const extraction = globalThis.BilikaraPartSelector?.extractionMessage?.(raw);
-  if (extraction) return extraction;
-  const loginRequired = raw.match(/(BBDown|DownKyi\/aria2c) 下载需要登录 Bilibili/);
-  if (loginRequired) return t("cache.downloadLoginRequired", { source: loginRequired[1] });
-  const status = String(cacheStatus || "").trim();
-  if (!raw) {
-    return "";
-  }
-  if (raw === "已缓存" || raw === "缓存已完成" || raw.includes("缓存完成")) {
-    return t("cache.ready");
-  }
-  if (raw === "等待缓存" || raw === "等待缓存队列" || raw.includes("等待优先缓存")) {
-    return t("status.pendingCache");
-  }
-  if (raw === "正在校验缓存") {
-    return t("status.checking");
-  }
-  const progressMatch = raw.match(/^缓存中\s*([0-9.]+)%$/);
-  if (progressMatch) {
-    return `${t("status.caching")} ${progressMatch[1]}%`;
-  }
-  if (raw.startsWith("缓存失败:")) {
-    if (/media access was forbidden/.test(raw)) return `${t("cache.failed")}: ${t("cache.refused")}`;
-    const detail = raw.slice("缓存失败:".length).trim();
-    return detail ? `${t("cache.failed")}: ${detail}` : t("cache.failed");
-  }
-  if (raw.includes("开始缓存视频") || raw.includes("正在缓存")) {
-    return t("cache.caching");
-  }
-  if (status === "failed" && raw === "缓存失败") {
-    return t("cache.failed");
-  }
-  let localized = raw;
-  if (localized.includes("视频轨")) {
-    localized = localized.replace(/视频轨/g, t("cache.videoTrack"));
-  }
-  if (localized.includes("音轨")) {
-    localized = localized.replace(/音轨/g, t("cache.audioTrack"));
-  }
-  if (localized.includes("（校验中）") || localized.includes("(校验中)")) {
-    localized = localized.replace(/（校验中）|\(校验中\)/g, `(${t("status.validating")})`);
-  } else if (localized === "校验中") {
-    localized = t("status.validating");
-  }
-  if (localized !== raw) {
-    return localized;
-  }
-  return raw;
+  return globalThis.BilikaraPartSelector?.cacheMessage(message, cacheStatus) ?? String(message || "").trim();
 }
 
 function duplicateConfirmMessage(duplicateItem, sessionEntry, activeItem) {
@@ -1993,9 +1985,9 @@ function renderRemoteIdentity() {
   const renameMode = registered && state.remoteIdentityModalMode === "rename";
   const modalOpen = (!registered && (window.BilikaraRemoteTransport?.mode !== "internet" || state.data?.session_user_edit_version >= 1)) || renameMode;
 
-  if (elements.remoteIdentityName) {
-    elements.remoteIdentityName.textContent = registered ? identity.name : "—";
-  }
+  // Safari drops a press when its button is rewritten before the release.
+  const write = (element, text) => { if (element && element.textContent !== text) element.textContent = text; };
+  write(elements.remoteIdentityName, registered ? identity.name : "—");
   if (elements.remoteIdentityRename) {
     const unavailable = window.BilikaraRemoteTransport?.mode === "internet" && !(state.data?.session_user_edit_version >= 1);
     elements.remoteIdentityRename.disabled = !registered || state.remoteIdentitySaving || unavailable;
@@ -2035,28 +2027,21 @@ function renderRemoteIdentity() {
     retireTransientPlaybackModalForModal();
   }
   syncRemoteShellInert();
-  if (elements.remoteIdentityTitle) {
-    elements.remoteIdentityTitle.textContent = t(renameMode ? "remoteIdentity.renameTitle" : "remoteIdentity.registerTitle");
-  }
-  if (elements.remoteIdentityDescription) {
-    elements.remoteIdentityDescription.textContent = t(
-      renameMode ? "remoteIdentity.renameDescription" : "remoteIdentity.registerDescription",
-    );
-  }
-  if (elements.remoteIdentityCancel) {
-    elements.remoteIdentityCancel.classList.toggle("hidden", !renameMode);
-  }
+  write(elements.remoteIdentityTitle, t(renameMode ? "remoteIdentity.renameTitle" : "remoteIdentity.registerTitle"));
+  write(elements.remoteIdentityDescription, t(renameMode ? "remoteIdentity.renameDescription" : "remoteIdentity.registerDescription"));
+  // A new device cannot skip its name; renaming can be left.
+  for (const button of [elements.remoteIdentityCancel, elements.remoteIdentityClose]) button?.classList.toggle("hidden", !renameMode);
   // The registration modal covers the header exit inside Android Remote mode.
   document.getElementById("remote-identity-mode-exit")
     ?.classList.toggle("hidden", renameMode || !state.remoteModeExitAvailable);
   if (elements.remoteIdentitySubmit) {
-    elements.remoteIdentitySubmit.textContent = t(
+    write(elements.remoteIdentitySubmit, t(
       state.remoteIdentitySaving
         ? "remoteIdentity.saving"
         : renameMode
           ? "remoteIdentity.renameSubmit"
           : "remoteIdentity.registerSubmit",
-    );
+    ));
     elements.remoteIdentitySubmit.disabled = state.remoteIdentityChecking || state.remoteIdentitySaving;
     if (state.remoteIdentitySaving) elements.remoteIdentitySubmit.setAttribute("aria-busy", "true");
     else elements.remoteIdentitySubmit.removeAttribute("aria-busy");
@@ -2201,10 +2186,11 @@ async function submitRemoteIdentity(event, pastRequester = "") {
     }
   } catch (error) {
     if (error.code === "session_user_already_exists") {
-      const confirmClaim = confirm(
-        t("remoteIdentity.confirmClaim", { name }) || `该用户 "${name}" 已存在，是否认领该身份？`
-      );
-      if (confirmClaim) {
+      if (await confirmRemoteAction({
+        title: "remoteIdentity.claimTitle",
+        message: t("remoteIdentity.confirmClaim", { name }),
+        action: "remoteIdentity.claimAction",
+      })) {
         try {
           state.remoteIdentitySaving = true;
           renderRemoteIdentity();
@@ -2287,7 +2273,7 @@ function submitSongRating(item, score, trigger = null) {
   }).then(async (response) => {
     const result = await response.json();
     if (!response.ok || result?.ok !== true || result?.success === false || result?.data?.success !== true) {
-      throw new Error(result?.error || t("error.requestFailed"));
+      throw new Error(localizedApiMessage(result?.error) || t("error.requestFailed"));
     }
     if (submissionKey) {
       if (result?.data?.queued) state.ratingQueuedKeys.add(submissionKey);
@@ -2628,6 +2614,15 @@ function renderRatingStars() {
   });
 }
 
+// Says why the stars are off; a read-only dialog used to leave that to the reader.
+function ratingUnavailableText(item) {
+  if (!item || isItemRateable(item) || state.data?.capabilities?.song_rating === false
+    || state.ratingPendingKeys.has(ratingSubmissionKey(item)) || serverRatingStatus(item) === "sending") return "";
+  if (!item.bvid) return t("rating.bilibiliOnly");
+  if (hasSubmittedSongRating(item)) return t("rating.ratedTitle");
+  return selectedRequesterName() ? t("rating.notHeard") : "";
+}
+
 function syncRatingPromptControls() {
   const root = state.ratingPromptElement;
   if (!root) return;
@@ -2643,6 +2638,10 @@ function syncRatingPromptControls() {
   if (state.ratingPendingKeys.has(ratingSubmissionKey(item))) submit.setAttribute("aria-busy", "true");
   else submit.removeAttribute("aria-busy");
   root.querySelectorAll("[data-rating-score]").forEach(button => { button.disabled = !rateable; });
+  // Only Bilibili videos have a rating to give: no dead stars or actions for others.
+  root.querySelectorAll(".rating-stars, .rating-actions").forEach(node => { node.hidden = Boolean(item) && !item.bvid; });
+  const message = root.querySelector("[data-rating-message]");
+  if (message) message.textContent = ratingUnavailableText(item);
   renderRatingStars();
 }
 
@@ -2683,6 +2682,10 @@ function renderRatingPromptContent() {
   }
   const copy = document.createElement("div");
   copy.className = "song-detail-facts";
+  const songTitle = document.createElement("p");
+  songTitle.className = "song-detail-title rating-song-title";
+  songTitle.textContent = String(activeItem.display_title || activeItem.title || "");
+  copy.appendChild(songTitle);
   const owner = document.createElement("p");
   owner.className = "rating-owner";
   window.BilikaraSongDetail.renderOwnerLabel(owner, activeItem, ownerName, state.followBrowseData?.owners, t);
@@ -2714,7 +2717,8 @@ function renderRatingPromptContent() {
 }
 
 function setRatingPromptActiveTab(tab) {
-  if (!state.ratingPromptElement || !state.ratingPromptItems?.[tab]?.bvid) {
+  // Pressing the open tab again keeps the stars already picked.
+  if (!state.ratingPromptElement || !state.ratingPromptItems?.[tab]?.bvid || tab === state.ratingPromptActiveTab) {
     return;
   }
   state.ratingPromptActiveTab = tab;
@@ -2875,7 +2879,7 @@ function openRatingPrompt(item, { manual = false } = {}) {
 
   const stars = document.createElement("div");
   stars.className = "rating-stars";
-  stars.setAttribute("role", "radiogroup");
+  stars.setAttribute("role", "group");
   stars.dataset.i18nAriaLabel = "rating.scoreLabel";
   stars.setAttribute("aria-label", t("rating.scoreLabel"));
   [1, 2, 3, 4, 5].forEach((score) => {
@@ -3139,6 +3143,7 @@ function openHistoryExportDialog() {
   remoteModalOpened("historyExport");
   lockPlaybackSheetDocumentScroll();
   syncHistoryExportPreview();
+  positionVisibleDialog(dialog);
   elements.historyExportClose.focus({ preventScroll: true });
   void loadHistoryExportSessions();
 }
@@ -3154,6 +3159,7 @@ function syncHistoryExportPreview() {
   const model = elements.historyExportDialog?.open
     ? api.exportPreviewModel(state.data, selectedHistoryExportSource()) : null;
   api.renderExportPreview(historyExportPreview, model, t);
+  api.syncExportActions([elements.historyExportImageButton, elements.historyExportCsvButton], model);
 }
 
 let historyExportSessionsRequest = 0;
@@ -3233,7 +3239,7 @@ async function exportHistory(format) {
         : t("history.imageDownloadStarted", { source: sourceLabel }));
     } catch (error) {
       setHistoryExportMessage(
-        window.BilikaraExportDownload.normalizedErrorMessage(error, t("history.exportFailed")),
+        nativeFailureText(error, t("history.exportFailed")),
         true,
       );
     }
@@ -3264,12 +3270,14 @@ function setRequestedMessage(message) {
 }
 
 let duplicateRequestPending = false;
-function positionDuplicateDialog() {
+function positionVisibleDialogs() {
   positionVisibleDialog(elements.duplicateDialog);
   positionVisibleDialog(elements.castRecoveryDialog);
+  positionVisibleDialog(elements.historyExportDialog);
 }
 
-// Confine a modal to the visible viewport above the playback dock.
+// Confine a modal to the visible viewport above the playback dock. One too tall for
+// that, on a phone held sideways, may cover the dock: its actions stay in view.
 function positionVisibleDialog(dialog) {
   if (!dialog?.open) return;
   const viewport = window.visualViewport;
@@ -3281,18 +3289,32 @@ function positionVisibleDialog(dialog) {
   dialog.style.setProperty("--visible-height", (limit - top) + "px");
   dialog.style.setProperty("--visible-left", (viewport?.offsetLeft || 0) + "px");
   dialog.style.setProperty("--visible-width", (viewport?.width || innerWidth) + "px");
+  if (limit < bottom && dialog.scrollHeight > dialog.clientHeight) {
+    dialog.style.setProperty("--visible-height", (bottom - top) + "px");
+  }
 }
 
 function confirmDuplicateRequest(message) {
+  return confirmRemoteAction({ title: "request.duplicateTitle", message, action: "request.duplicateAction" });
+}
+
+// Ask in the page: a web view without its own dialogs answers confirm() with "no".
+function confirmRemoteAction({ title, message, action, danger = false }) {
   const dialog = elements.duplicateDialog;
   if (duplicateRequestPending) return false;
   closeRemoteContextualInfo();
+  const confirm = dialog.querySelector("#duplicate-request-confirm");
+  for (const [node, key] of [[dialog.querySelector("#duplicate-request-title"), title], [confirm, action]]) {
+    node.dataset.i18n = key;
+    node.textContent = t(key);
+  }
+  confirm.classList.toggle("action-destructive", danger);
   dialog.querySelector("#duplicate-request-message").textContent = message;
   dialog.returnValue = "";
   dialog.showModal();
   remoteModalOpened("duplicate");
   duplicateRequestPending = true;
-  positionDuplicateDialog();
+  positionVisibleDialogs();
   return new Promise(resolve => {
     dialog.addEventListener("close", () => {
       duplicateRequestPending = false;
@@ -3700,6 +3722,13 @@ function applyStateSnapshot(snapshot, { forceRender = false } = {}) {
     state.remoteSettingsEchoSuppressUntil = 0;
     state.remoteLocalVolumePercent = null;
     state.remoteLocalMuted = null;
+  }
+  if (songChanged) {
+    // The Host starts every song at its own pitch: neither the value just
+    // pressed nor its late reply belongs to this one.
+    state.remoteKeyShiftSaveSeq += 1;
+    state.remoteKeyShiftEchoSuppressUntil = 0;
+    state.remoteLocalKeyShift = null;
   }
   if (localSongChanged) {
     volumeControl?.resetForSong(elements.remoteVolumeSlider, snapshot.player_settings.volume_percent);
@@ -4225,7 +4254,9 @@ function syncGatchaTaskTerminalMessage() {
       : ["remove_source", "remove_sources"].includes(operation)
         ? t(status === "partial" ? "sources.removedCleanupPending" : "sources.removedLocal")
         : localizedGatchaTaskMessage(task.last_message, status) || fallback;
-    const detail = task.last_error ? `${message} ${task.last_error}` : message;
+    // The cause arrives in the Host's own words, and may only repeat the outcome.
+    const cause = task.last_error ? nativeFailureText({message: task.last_error}, "") : "";
+    const detail = cause && cause !== message ? `${message} ${cause}` : message;
     if (!window.BilikaraSourceStatus.showSharingResult(elements.favlistBrowseMessage, detail, task.last_result, t)) {
       setGatchaUidMessage(detail, status !== "success");
     }
@@ -4291,24 +4322,6 @@ function firstSearchResultValue(item, keys) {
 function searchResultCoverUrl(item) {
   const coverUrl = firstSearchResultValue(item, ["cover_url", "cover", "pic", "pic_url", "thumbnail"]);
   return window.BilikaraSongDetail?.normalizeBilibiliImageUrl?.(coverUrl) || coverUrl;
-}
-
-function formatCompactCount(value) {
-  const raw = String(value ?? "").trim();
-  if (!raw) {
-    return "";
-  }
-  const numeric = Number(raw.replace(/,/g, ""));
-  if (!Number.isFinite(numeric)) {
-    return raw;
-  }
-  if (numeric >= 100000000) {
-    return `${Number((numeric / 100000000).toFixed(numeric >= 1000000000 ? 0 : 1))}亿`;
-  }
-  if (numeric >= 10000) {
-    return `${Number((numeric / 10000).toFixed(numeric >= 100000 ? 0 : 1))}万`;
-  }
-  return String(Math.round(numeric));
 }
 
 function formatSearchDuration(value) {
@@ -4414,6 +4427,13 @@ function renderSearchResults(items) {
   renderSearchResultItems(elements.searchResults, items, t("search.empty"));
 }
 
+// A pending request owns its button; the cards follow once it settles.
+function localizeLocalSearchResults() {
+  const container = elements.searchResults;
+  if (localLibrarySearch.loading || container.classList.contains("hidden") || container.querySelector('button[aria-busy="true"]')) return;
+  renderSearchResults(localLibrarySearch.failed ? [] : localLibrarySearch.data.items);
+}
+
 function renderSharedSearchResults(items) {
   renderSearchResultItems(elements.sharedSearchResults, items, t("search.sharedNoResults"));
 }
@@ -4497,7 +4517,7 @@ function createSearchResultCover(item, { eagerCover = false } = {}) {
 
   const stats = document.createElement("div");
   stats.className = "search-result-cover-stats";
-  const playCount = formatCompactCount(firstSearchResultValue(item, ["played_count", "play_count", "play", "view", "views"]));
+  const playCount = window.BilikaraSongDetail.formatPlayCount(firstSearchResultValue(item, ["played_count", "play_count", "play", "view", "views"]));
   if (playCount) {
     const plays = document.createElement("span");
     plays.className = "search-result-plays";
@@ -5160,7 +5180,10 @@ function ensureCategoryBrowseView() {
         <input type="text" autocomplete="off" data-category-browse-query>
         <button type="submit" class="primary-button" data-category-browse-submit></button>
       </form>
-      <div class="category-browser-tabs" data-category-browser-tabs></div>
+      <div class="category-browser-nav" data-category-browser-nav>
+        <button type="button" class="secondary-button tag-browser-back" data-category-browse-back></button>
+        <div class="category-browser-tabs" data-category-browser-tabs></div>
+      </div>
       <div class="search-results category-browser-results" data-category-browse-results></div>
       <p class="gatcha-message tag-browser-message" data-category-browse-message role="status"></p>
     </div>
@@ -5191,16 +5214,6 @@ function createCategoryBrowseCard(category, { compact = false } = {}) {
   return button;
 }
 
-function createCategoryBrowseBackCard() {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "secondary-button tag-browser-back";
-  button.dataset.categoryBrowseBack = "";
-  button.setAttribute("aria-label", t("common.back"));
-  button.textContent = t("common.back");
-  return button;
-}
-
 function renderCategoryBrowseView() {
   const view = ensureCategoryBrowseView();
   if (!view) {
@@ -5211,6 +5224,9 @@ function renderCategoryBrowseView() {
   const home = view.querySelector("[data-category-browser-home]");
   const detail = view.querySelector("[data-category-browser-detail]");
   const grid = view.querySelector("[data-category-browser-grid]");
+  // Back sits beside the strip, so revealing the selected cover never scrolls it away.
+  const nav = view.querySelector("[data-category-browser-nav]");
+  const backButton = nav?.querySelector("[data-category-browse-back]");
   const tabs = view.querySelector("[data-category-browser-tabs]");
   const queryInput = view.querySelector("[data-category-browse-query]");
   const submitButton = view.querySelector("[data-category-browse-submit]");
@@ -5231,6 +5247,9 @@ function renderCategoryBrowseView() {
     syncRemoteRequestPanelSizeTier();
     return;
   }
+  if (backButton && backButton.textContent !== t("common.back")) {
+    backButton.textContent = t("common.back");
+  }
   if (queryInput && document.activeElement !== queryInput) {
     queryInput.value = state.categoryBrowseQuery || "";
   }
@@ -5245,8 +5264,6 @@ function renderCategoryBrowseView() {
   if (tabs) {
     window.BilikaraCatalogCategories?.holdStrip(tabs);
     tabs.innerHTML = "";
-    const backButton = createCategoryBrowseBackCard();
-    tabs.appendChild(backButton);
     categories.forEach((category) => {
       const tab = createCategoryBrowseCard(category, { compact: true });
       tab.classList.toggle("active", category.id === selected.id);
@@ -5260,7 +5277,7 @@ function renderCategoryBrowseView() {
         : state.categoryBrowseError ? "search.loadFailed" : "search.sharedNoResults"));
   }
   if (message) message.textContent = "";
-  window.BilikaraBrowseSearch?.sync(view.querySelector("[data-category-browse-search]"), tabs, {
+  window.BilikaraBrowseSearch?.sync(view.querySelector("[data-category-browse-search]"), nav, {
     key: selected.id, title: selected.name, query: state.categoryBrowseQuery,
     loading: state.categoryBrowseLoading, translate: t,
   });
@@ -5444,6 +5461,7 @@ async function loadFavlistBrowse({
   state.favlistBrowseLoading = true;
   state.favlistBrowseError = "";
   state.favlistBrowseSelectedFolderId = String(folderId || "").trim();
+  state.favlistBrowseData = window.BilikaraSourceStatus.dataFor(state.favlistBrowseData, "selected_folder_id", state.favlistBrowseSelectedFolderId);
   renderFavlistBrowse();
   try {
     const offset = append ? Number(state.favlistBrowseData?.next_offset || 0) : 0;
@@ -5828,6 +5846,7 @@ async function loadFollowBrowse({
   state.followBrowseLoading = true;
   state.followBrowseError = "";
   state.followBrowseSelectedUid = String(uid || "").trim();
+  state.followBrowseData = window.BilikaraSourceStatus.dataFor(state.followBrowseData, "selected_uid", state.followBrowseSelectedUid);
   renderSourcesFollowBrowse();
   try {
     const offset = append ? Number(state.followBrowseData?.next_offset || 0) : 0;
@@ -5898,7 +5917,11 @@ async function addGatchaUidFromInput(input, { messageTarget = "sources-follow" }
     const followedPrefix = preview?.already_followed ? t("gatcha.alreadyFollowedPrefix") : "";
     setSourceManagementMessage(messageTarget, t("gatcha.detectedOwner", { prefix: followedPrefix, owner: ownerName }));
 
-    if (!window.confirm(t(confirmKey, { owner: ownerName }))) {
+    if (!await confirmRemoteAction({
+      title: "sources.addUid",
+      message: t(confirmKey, { owner: ownerName }),
+      action: "gatcha.confirmPullAction",
+    })) {
       setSourceManagementMessage(messageTarget, t("remote.uidAddCancelled"));
       return;
     }
@@ -5941,8 +5964,9 @@ async function previewGatchaFavlistFromInput(input, { messageTarget = "sources-f
   setSourceManagementLoadingMessage(messageTarget, t("gatcha.readingFavlists"));
   try {
     const result = await previewGatchaFavlist(uid);
-    openGatchaFavlistSheet(result?.uid || uid, result, { messageTarget });
-    setSourceManagementMessage(messageTarget, t("gatcha.chooseFavlists"));
+    if (openGatchaFavlistSheet(result?.uid || uid, result, { messageTarget })) {
+      setSourceManagementMessage(messageTarget, t("gatcha.chooseFavlists"));
+    }
   } catch (error) {
     setSourceManagementMessage(messageTarget, error.message, true);
   } finally {
@@ -6061,7 +6085,8 @@ function renderGatchaCover(candidate) {
 function renderGatchaView() {
   const loggedIn = gatchaLoggedIn();
   const notice = document.getElementById("gatcha-login-notice");
-  if (notice) notice.hidden = loggedIn;
+  // Before the first snapshot nobody knows whether the Host is signed in.
+  if (notice) notice.hidden = loggedIn || !state.data;
   const hasCandidate = Boolean(state.gatchaCandidate);
   if (elements.gatchaCandidateTitle && state.gatchaCandidate?.title) {
     elements.gatchaCandidateTitle.textContent = state.gatchaCandidate.title;
@@ -7172,6 +7197,7 @@ function renderCurrentItem(current, playbackMode) {
 
     elements.playbackDock.classList.remove("hidden");
     elements.playbackDock.setAttribute("aria-hidden", "false");
+    elements.playbackDock.classList.remove("is-idle");
     elements.remoteShell?.classList.add("has-playback-dock");
 
     renderCurrentPlaybackState(current);
@@ -7200,6 +7226,7 @@ function renderCurrentItem(current, playbackMode) {
     elements.playbackDock.setAttribute("aria-label", t("remote.openPlaybackControls", { title: t("remote.noCurrentSong") }));
     elements.playbackDock.classList.remove("hidden");
     elements.playbackDock.setAttribute("aria-hidden", "false");
+    elements.playbackDock.classList.add("is-idle");
     elements.remoteShell?.classList.add("has-playback-dock");
     syncPlaybackCoverImage(elements.playbackDockCoverImage, "", "__empty__");
     syncPlaybackCoverImage(elements.playbackSheetCoverImage, "", "__empty__");
@@ -7338,9 +7365,6 @@ function selectedAudioVariantForItem(item) {
 }
 
 function audioVariantSwitchLocked() {
-  if (state.audioVariantSwitchInFlight && Date.now() >= state.audioVariantSwitchUnlockAt) {
-    state.audioVariantSwitchInFlight = false;
-  }
   return state.audioVariantSwitchInFlight || Date.now() < state.audioVariantSwitchUnlockAt;
 }
 
@@ -7351,7 +7375,6 @@ function scheduleAudioVariantSwitchUnlock() {
   }
   const remainingMs = Math.max(0, state.audioVariantSwitchUnlockAt - Date.now());
   state.audioVariantSwitchTimer = window.setTimeout(() => {
-    state.audioVariantSwitchInFlight = false;
     state.audioVariantSwitchUnlockAt = 0;
     state.audioVariantSwitchTimer = null;
     if (state.data) {
@@ -7571,7 +7594,9 @@ function renderAudioVariantBar(currentItem, playbackMode) {
     button.dataset.page = String(variant.page || "");
     button.dataset.bound = String(Boolean(variant.bound));
     button.disabled = variant.bound ? buttonsDisabled : false;
-    button.classList.toggle("active", variant.bound && variant.id === selectedVariant?.id);
+    const active = Boolean(variant.bound && variant.id === selectedVariant?.id);
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
     button.classList.toggle("pending-bind", !variant.bound);
     list.appendChild(button);
   });
@@ -7634,12 +7659,13 @@ async function setRemoteKeyShift(keyShift) {
     renderRemoteKeyShiftControls(frontendPlaybackMode(state.data?.playback_mode), state.data?.player_settings);
     return;
   }
-  const boundedKeyShift = Math.max(-6, Math.min(6, Number(keyShift || 0)));
+  // Hosts take whole steps only, and an Internet room drops a client that sends
+  // anything else. A focused field keeps its draft, so show the value in use.
+  const boundedKeyShift = Math.max(-6, Math.min(6, Math.round(Number(keyShift)) || 0));
   const currentValue = currentRemoteKeyShift();
-  if (boundedKeyShift === currentValue) {
-    markRemoteKeyShiftWrite(boundedKeyShift);
-    return;
-  }
+  if (elements.remoteKeyShiftInput) elements.remoteKeyShiftInput.value = String(boundedKeyShift);
+  // Nothing to send. A request on its way for this value still answers for it.
+  if (boundedKeyShift === currentValue) return;
 
   const requestSeq = markRemoteKeyShiftWrite(boundedKeyShift);
   renderRemoteKeyShiftControls(frontendPlaybackMode(state.data?.playback_mode), state.data?.player_settings);
@@ -7658,6 +7684,9 @@ async function setRemoteKeyShift(keyShift) {
     }
     state.remoteLocalKeyShift = null;
     state.remoteKeyShiftEchoSuppressUntil = 0;
+    if (elements.remoteKeyShiftInput?.value === String(boundedKeyShift)) {
+      elements.remoteKeyShiftInput.value = String(currentRemoteKeyShift());
+    }
     setFormMessage(remotePlaybackWriteMessage(error), true);
     renderRemoteKeyShiftControls(frontendPlaybackMode(state.data?.playback_mode), state.data?.player_settings);
   }
@@ -7728,12 +7757,11 @@ function setRemoteIconVisibility(button, attribute, visibleValue) {
 // the composited picture) cannot follow pitch and delay. The controls are
 // disabled and the help beside them says why.
 function renderRemoteDspAvailability(panel, helpKey) {
-  const output = state.data?.media_output;
-  const unavailable = output?.target === "purek" && !["L1", "L2"].includes(output.pipeline_level);
+  const reason = globalThis.BilikaraMediaOutput?.dspUnavailable?.(state.data?.media_output);
+  const unavailable = Boolean(reason);
   const help = panel.querySelector(".remote-setting-header .remote-tooltip-bubble");
   if (!help) return unavailable;
-  const key = !unavailable ? helpKey
-    : output.pipeline_reason === "long_gop" ? "mediaOutput.dspUnavailableSource" : "mediaOutput.dspUnavailable";
+  const key = reason || helpKey;
   if (help.dataset.i18n !== key) {
     help.dataset.i18n = key;
     setTextContent(help, key);
@@ -7847,8 +7875,9 @@ function openBindingSheet(intent, payload) {
   };
   elements.bindingSheetVideoOptions.innerHTML = "";
   elements.bindingSheetAudioOptions.innerHTML = "";
+  // The video part has a default; the audio choice is always the reader's.
   state.bindingAccordion.video = false;
-  state.bindingAccordion.audio = false;
+  state.bindingAccordion.audio = true;
 
   const preferredPage = Number(payload.preferred_page || pages[0]?.page || 1);
   pages.forEach((entry) => {
@@ -7923,7 +7952,7 @@ function openGatchaFavlistSheet(uid, payload, { messageTarget = "sources-favorit
   const folders = Array.isArray(payload?.folders) ? payload.folders : [];
   if (!folders.length) {
     setSourceManagementMessage(messageTarget, t("favlist.none"), true);
-    return;
+    return false;
   }
   retireTransientPlaybackModalForModal();
   state.gatchaFavlistIntent = { uid, folders, messageTarget };
@@ -7942,6 +7971,7 @@ function openGatchaFavlistSheet(uid, payload, { messageTarget = "sources-favorit
   requestAnimationFrame(() => {
     elements.gatchaFavlistSheet.classList.add("is-open");
   });
+  return true;
 }
 
 function closeGatchaFavlistSheet() {
@@ -8376,6 +8406,12 @@ function renderBindingAccordion() {
     const expanded = Boolean(state.bindingAccordion[key]);
     button.setAttribute("aria-expanded", String(expanded));
     panel.classList.toggle("hidden", !expanded);
+    const chosen = [...panel.querySelectorAll("input:checked")].map((input) => `P${input.value}`);
+    const value = button.querySelector(".binding-accordion-value");
+    if (value) {
+      value.textContent = chosen.join(", ") || t("binding.none");
+      value.classList.toggle("is-empty", !chosen.length);
+    }
   });
 }
 
@@ -8396,7 +8432,7 @@ function renderBindingOption(inputType, name, entry, checked) {
   const meta = document.createElement("div");
   meta.className = "binding-option-meta";
   meta.dataset.durationSeconds = String(entry.duration || 0);
-  meta.textContent = entry.duration > 0 ? t("player.durationSeconds", { seconds: entry.duration }) : t("player.durationUnknown");
+  meta.textContent = entry.duration > 0 ? formatPlaybackClockSeconds(entry.duration) : t("player.durationUnknown");
   copy.append(title, meta);
   if (name === "binding-audio-page") globalThis.BilikaraPartSelector?.bindingHint?.(copy, input, entry.audio_source);
 
@@ -8435,11 +8471,13 @@ async function confirmBindingSheet() {
   setAppMessage(intent.position === "next" ? t("remote.bindingAddingNext") : t("remote.bindingAddingTail"));
 
   const button = elements.bindingSheetConfirm;
-  let originalText = "";
+  // Under its key, the label also follows a language chosen meanwhile.
+  const labelKey = button?.dataset.i18n;
   if (button) {
     button.disabled = true;
-    originalText = button.textContent;
-    button.textContent = t("search.adding") || "添加中...";
+    button.setAttribute("aria-busy", "true");
+    button.dataset.i18n = "search.adding";
+    button.textContent = t("search.adding") || "添加中…";
   }
 
   try {
@@ -8459,7 +8497,7 @@ async function confirmBindingSheet() {
     applyStateSnapshot(result.data, { forceRender: true });
     closeBindingSheet();
     if (["search", "shared", "local", "categories", "name", "artist", "uids", "favorites"].includes(source)) {
-      searchDetailController?.close({ immediate: true });
+      searchDetailController?.closeFor(intent.url);
     }
     if (intent.clearInput && elements.urlInput.value.trim() === intent.url) {
       elements.urlInput.value = "";
@@ -8478,7 +8516,9 @@ async function confirmBindingSheet() {
     state.submitting = false;
     if (button) {
       button.disabled = false;
-      button.textContent = originalText;
+      button.dataset.i18n = labelKey;
+      button.textContent = t(labelKey);
+      button.removeAttribute("aria-busy");
     }
   }
 }
@@ -8488,7 +8528,7 @@ async function setRemoteAvOffset(offsetMs) {
   if (!Number.isFinite(numeric)) {
     return;
   }
-  await dispatchRemoteAvDelayAction({ type: "set_effective", effective_delay_ms: Math.round(numeric) });
+  await dispatchRemoteAvDelayAction({ type: "set_effective", effective_delay_ms: Math.max(-5000, Math.min(5000, Math.round(numeric))) });
 }
 
 async function dispatchRemoteAvDelayAction(action) {
@@ -8588,12 +8628,12 @@ async function setRemoteVolumeSettings({ volumePercent, isMuted } = {}, options 
     return;
   }
 
-  if (receiver) {
-    payload.expected_receiver_connection = volumeControl.receiverConnection(output);
-    if (state.remoteVolumeCommitTimer && payload.volume_percent === undefined && state.remoteLocalVolumePercent !== null) {
-      payload.volume_percent = state.remoteLocalVolumePercent;
-    }
+  // A mute replaces a volume step that is still waiting to be sent: carry it.
+  if (state.remoteVolumeCommitTimer && payload.volume_percent === undefined && state.remoteLocalVolumePercent !== null) {
+    payload.volume_percent = state.remoteLocalVolumePercent;
+    if (!receiver) payload.expected_item_incarnation_id = state.data?.current_item?.item_incarnation_id || "";
   }
+  if (receiver) payload.expected_receiver_connection = volumeControl.receiverConnection(output);
   const requestSeq = markRemoteVolumeWrite(payload);
   renderRemoteVolumeControls(frontendPlaybackMode(state.data?.playback_mode), state.data?.player_settings);
   if (options.debounce) {
@@ -8880,6 +8920,14 @@ function renderPlayerControls(currentItem, playbackMode) {
 }
 
 function renderListHeader(playlist, history) {
+  // Reordering has nothing to act on while no song is waiting. The button may
+  // hold the keyboard when someone else empties the queue; the tab below takes it.
+  if (!playlist.length && elements.resortPlaylistButton && document.activeElement === elements.resortPlaylistButton) {
+    elements.queueViewButton?.focus({ preventScroll: true });
+  }
+  if (elements.resortPlaylistButton && !state.resortingPlaylist) {
+    elements.resortPlaylistButton.disabled = !playlist.length;
+  }
   const isHistoryView = state.listView === "history";
   const displayCount = (key, shown) => {
     const limit = state.data?.public_list_limits?.[key];
@@ -9055,7 +9103,7 @@ function queueStateLabel(item) {
     if (progressPercent !== null) {
       return `${progressPercent}%`;
     }
-    return t("status.caching");
+    return t("status.rowCaching");
   }
   if (item.cache_status === "failed") {
     return t("status.failed");
@@ -9470,13 +9518,15 @@ function renderHistory(history) {
   const signature = JSON.stringify({
     language: state.language,
     history: history || [],
-    openHistoryMenuId: state.openHistoryMenuId || "",
   });
   if (signature === state.historyRenderSignature) {
     return;
   }
   state.historyRenderSignature = signature;
 
+  // Every row is rebuilt; a keyboard user stays on the same action.
+  const focused = document.documentElement.dataset.remoteInputModality === "keyboard"
+    && elements.historyList.contains(document.activeElement) ? document.activeElement : null;
   elements.historyList.replaceChildren();
 
   if (!history.length) {
@@ -9516,13 +9566,21 @@ function renderHistory(history) {
     const openMenu = node.querySelector(".media-row-actions:not(.hidden)");
     if (openMenu) window.BilikaraMediaList?.trackActions(openMenu, true);
   });
+  if (focused?.dataset.action) {
+    [...elements.historyList.querySelectorAll("button[data-action]")]
+      .find((button) => button.dataset.url === focused.dataset.url && button.dataset.action === focused.dataset.action)
+      ?.focus({ preventScroll: true });
+  }
 }
 
 function formatHistoryTime(timestamp) {
   if (!timestamp) {
     return t("history.justNow");
   }
-  return new Date(timestamp * 1000).toLocaleString(activeLocale(), {
+  const time = new Date(timestamp * 1000);
+  return time.toLocaleString(activeLocale(), {
+    // The year only when it is not this one, so an old entry never reads as recent.
+    ...(time.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }),
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
@@ -9547,12 +9605,13 @@ async function submitRequest(position) {
     : elements.requestForm?.querySelector('button[type="submit"]');
   if (button?.disabled) return;
   setFormMessage(position === "next" ? t("remote.addingNext") : t("remote.addingTail"));
-  let originalText = "";
+  // Under its key, the label also follows a language chosen meanwhile.
+  const labelKey = button?.dataset.i18n;
   if (button) {
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
-    originalText = button.textContent;
-    button.textContent = t("search.adding") || "添加中...";
+    button.dataset.i18n = "search.adding";
+    button.textContent = t("search.adding") || "添加中…";
   }
 
   const release = await requestTurn();
@@ -9587,8 +9646,9 @@ async function submitRequest(position) {
     release();
     if (button) {
       button.disabled = false;
+      button.dataset.i18n = labelKey;
+      button.textContent = t(labelKey);
       button.removeAttribute("aria-busy");
-      button.textContent = originalText;
     }
   }
 }
@@ -9641,7 +9701,6 @@ async function resortPlaylistByCycle() {
   }
   state.resortingPlaylist = true;
   const button = elements.resortPlaylistButton;
-  const originallyDisabled = button?.disabled;
   if (button) {
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
@@ -9652,7 +9711,8 @@ async function resortPlaylistByCycle() {
   } finally {
     state.resortingPlaylist = false;
     if (button) {
-      button.disabled = originallyDisabled;
+      // The queue may have emptied meanwhile.
+      button.disabled = !state.data?.playlist?.length;
       button.removeAttribute("aria-busy");
     }
   }
@@ -9775,13 +9835,14 @@ async function sendPlayerControl(action, controlValue = 0) {
     currentItem,
     expectedPlaybackGeneration,
   );
-  const message = action === "toggle-play"
-    ? t("remote.controlSentToggle")
+  // Worded when the reply arrives: the language can change meanwhile.
+  const messageKey = action === "toggle-play"
+    ? "remote.controlSentToggle"
     : action === "seek-absolute"
-      ? t("remote.controlSentSeek")
+      ? "remote.controlSentSeek"
       : numericControlValue > 0
-        ? t("remote.controlSentForward")
-        : t("remote.controlSentBack");
+        ? "remote.controlSentForward"
+        : "remote.controlSentBack";
 
   let controlSync = null;
   try {
@@ -9803,7 +9864,7 @@ async function sendPlayerControl(action, controlValue = 0) {
       if (typeof clearRemoteIssue === "function") {
         clearRemoteIssue(issueSignature);
       }
-      setFormMessage(message);
+      setFormMessage(t(messageKey));
     } else {
       clearPlayerControlStatusSync(controlSync);
       renderAfterPlayerControlStatusSync();
@@ -9959,10 +10020,12 @@ async function handleLocalSearchSubmit(event) {
   elements.searchButton.disabled = true;
   elements.searchButton.setAttribute("aria-busy", "true");
   setSearchMessage(t("search.localSearching"));
+  const waiting = active => globalThis.BilikaraBrowseSearch?.wait(elements.searchResults, active);
+  waiting(elements.searchResults.classList.contains("hidden"));
   try {
     localLibrarySearch.query = query;
     localLibrarySearch.seq += 1;
-    const data = await searchGatchaCache(query);
+    const data = await searchGatchaCache(query).finally(() => waiting(false));
     localLibrarySearch.data = data;
     const items = data.items;
     localLibrarySearch.loading = false;
@@ -10008,15 +10071,17 @@ elements.searchResults.addEventListener("click", async (event) => {
   }
   const originalText = button.textContent;
   const wasDisabled = button.disabled;
+  const language = state.language;
   button.disabled = true;
   button.setAttribute("aria-busy", "true");
-  button.textContent = t("search.adding") || "添加中...";
+  button.textContent = t("search.adding") || "添加中…";
   try {
     await addByUrl(String(button.dataset.url || ""), "tail", "search");
   } finally {
     button.disabled = wasDisabled;
     button.removeAttribute("aria-busy");
     button.textContent = originalText;
+    if (state.language !== language) localizeLocalSearchResults();
   }
 });
 
@@ -10080,7 +10145,7 @@ elements.favlistSongResults?.addEventListener("click", async (event) => {
     wasDisabled = button.disabled;
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
-    button.textContent = t("search.adding") || "添加中...";
+    button.textContent = t("search.adding") || "添加中…";
   }
   try {
     await addByUrl(url, "tail", "favorites");
@@ -10262,7 +10327,7 @@ elements.remoteRequestDiscoverPanel?.addEventListener("click", async (event) => 
     wasDisabled = button.disabled;
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
-    button.textContent = t("search.adding") || "添加中...";
+    button.textContent = t("search.adding") || "添加中…";
   }
   try {
     await addByUrl(url, "tail", owner);
@@ -10296,7 +10361,7 @@ elements.sharedSearchResults?.addEventListener("click", async (event) => {
   const wasDisabled = button.disabled;
   button.disabled = true;
   button.setAttribute("aria-busy", "true");
-  button.textContent = t("search.adding") || "添加中...";
+  button.textContent = t("search.adding") || "添加中…";
   try {
     await addByUrl(String(button.dataset.url || ""), "tail", "shared");
   } finally {
@@ -10371,7 +10436,7 @@ elements.sourcesFollowResults?.addEventListener("click", async (event) => {
     wasDisabled = button.disabled;
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
-    button.textContent = t("search.adding") || "添加中...";
+    button.textContent = t("search.adding") || "添加中…";
   }
   try {
     await addByUrl(url, "tail", "uids");
@@ -10993,14 +11058,18 @@ elements.playbackSheetBody?.addEventListener("focusout", (event) => {
 });
 
 elements.refreshButton.addEventListener("click", async () => {
+  const button = elements.refreshButton;
+  if (button.disabled) return;
+  button.disabled = true;
+  button.setAttribute("aria-busy", "true");
   try {
     await fetchState({ force: true });
     setFormMessage(t("remote.refreshed"));
   } catch (error) {
     setFormMessage(error.message, true);
   } finally {
-    state.audioVariantSwitchInFlight = false;
-    scheduleAudioVariantSwitchUnlock();
+    button.disabled = false;
+    button.removeAttribute("aria-busy");
   }
 });
 
@@ -11096,6 +11165,7 @@ elements.remoteKeyShiftInput?.addEventListener("keydown", async (event) => {
 
 elements.remoteIdentityRename?.addEventListener("click", openRemoteIdentityRename);
 elements.remoteIdentityCancel?.addEventListener("click", closeRemoteIdentityRename);
+elements.remoteIdentityClose?.addEventListener("click", closeRemoteIdentityRename);
 elements.remoteIdentityBackdrop?.addEventListener("click", closeRemoteIdentityRename);
 elements.remoteIdentityForm?.addEventListener("submit", submitRemoteIdentity);
 
@@ -11137,8 +11207,9 @@ document.addEventListener("click", async (event) => {
     addUpButton.setAttribute("aria-busy", "true");
     addUpButton.textContent = t("rating.addingUp");
     try {
-      await addGatchaUid(uid);
-      setAppMessage(t("rating.addedUp"));
+      // The Host may only have queued it so far.
+      const result = await addGatchaUid(uid);
+      setAppMessage(result?.queued ? gatchaUidResultMessage(result, uid) : t("rating.addedUp"));
     } catch (error) {
       setAppMessage(error.message || t("rating.addFailed"), true);
     } finally {
@@ -11289,6 +11360,8 @@ elements.reorderConfirmSheetConfirm?.addEventListener("click", async () => {
   await confirmReorderConfirmSheet();
 });
 
+elements.bindingSheet?.addEventListener("change", renderBindingAccordion);
+
 elements.bindingVideoToggle?.addEventListener("click", () => {
   state.bindingAccordion.video = !state.bindingAccordion.video;
   renderBindingAccordion();
@@ -11375,7 +11448,7 @@ async function handleAudioVariantSelection(event) {
       item_id: currentItem.id,
       variant_id: nextVariantId,
       expected_item_incarnation_id: currentItem.item_incarnation_id,
-    });
+    }, { timeoutMs: audioVariantRequestTimeoutMs });
     if (outcome.commandApplied) {
       const activeItem = state.data?.current_item;
       const activeVariant = activeItem ? selectedAudioVariantForItem(activeItem) : null;
@@ -11410,12 +11483,14 @@ elements.playerControlPanel.addEventListener("click", async (event) => {
 });
 
 let playbackSeekRevealOnly = false;
+const playbackSeek = globalThis.BilikaraPlaybackRestart?.seekGesture(elements.playbackSheetSeek, () => remoteRestartContext().key);
+const playbackSeekIsStale = () => Boolean(playbackSeek?.stale());
 elements.playerControlPanel.addEventListener("input", (event) => {
   const seek = event.target.closest('input[data-control-action="seek-absolute"]');
   if (!seek || seek.disabled) {
     return;
   }
-  if (playbackSeekRevealOnly) {
+  if (playbackSeekRevealOnly || playbackSeekIsStale()) {
     state.playbackSheetSeekScrubbing = false;
     paintPlaybackClockSurfaces();
     return;
@@ -11469,7 +11544,9 @@ elements.playerControlPanel.addEventListener("change", async (event) => {
   if (!seek || seek.disabled || state.playerControlPendingAction) {
     return;
   }
-  if (playbackSeekRevealOnly) {
+  const stale = playbackSeekIsStale();
+  playbackSeek?.settle();
+  if (playbackSeekRevealOnly || stale) {
     state.playbackSheetSeekScrubbing = false;
     paintPlaybackClockSurfaces();
     return;
@@ -11513,8 +11590,11 @@ elements.currentCacheState?.addEventListener("click", async (event) => {
   if (retryBtn.getAttribute("aria-busy") === "true") {
     return;
   }
-  const confirmed = window.confirm(t("cache.retryConfirm") || "确定要重新缓存吗？");
-  if (!confirmed) {
+  if (!await confirmRemoteAction({
+    title: "service.retryCache",
+    message: t("cache.retryConfirm", { title: state.data?.current_item?.display_title || t("request.thisSong") }),
+    action: "service.retryCache",
+  })) {
     return;
   }
   const originallyDisabled = retryBtn.disabled;
@@ -11544,6 +11624,7 @@ window.BilikaraPlayStats?.install({ t, request: (url, signal) => fetch(url, { he
   closeInfo: () => closeRemoteContextualInfo(),
   modal: { register: registerRemoteModal, opened: remoteModalOpened, closed: remoteModalClosed } });
 
+window.BilikaraExportGuard.keepBusyPlace(document);
 window.BilikaraExportGuard.bindBackdropDismiss(elements.duplicateDialog, () => true);
 window.BilikaraCastRecovery?.install({
   t, remote: true,
@@ -11564,9 +11645,9 @@ window.BilikaraCastRecovery?.install({
 // Buttons, programmatic close, cancel, native close and pagehide all end in
 // the close event; a rapid reopen keeps the layer (it is still open).
 elements.castRecoveryDialog?.addEventListener("close", () => remoteModalClosed("castRecovery"));
-window.addEventListener("resize", positionDuplicateDialog);
-window.visualViewport?.addEventListener("resize", positionDuplicateDialog);
-window.visualViewport?.addEventListener("scroll", positionDuplicateDialog);
+window.addEventListener("resize", positionVisibleDialogs);
+window.visualViewport?.addEventListener("resize", positionVisibleDialogs);
+window.visualViewport?.addEventListener("scroll", positionVisibleDialogs);
 window.addEventListener("pagehide", () => {
   if (elements.duplicateDialog.open) elements.duplicateDialog.close("cancel");
   window.BilikaraCastRecovery?.close();
@@ -11591,10 +11672,13 @@ elements.historyExportDialog?.addEventListener("click", (event) => {
 
 elements.historyExportImageButton?.addEventListener("click", async () => {
   await exportHistory("image");
+  // The range may have changed while the export held both buttons.
+  syncHistoryExportPreview();
 });
 
 elements.historyExportCsvButton?.addEventListener("click", async () => {
   await exportHistory("csv");
+  syncHistoryExportPreview();
 });
 
 elements.historyList.addEventListener("click", async (event) => {
@@ -11829,6 +11913,7 @@ function trapFocusWithin(root, event, preferredElement = null) {
     && !element.classList.contains("hidden")
     && !element.closest?.("[hidden], .hidden, [inert]")
     && element.getAttribute("aria-hidden") !== "true"
+    && element.getClientRects?.().length !== 0
   ));
   if (!focusable.length) {
     event.preventDefault();
@@ -12003,7 +12088,8 @@ registerRemoteModal("identity", {rank: 11, isOpen: () => remoteIdentityModalIsOp
 const internetJoinOverlay = () => document.querySelector(".internet-remote-join-overlay");
 registerRemoteModal("internetJoin", {rank: 14,
   isOpen: () => Boolean(internetJoinOverlay() && !internetJoinOverlay().classList.contains("hidden")),
-  root: () => internetJoinOverlay(), initialFocus: () => document.getElementById("internet-join-identity"),
+  root: () => internetJoinOverlay(), initialFocus: () => document.querySelector(".internet-remote-join-overlay[data-dead-end] .ghost-button")
+    || document.getElementById("internet-join-identity"),
   escape: () => {}});
 // The volume editor (volume-control.js), the phone play statistics sheet
 // (play-stats.js) and the song detail (song-detail.js) register themselves

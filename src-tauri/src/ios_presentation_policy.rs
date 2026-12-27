@@ -53,9 +53,9 @@ impl IdentifierOptions {
     pub fn role_label(&self, host: bool) -> &'static str {
         match (self.language.as_str(), host) {
             ("en", true) => "Current Host",
-            ("en", false) => "Audience display",
+            ("en", false) => "Available for audience",
             ("ja", true) => "現在の Host",
-            ("ja", false) => "観客用画面",
+            ("ja", false) => "観客用に使えます",
             (_, true) => "当前 Host",
             (_, false) => "可选观众屏",
         }
@@ -291,11 +291,11 @@ mod tests {
         assert_eq!(options.colors.outline, [56, 189, 248, 51]);
         for (language, host, label) in [
             ("en", true, "Current Host"),
-            ("en", false, "Audience display"),
+            ("en", false, "Available for audience"),
             ("zh", true, "当前 Host"),
             ("zh", false, "可选观众屏"),
             ("ja", true, "現在の Host"),
-            ("ja", false, "観客用画面"),
+            ("ja", false, "観客用に使えます"),
         ] {
             let mut translated = options.clone();
             translated.language = language.into();

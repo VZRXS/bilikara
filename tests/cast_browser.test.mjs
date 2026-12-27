@@ -268,11 +268,22 @@ test('disconnecting Pure K preserves the prepared room for an explicit connectio
 test('receivers needing scan authorization are listed, open the scan path and send no authorization',async t=>{
   const gated={device_key:'gated',address:'192.168.31.183:49152',reason:'authorization_required'};
   for(const platform of['desktop','android']){
-    const page=await openManage(t,{platform});
+    const page=await openManage(t,{platform,width:360});
     await page.evaluate(gated=>fixture.update({cast:{renderers:[],authorization_required:[gated]}}),gated);
     const row=page.locator('[data-cast-gated="gated"]');
+    const found=page.locator('#cast-devices-title'),count=n=>dictionary.zh['cast.foundCount'].replace('{count}',n);
+    assert.equal(await found.isVisible(),true);assert.equal(await found.innerText(),count(1),'the count covers every row of the list');
+    await page.evaluate(gated=>fixture.update({cast:{renderers:[{device_key:'one',label:'Room'}],authorization_required:[gated]}}),gated);
+    assert.equal(await found.innerText(),count(2));
+    await page.evaluate(gated=>fixture.update({cast:{renderers:[],authorization_required:[gated]}}),gated);
     assert.equal(await row.locator('h4').innerText(),dictionary.zh['cast.gated.title']);
     assert.equal(await row.locator('.cast-gated-address').innerText(),gated.address);
+    for(const language of['en','ja','zh']){
+      await page.evaluate(language=>{fixture.language(language);render();},language);
+      const [name,scan,address]=await Promise.all(['h4','[data-cast-gated-scan]','.cast-gated-address'].map(part=>row.locator(part).boundingBox()));
+      assert.ok(scan.x>=name.x+name.width&&scan.y<name.y+name.height,`${platform} ${language}: the action stays beside the name`);
+      assert.ok(address.y>=name.y+name.height&&address.y-name.y-name.height<=14,`${platform} ${language}: the address stays under the name`);
+    }
     assert.equal(await page.locator('#cast-empty').isVisible(),false);
     assert.equal(await page.locator('[data-cast-gated] [data-cast-connect]').count(),0,'a gated receiver is never connectable from discovery');
     const before=await page.evaluate(()=>fixture.calls.length);
@@ -326,6 +337,65 @@ test('discovery waits beyond 45 seconds for the authoritative terminal phase and
   await page.evaluate(()=>fixture.update({cast:{phase:'idle',busy:false}}));
   await idle(page,'#cast-discover');await idle(page,'#cast-cancel-operation');
   assert.equal(await page.locator('#cast-discover').isEnabled(),true);
+});
+
+test('a search is cancelled from its own row, without moving the dialog or losing the keyboard',async t=>{
+  const page=await openManage(t);
+  await page.evaluate(()=>fixture.update({cast:{phase:'idle',busy:false,discovery_outcome:'found',renderers:[{device_key:'one',label:'Fixture TV'}]}}));
+  const look=()=>page.evaluate(()=>({height:Math.round(document.getElementById('cast-body').getBoundingClientRect().height),
+    shown:['cast-discover','cast-cancel-operation'].filter(id=>document.getElementById(id).getClientRects().length),focus:document.activeElement.id}));
+  await page.locator('#cast-discover').focus();const before=await look();
+  assert.deepEqual(before.shown,['cast-discover']);
+  // The answer takes a while: the disabled button has lost the keyboard by then.
+  const unheld=()=>page.waitForFunction(()=>document.activeElement===document.body);
+  await page.keyboard.press('Enter');await unheld();
+  await page.evaluate(()=>{fixture.update({cast:{phase:'discovering',busy:true,operation_id:1}});fixture.resolve({accepted:true,operation_id:1});});
+  assert.deepEqual(await look(),{height:before.height,shown:['cast-cancel-operation'],focus:'cast-cancel-operation'});
+  await page.keyboard.press('Enter');await unheld();
+  assert.deepEqual(await page.evaluate(()=>fixture.calls.at(-1)),{path:'/api/cast/disconnect',payload:{discovery_operation_id:1}});
+  await page.evaluate(()=>{fixture.update({cast:{phase:'idle',busy:false,operation_id:2}});fixture.resolve({accepted:true,operation_id:2});});
+  await idle(page,'#cast-discover');
+  assert.deepEqual(await look(),{height:before.height,shown:['cast-discover'],focus:'cast-discover'});
+  // Someone who moved on keeps their place.
+  await page.keyboard.press('Enter');await unheld();
+  await page.locator('.cast-device-toggle').focus();
+  await page.evaluate(()=>{fixture.update({cast:{phase:'discovering',busy:true,operation_id:3}});fixture.resolve({accepted:true,operation_id:3});});
+  assert.equal(await page.evaluate(()=>document.activeElement.className),'cast-device-toggle');
+  await page.evaluate(()=>fixture.update({cast:{phase:'idle',busy:false}}));await idle(page,'#cast-discover');
+  // A search the dialog started never had the keyboard; it can end by itself under Cancel,
+  await page.evaluate(()=>{document.getElementById('cast-discover').click();fixture.resolve({accepted:true,operation_id:4});fixture.update({cast:{phase:'discovering',busy:true,operation_id:4}});});
+  await page.locator('#cast-cancel-operation').focus();
+  await page.evaluate(()=>fixture.update({cast:{phase:'idle',busy:false}}));
+  await idle(page,'#cast-discover');assert.equal((await look()).focus,'cast-discover');
+  // or its own request can be the last to answer.
+  await page.locator('.cast-device-toggle').focus();
+  await page.evaluate(()=>{document.getElementById('cast-discover').click();fixture.update({cast:{phase:'discovering',busy:true,operation_id:5}});});
+  await page.locator('#cast-cancel-operation').focus();await page.keyboard.press('Enter');await unheld();
+  await page.evaluate(()=>{fixture.update({cast:{phase:'idle',busy:false,operation_id:6}});fixture.resolve({accepted:true,operation_id:6},'/api/cast/disconnect');});
+  await idle(page,'#cast-cancel-operation');
+  await page.evaluate(()=>fixture.resolve({accepted:true,operation_id:5},'/api/cast/discover'));
+  await idle(page,'#cast-discover');assert.equal((await look()).focus,'cast-discover');
+});
+
+test('the actions beside the list state keep a whole touch target at the top of the list',async t=>{
+  const page=await openManage(t,{width:360,platform:'android'});
+  const reach=id=>page.locator(id).evaluate(node=>{
+    const box=node.getBoundingClientRect(),x=box.left+box.width/2,y=box.top+box.height/2;
+    const at=offset=>node.contains(document.elementFromPoint(x,y+offset));
+    return {height:box.height,scroll:document.getElementById('cast-body').scrollTop,up:at(-21),down:at(21)};});
+  assert.deepEqual(await reach('#cast-discover'),{height:32,scroll:0,up:true,down:true});
+  await page.evaluate(()=>fixture.update({cast:{phase:'discovering',busy:true,operation_id:1}}));
+  assert.deepEqual(await reach('#cast-cancel-operation'),{height:32,scroll:0,up:true,down:true});
+});
+
+test('a scan that fails says so under the picture, above the manual entry',async t=>{
+  const page=await openManage(t,{width:360,platform:'android',realScanner:true});
+  await page.locator('#ktv-host-image-input').setInputFiles({name:'blank.svg',mimeType:'image/svg+xml',buffer:Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300"><rect width="300" height="300" fill="#fff"/></svg>')});
+  await page.locator('#cast-error').waitFor({state:'visible'});
+  const seen=await page.evaluate(()=>{const of=id=>document.getElementById(id).getBoundingClientRect(),error=of('cast-error'),view=of('cast-body');
+    return {text:document.getElementById('cast-error').textContent,places:[view.top,of('ktv-host-local-scan').bottom,error.top,error.bottom,of('cast-dlna-entry').top],inside:error.bottom<=view.bottom};});
+  assert.equal(seen.text,dictionary.zh['ktv.error.qr_not_found']);
+  assert.ok(seen.inside&&seen.places.every((edge,at)=>!at||seen.places[at-1]<=edge),JSON.stringify(seen));
 });
 
 test('a receiver found during discovery connects at once and later scan rows keep its busy state',async t=>{
@@ -401,6 +471,7 @@ test('automatic reconnect shows progress and can be cancelled during backoff',as
     purek:{room_name:'Fixture room',connected:false}
   }));
   assert.match(await page.locator('#cast-status').innerText(),/2\/3/);
+  assert.equal(await page.locator('#ktv-host-room-status').textContent(),await page.evaluate(()=>t('cast.phase.recovering')));
   const cancel=page.locator('#cast-cancel-operation');
   assert.equal(await cancel.isVisible(),true);
   assert.equal(await cancel.isEnabled(),true);
@@ -499,6 +570,33 @@ test('manual acquisition uses next prepare and preserves QR variants and the dra
     assert.match(await page.locator('#cast-error').innerText(),/purek_qr_invalid/);
   }
   assert.equal(await page.locator('#cast-address-confirmed').isChecked(),true);
+  // The person confirmed this address only: another one, or a new visit, asks again.
+  await page.locator('#cast-dlna-url').fill('http://192.168.1.3:8080/description.xml');
+  assert.equal(await page.locator('#cast-address-confirmed').isChecked(),false);
+  await page.locator('#cast-address-confirmed').check();
+  await page.locator('#cast-close').click();await page.locator('#cast-open').click();
+  assert.equal(await page.locator('#cast-address-confirmed').isChecked(),false);
+});
+
+test('a confirmed address belongs to the room that was prepared from it',async t=>{
+  const page=await openManage(t,{view:'scan'});await page.locator('#cast-dlna-entry summary').click();
+  const input=page.locator('#cast-dlna-url'),confirm=page.locator('#cast-address-confirmed'),tabs=()=>page.locator('[data-cast-view]').evaluateAll(all=>all.map(tab=>tab.disabled));
+  const [a,b]=['http://192.168.1.2:8080/a.xml','http://192.168.1.3:8080/b.xml'];
+  await input.fill(a);await page.locator('#cast-dlna-connect').click();
+  // The list would drop the answer: both views wait for the room.
+  assert.deepEqual(await tabs(),[true,true]);
+  await page.evaluate(()=>{fixture.update({purek:{room_name:'Room A',connection_type:'purek'}});fixture.resolve({connection_type:'purek'},'/api/purek/prepare');});
+  await idle(page,'#cast-dlna-connect');assert.deepEqual(await tabs(),[false,false]);
+  const submit=async()=>{
+    await page.locator('#cast-submit').click();const {payload}=await page.evaluate(()=>fixture.calls.at(-1));
+    await page.evaluate(()=>fixture.reject('purek_address_unconfirmed','/api/cast/connect'));await idle(page,'#cast-submit');return payload.address_confirmed;
+  };
+  await confirm.check();assert.equal(await submit(),true);
+  await input.fill(b);await confirm.check();
+  assert.equal(await submit(),false,'the tick was for another address');
+  await input.fill('');await confirm.check();assert.equal(await submit(),true,'the tick was for the room shown');
+  await page.evaluate(()=>fixture.update({purek:{room_name:'Room A',busy:false}}));assert.equal(await confirm.isChecked(),true);
+  await page.evaluate(()=>fixture.update({purek:{room_name:'Room B'}}));assert.equal(await submit(),false,'another room took its place');
 });
 
 test('manual acquisition retains native URL validation and Rust rejects invalid/oversized QR input',async t=>{
@@ -544,6 +642,8 @@ test('Android Host scans and connects a home Pure K receiver with DLNA already e
   const page=await openManage(t,{platform:'android'});
   await page.evaluate(()=>fixture.update({media_output:{target:'native',requested_target:'native'},cast:{renderers:[]}}));
   const raw='https://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=fixture';
+  // An address typed before gives way to the scanned room.
+  await page.evaluate(()=>{document.querySelector('#cast-dlna-url').value='http://192.168.1.2:8080/a.xml';});
   await page.evaluate(raw=>{void fixtureDecode(raw);},raw);
   await page.waitForFunction(()=>fixture.calls.some(call=>call.path==='/api/purek/prepare'));
   await page.evaluate(raw=>{
@@ -553,6 +653,7 @@ test('Android Host scans and connects a home Pure K receiver with DLNA already e
   await page.waitForFunction(()=>!document.querySelector('#cast-submit').disabled);
   assert.equal(await page.locator('#ktv-host-authorization').isVisible(),false);
   assert.equal(await page.locator('#cast-submit').innerText(),dictionary.zh['purek.check']);
+  assert.equal(await page.locator('#cast-dlna-url').inputValue(),'');
   await page.locator('#cast-submit').click();
   assert.equal(await page.evaluate(()=>fixture.calls.at(-1).path),'/api/cast/connect');
   await page.evaluate(()=>fixture.reject('cast_native_output_active'));
@@ -747,7 +848,8 @@ test('the cast overlay carries the page\'s own up-next words, operation, languag
     // Complete sentences and placeholders reach the television unshortened.
     assert.deepEqual(body.labels,{next:words['player.upNext'],later:words['player.followingQueue'],later_empty:words['player.followingQueueEmpty'],
       total:words['player.totalSongs'],countdown:'{n}s',untitled:words['player.untitledSong'],
-      empty:words['controller.noSong'],broken:words['controller.outputVideoFailed'],pending:words['status.pendingCache'],
+      empty:words['controller.noSong'],invite:words['player.idleInviteTitle'],invite_hint:words['player.idleInviteHint'],
+      broken:words['controller.outputVideoFailed'],pending:words['status.pendingCache'],
       caching:words['status.caching'],cache_failed:words['cache.failed']});
     assert.equal(body.status,null,'no song, nothing to say about its cache');
     assert.match(body.labels.total,/\{count\}/);
@@ -842,7 +944,7 @@ test('iOS shows one Manage entry and one active receiver name in its dialog', as
   assert.equal(await error.textContent(),dictionary.zh['mediaOutput.codec']);
   await page.evaluate(()=>fixture.update({
     cast:{phase:'recovering',connected:false,busy:true,auto_reconnect:{attempt:2,limit:3}},
-    purek:{connected:false},media_output:{status:'waiting',last_error:null},
+    purek:{connected:false},media_output:{status:'waiting',last_error:null},player_status:{is_paused:false},
   }));
   assert.equal(await activity.isVisible(),true);
   assert.equal(await activity.innerText(),dictionary.zh['cast.autoReconnect'].replace('{attempt}','2').replace('{limit}','3'));

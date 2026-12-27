@@ -7721,7 +7721,7 @@ async function run() {
     assert(
       requestMessageEvidence.prerequisiteCount === 1
         && requestMessageEvidence.prerequisiteVisible
-        && requestMessageEvidence.prerequisiteText === "先添加本场用户，服务端和客户端才能开始点歌。"
+        && requestMessageEvidence.prerequisiteText === "先添加本场用户，才能从 Host 或 Remote 点歌。"
         && requestMessageEvidence.persistentMessages.length === 0,
       "Request did not separate its persistent user prerequisite from action-time toast feedback",
       requestMessageEvidence,
@@ -8006,7 +8006,7 @@ async function run() {
     }));
     assert(
       noUserToastEvidence.toastVisible
-        && noUserToastEvidence.toastText === "请先在服务端添加本场 KTV 用户"
+        && noUserToastEvidence.toastText === "请先在 Host 添加本场用户"
         && noUserToastEvidence.toastError
         && !noUserToastEvidence.inlineText,
       "empty-user request failure did not use the bottom red toast exclusively",

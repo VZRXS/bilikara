@@ -111,7 +111,10 @@
       sheet.classList.add("is-gesture-measuring");
       if (!owner.wasOpen && !open()) { cancel({ restore: false }); return false; }
       layout?.();
+      // Read every measurement before the first write below: each read after a
+      // write restyles the whole sheet, which a slow phone shows as a late tap.
       owner.panel = panel.getBoundingClientRect();
+      const headerBox = header.getBoundingClientRect(), bodyBox = body.getBoundingClientRect();
       const style = getComputedStyle(panel);
       owner.radius = parseFloat(style.borderTopLeftRadius) || 18;
       owner.bottomRadius = parseFloat(style.borderBottomLeftRadius) || 0;
@@ -126,9 +129,9 @@
       const surface = {left: owner.panel.left, top: owner.panel.top, width: owner.canvasWidth, height: owner.canvasHeight,
         radius: variant === "morph" ? 0 : owner.radius, "bottom-radius": variant === "morph" ? 0 : owner.bottomRadius, translate: 0};
       for (const [name, value] of Object.entries(surface)) panel.style.setProperty(`--sheet-gesture-${name}`, `${value}px`);
-      panel.style.setProperty("--sheet-gesture-header-width", `${header.getBoundingClientRect().width}px`);
-      panel.style.setProperty("--sheet-gesture-content-width", `${body.getBoundingClientRect().width}px`);
-      panel.style.setProperty("--sheet-gesture-body-height", `${body.getBoundingClientRect().height}px`);
+      panel.style.setProperty("--sheet-gesture-header-width", `${headerBox.width}px`);
+      panel.style.setProperty("--sheet-gesture-content-width", `${bodyBox.width}px`);
+      panel.style.setProperty("--sheet-gesture-body-height", `${bodyBox.height}px`);
       if (variant === "morph") {
         // A passive copy of the existing dock content bridges the two surfaces.
         // It contains no media player, controls, handlers or independent state.

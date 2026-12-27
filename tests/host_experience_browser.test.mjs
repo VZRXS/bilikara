@@ -11,6 +11,7 @@ import { buildNativeAlpha, buildNativeHost } from './native_runtime_artifacts.mj
 import { RunningHost, isolatedEnvironment, removeAfterHosts } from './native_host_support.mjs';
 import { watchStateReload } from './browser_state_reload.mjs';
 import { atRest, inputSeen, watchInput } from './browser/input.mjs';
+import { useShippedFont } from './browser/native_page.mjs';
 
 const require = createRequire(import.meta.url);
 const ratingDialog = require('./browser/remote_rating_dialog.cjs');
@@ -226,6 +227,39 @@ test('Remote rating card and backdrop honor reduced motion on their first frame 
     }
     await page.locator('.rating-modal .rating-close').click();
     await page.locator('.rating-modal').waitFor({ state: 'hidden' });
+  }
+});
+
+test('Remote rating keeps its save action on one line beside a long secondary action', {
+  skip: nativeLimit, timeout: 60000,
+}, async t => {
+  const { page } = await open(t, chromium, 'remote');
+  await page.locator('#playback-dock').click();
+  await page.waitForFunction(() => !playbackSheetGesture.active);
+  for (const width of [320, 360, 393]) {
+    await page.setViewportSize({ width, height: 800 });
+    for (const language of ['zh', 'en', 'ja']) {
+      const actions = await page.evaluate(async language => {
+        await setLanguage(language);
+        const item = { id: 'rating-actions', bvid: 'BV0000000001', owner_mid: 42, owner_uid: 42, display_title: 'Fixture song' };
+        state.data.current_item = item;
+        renderCurrentItem(item);
+        openRatingPrompt(item, { manual: true });
+        await new Promise(requestAnimationFrame);
+        const root = document.querySelector('.rating-modal:not(.closing)');
+        const add = root.querySelector('[data-rating-add-up]');
+        add.textContent = t('rating.addUp');
+        const lines = node => { const range = document.createRange(); range.selectNodeContents(node); return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size; };
+        const save = root.querySelector('[data-rating-submit]');
+        const result = { lines: lines(save), clipped: [save, add].some(node => node.scrollWidth > node.clientWidth + 1), height: save.offsetHeight, inside: save.parentElement.scrollWidth <= save.parentElement.clientWidth + 1 };
+        closeRatingPrompt({ submit: false });
+        return result;
+      }, language);
+      const name = `${width}px ${language} ${JSON.stringify(actions)}`;
+      assert.equal(actions.lines, 1, name);
+      assert.ok(!actions.clipped && actions.inside && actions.height >= 44, name);
+      await page.waitForFunction(() => !document.querySelector('.rating-modal'));
+    }
   }
 });
 
@@ -491,10 +525,19 @@ for (const role of ['host', 'remote']) {
       assert.ok(await panel.locator('.sc--song .sc-inner').evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length===2));
       const moon = await panel.locator('.night-moon').boundingBox(), clock = await panel.locator('.night-clock').boundingBox();
       assert.ok(moon.x + moon.width <= clock.x || moon.y + moon.height <= clock.y);
+      for (const lang of ['ja','en','zh']) {
+        await page.evaluate(lang=>setLanguage(lang),lang);
+        assert.ok(await panel.locator('.sc--night').evaluate(card => {
+          const range = document.createRange(), moon = card.querySelector('.night-moon').getBoundingClientRect();
+          range.selectNodeContents(card.querySelector('.sc-h'));
+          const title = range.getBoundingClientRect();
+          return title.right <= moon.left || title.top >= moon.bottom;
+        }), lang+': the desktop moon covers the night title');
+      }
       assert.ok(await panel.locator('.sc--intro').evaluate(card => {
         const eyebrow = card.querySelector('.sc-eb').getBoundingClientRect();
-        const star = card.querySelectorAll('.twinkle')[1].getBoundingClientRect();
-        return star.bottom <= eyebrow.top || star.top >= eyebrow.bottom;
+        const stars = [...card.querySelectorAll('.twinkle')].map(star => star.getBoundingClientRect());
+        return stars.length > 0 && stars.every(star => star.bottom <= eyebrow.top || star.top >= eyebrow.bottom);
       }));
       await page.setViewportSize({width:700,height:760});
       await page.waitForSelector('.app-shell[data-narrow-tool-layout=overlay] #play-stats');
@@ -525,7 +568,7 @@ for (const role of ['host', 'remote']) {
       };
       // Open in desktop mode and reach the final poster without navigating a phone deck.
       await panel.locator('[data-act=close]').click();
-      await page.setViewportSize({width:701,height:360});
+      await page.setViewportSize({width:701,height:600});
       await entry.click();
       const desktopList = panel.locator('.desk-scroll');
       await desktopList.locator('.sc--summary').waitFor({state:'attached'});
@@ -807,7 +850,11 @@ for (const role of ['host', 'remote']) {
         await weight.press('Home');
         await weight.press('ArrowRight');
         await uid.uncheck();
+        // A phone shows one source list at a time.
+        const sides = page.locator('.pool-config-sides [role="tab"]');
+        if (role !== 'host') await sides.last().click();
         await folder.uncheck();
+        if (role !== 'host') await sides.first().click();
       } else {
         assert.equal(await visibleSections.count(), 0);
       }
@@ -817,7 +864,7 @@ for (const role of ['host', 'remote']) {
       assert.equal(await visibleSections.count(), 0);
       assert.ok(await sections.evaluateAll(nodes => nodes.every(node => node.getClientRects().length === 0)));
       await chooseScope(page, 'pool');
-      assert.equal(await visibleSections.count(), await sections.count());
+      assert.equal(await visibleSections.count(), await sections.count() - 1, 'the switch or one list stays hidden');
       assert.equal(await sourceInput.inputValue(), '123456');
       assert.equal(await sourceInput.evaluate((node, original) => node === original, originalSourceInput), true);
       assert.equal(await uid.evaluate((node, original) => node === original, originalUid), true);
@@ -1005,7 +1052,6 @@ for (const role of ['host', 'remote']) test(`${role} keeps the Quick link field 
   const added = async count => { for (let i = 0; bodies.length < count; i++) { assert.ok(i < 200, `request ${count}`); await page.waitForTimeout(25); } };
   const chooseParts = async () => {
     await page.locator(ui.dialog).waitFor({state: 'visible'});
-    if (role === 'remote') await page.locator('#binding-audio-toggle').click();
     await page.locator(`${ui.dialog} input[name="binding-audio-page"]`).first().check();
     await page.locator(ui.confirm).click();
     await page.locator(ui.dialog).waitFor({state: 'hidden'});
@@ -1372,8 +1418,9 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
     assert.equal(await popup.locator('[data-feedback-category^=user]').count(), 0);
     assert.equal(await page.evaluate(() => state.presentationActionFeedback.key), renamed, 'User edits remain Host toast operations');
     await page.waitForFunction(() => document.querySelector('#presentation-feedback').classList.contains('hidden'), null, { timeout: 4000 });
-    const localizedLabels = { zh: '音画延迟锁定', en: 'A/V delay lock', ja: '音声・映像の遅延ロック' };
+    const localizedLabels = { zh: '音画延迟锁定', en: 'A/V delay lock', ja: '補正ロック' };
     const compactGeometry = [];
+    await useShippedFont(page);
     for (const [language, label] of Object.entries(localizedLabels)) {
       for (const [index, theme] of ['light', 'dark', 'blue'].entries()) {
         await page.evaluate(async ({language, index, theme}) => {
@@ -1396,12 +1443,13 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
                 && text.top >= box.top + 6 && text.bottom <= box.bottom - 6) };
           });
           const icon = node.querySelector('svg').getBoundingClientRect();
-          const colors = ['--ink', '--accent'].map(variable => {
+          const colors = ['--ink', '--accent-text'].map(variable => {
             const probe = document.createElement('span'); probe.style.color = `var(${variable})`;
             node.append(probe); const color = getComputedStyle(probe).color; probe.remove(); return color;
           });
           return { category: node.dataset.feedbackCategory, width: box.width, height: box.height,
-            label: label.textContent, labelFont: getComputedStyle(label).fontSize, icon: [icon.width, icon.height],
+            label: label.textContent, labelFont: getComputedStyle(label).fontSize,
+            labelLines: Math.round(label.getBoundingClientRect().height / Number.parseFloat(getComputedStyle(label).lineHeight)), icon: [icon.width, icon.height],
             balancedEdges: Math.abs((content[0].top - box.top) - (box.bottom - content.at(-1).bottom)) <= 0.1,
             iconColor: getComputedStyle(node.querySelector('.presentation-feedback-icon')).color,
             labelColor: getComputedStyle(label).color,
@@ -1415,6 +1463,7 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
           document.body.append(reference); const color = getComputedStyle(reference).backgroundColor; reference.remove(); return color;
         });
         assert.equal(measured.find(card => card.category === 'delay-lock')?.label, label);
+        assert.ok(measured.every(card => card.labelLines === 1), `Short labels keep one line: ${JSON.stringify(measured)}`);
         for (const card of measured) {
           assert.equal(card.width, 112); assert.equal(card.height, 112);
           assert.equal(card.labelFont, '14px'); assert.deepEqual(card.icon, [32, 32]);
@@ -1713,6 +1762,16 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
       // The browser reports the pointer over the target only once or twice, so the
       // roster has to be in its place by then.
       await page.evaluate(async () => { await Promise.allSettled(document.getAnimations().filter(animation => animation.effect?.getTiming().iterations !== Infinity).map(animation => animation.finished)); });
+      const marks = mode ? [1, 0] : await page.evaluate(() => {
+        const editor = state.sessionUserEditor, box = editor.list.getBoundingClientRect();
+        const count = () => editor.list.querySelectorAll('.drop-before,.drop-after').length;
+        editor.beginDrag(editor.list.querySelector('.session-user-badge')); editor.chooseDrop(box.right, box.bottom);
+        const inside = count();
+        editor.list.dispatchEvent(new DragEvent('dragleave', { bubbles: true, relatedTarget: editor.trash }));
+        const outside = count(); editor.finishDrag();
+        return [inside, outside];
+      });
+      assert.deepEqual(marks, [1, 0], 'the insertion mark goes when the pointer leaves the list for the trash');
       await source.locator('.session-user-name').dragTo(first, { targetPosition: { x: 2, y: 18 } });
       assert.equal(await page.evaluate(() => firstMarkerPainted), true, `${mode || 'normal'} first marker is actually painted during HTML dragging ${JSON.stringify(await page.evaluate(() => dragSteps))}`);
       await page.waitForFunction(id => state.sessionUserEditor.entries[0].id === id && !state.sessionUserEditor.busy, sourceId);
@@ -2539,6 +2598,52 @@ test('actual local-library HTTP search counts and renders unique videos across o
   assert.equal(await page.locator('#search-results .search-result-item').count(), 3);
 });
 
+for (const role of ['host', 'remote']) test(`${role} search results follow a language switch, play counts included`, {
+  skip: nativeLimit, timeout: 60000,
+}, async t => {
+  const { page } = await open(t, chromium, role);
+  let items = [3702, 15000, 120000000].map((played_count, index) => ({bvid: `BV0000000000${index}`.slice(0, 12), title: `Song ${index}`, played_count}));
+  await page.route('**/api/gatcha/search?**', route => route.fulfill({json: {ok: true, data: {items, matched_count: items.length, has_more: false}}}));
+  const search = () => page.evaluate(async () => {
+    elements.searchQuery.value = 'Song'; elements.searchForm.requestSubmit();
+    await new Promise(done => setTimeout(done, 400));
+  });
+  const counts = async language => page.evaluate(async language => {
+    setLanguage(language); await new Promise(done => setTimeout(done, 100));
+    return [...elements.searchResults.querySelectorAll('.search-result-plays')].map(node => node.textContent);
+  }, language);
+  await search();
+  assert.deepEqual(await counts('en'), ['3702', '15k', '120M']);
+  assert.deepEqual(await counts('ja'), ['3702', '1.5万', '1.2億']);
+  assert.deepEqual(await counts('zh'), ['3702', '1.5万', '1.2亿']);
+  items = [];
+  await search();
+  const status = () => page.evaluate(() => [elements.searchResults, elements.searchMessage]
+    .map(node => node?.textContent.trim()).filter(Boolean).join());
+  assert.equal(await status(), role === 'host' ? '本地曲库里没有匹配结果。' : '没有匹配结果。');
+  await page.evaluate(() => setLanguage('en'));
+  assert.equal(await status(), role === 'host' ? 'No matching results in the local library.' : 'No matching results.');
+  // A request on its way keeps its busy button; the cards change language once it settles.
+  items = [{bvid: 'BV1xx411c7mD', title: 'Song', url: 'https://www.bilibili.com/video/BV1xx411c7mD', played_count: 3}];
+  await search();
+  const button = () => page.evaluate(() => {
+    const node = elements.searchResults.querySelector('button[data-url]');
+    return [node === window.__pressed, node.disabled, node.textContent];
+  });
+  await page.evaluate(role => {
+    const pending = () => { window.__requests = (window.__requests || 0) + 1; return new Promise(done => { window.__settle = done; }); };
+    if (role === 'host') handleAddByUrl = pending; else addByUrl = pending;
+    window.__pressed = elements.searchResults.querySelector('button[data-url]');
+    __pressed.click(); setLanguage('zh'); __pressed.click();
+    elements.searchResults.querySelector('button[data-url]').click();
+  }, role);
+  assert.deepEqual((await button()).slice(0, 2), [true, true]);
+  assert.equal(await page.evaluate(() => window.__requests), 1);
+  await page.evaluate(() => window.__settle());
+  await page.waitForFunction(() => elements.searchResults.querySelector('button[data-url]') !== window.__pressed);
+  assert.deepEqual(await button(), [false, false, await page.evaluate(key => t(key), role === 'host' ? 'search.add' : 'search.detail')]);
+});
+
 for(const [name,engine] of Object.entries({chromium,webkit}))test(`${name} desktop Settings source options fit translated labels in their visible layout`,{
   skip:nativeLimit,timeout:60000,
 },async t=>{
@@ -2587,6 +2692,49 @@ for(const engine of [chromium,webkit])for(const role of ['host','remote'])test(`
     await page.screenshot({path:path.join(evidence,`toast-${role}-${engine.name()}.png`)});}
   await page.evaluate(()=>setAppMessage('完成'));
   assert.ok((await toast.boundingBox()).width<150,'short notices retain their natural width');
+});
+
+for (const engine of [chromium, webkit]) test(`${engine.name()} failed downloads keep their queue row height and show the whole reason`, {
+  timeout: 60000, skip: nativeLimit,
+}, async t => {
+  const { page } = await open(t, engine, 'host', {}, true);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.locator('#work-rail-queue').click();
+  const rows = (language, requester, cache_message) => page.evaluate(async ([language, requester, cache_message]) => {
+    // A state still on its way must not paint over the rows below.
+    state.eventSource?.close(); fetchState = async () => false; setLanguage(language); render = () => {};
+    const song = (id, extra) => ({ id, display_title: '晴天', requester_name: requester, cache_status: 'queued', ...extra });
+    const paint = async second => {
+      renderPlaylist([song('a'), song('b', second), song('c')], null, state.data.cache_policy);
+      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const row = elements.playlist.querySelectorAll('.song-item')[1], note = row.querySelector('.song-note');
+      const lines = Math.round(note.clientHeight / Number.parseFloat(getComputedStyle(note).lineHeight));
+      return { height: row.offsetHeight, note: note.textContent, lines, hidden: note.scrollHeight - note.clientHeight };
+    };
+    return { pending: await paint({}), failed: await paint({ cache_status: 'failed', cache_message }), ready: await paint({ cache_status: 'ready' }) };
+  }, [language, requester, cache_message]);
+  for (const [language, requester] of [['zh', '小满'], ['en', 'Leo'], ['ja', 'ひなた']]) {
+    const { pending, failed, ready } = await rows(language, requester, '媒体下载失败，请查看诊断或重试');
+    assert.ok(failed.note, language);
+    // Two lines fit the row. A third one, for Japanese or for English in a wide font, may add its last two pixels and no more.
+    assert.ok(failed.height - pending.height <= (failed.lines > 2 ? 2 : 0), `${language} row grew to ${failed.height} with ${failed.lines} lines`);
+    assert.equal(ready.height, pending.height, language);
+    assert.ok(failed.hidden <= 1, `${language} reason cut by ${failed.hidden}px`);
+  }
+  // A long singer name leaves too little beside it: the reason moves below, never out of sight.
+  const { failed } = await rows('ja', 'Alexandra Montgomery-Wellington the Third', '媒体下载失败，请查看诊断或重试');
+  assert.ok(failed.hidden <= 1, `reason cut by ${failed.hidden}px`);
+  // The longest reason of each language is still read whole.
+  const longest = await page.evaluate(() => ['zh', 'en', 'ja'].map(language => {
+    setLanguage(language);
+    const reason = Object.keys(state.translations.zh).filter(key => key === 'cache.refused' || key.startsWith('cache.durl_') || key.startsWith('cache.reason.'))
+      .map(key => t(key, { page: 12, code: 503, count: 3, source: 'DownKyi' })).sort((a, b) => b.length - a.length)[0];
+    renderPlaylist([{ id: `long-${language}`, display_title: '晴天', requester_name: '小满', cache_status: 'failed', cache_message: '缓存失败: media access was forbidden' }], null, state.data.cache_policy);
+    const note = elements.playlist.querySelector('.song-item .song-note');
+    note.textContent = reason;
+    return [language, note.scrollHeight - note.clientHeight <= 1];
+  }));
+  assert.deepEqual(longest, [['zh', true], ['en', true], ['ja', true]]);
 });
 
 for (const engine of [chromium, webkit]) for (const role of ['host', 'remote']) {
@@ -2710,7 +2858,7 @@ for (const engine of [chromium, webkit]) for (const role of ['host', 'remote']) 
         assert.equal(await menu.evaluate(n => document.activeElement === n.querySelector('button:not(:disabled)')), true);
         await skip.evaluate((n, value) => { n.disabled = value; }, wasDisabled);
         await menu.locator('.primary-button').focus();
-        await assertFocusBoundary(menu.locator('.primary-button'));
+        await assertFocusBoundary(menu.locator('.primary-button'), false, '-4px');
         assert.equal(await menu.locator('.primary-button').evaluate(n => {
           const css = getComputedStyle(n);
           return css.outlineColor === css.color && css.outlineColor !== css.backgroundColor;
@@ -2867,7 +3015,7 @@ for (const role of ['host', 'remote']) {
     const { languages } = JSON.parse(readFileSync(path.join(root, 'static/i18n.json'), 'utf8'));
     // Every catalog wording of the retired explanation, in all three languages.
     // Compared case-insensitively: the retired English hint began with "No separate track".
-    const phrases = { zh: '无独立音轨', en: 'no separate track', ja: '独立音声なし' };
+    const phrases = { zh: '无独立音轨', en: 'no separate track', ja: '独立した音声がない' };
     for (const [language, phrase] of Object.entries(phrases)) {
       assert.ok(languages[language]['cache.durl_extract'].toLowerCase().includes(phrase), `${language} catalog still names extraction`);
     }

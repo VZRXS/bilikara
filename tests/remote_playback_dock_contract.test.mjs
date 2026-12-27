@@ -223,6 +223,7 @@ assert.ok(contains("bottom: max(12px, env(safe-area-inset-bottom, 0px))", dock_r
 assert.ok(contains("left: calc(12px + env(safe-area-inset-left, 0px))", dock_rule));
 assert.ok(contains("right: calc(12px + env(safe-area-inset-right, 0px))", dock_rule));
 assert.ok(contains("viewport-fit=cover", this.markup));
+assert.ok(contains("<meta name=\"format-detection\" content=\"telephone=no\" />", this.markup));
 dock_cover_rule = this.styles.match(new RegExp("\\.playback-dock-cover\\s*\\{([^}]*)\\}",""))[1];
 assert.ok(contains("width: 82px", dock_cover_rule));
 assert.ok(contains("height: 46px", dock_cover_rule));

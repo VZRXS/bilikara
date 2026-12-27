@@ -17,9 +17,9 @@ const fn = name => {
 };
 const functions = ['setTextContent', 'setElementAttribute', 'setElementTitle', 'applyStaticI18n',
   'clearCatalogToolContent', 'mountCatalogToolFrame',
-  'syncDiscoverModeSelection', 'ensurePendingReviewView', 'renderPendingReviewView', 'browseEmptyNode', 'renderSearchResultItems',
+  'syncDiscoverModeSelection', 'appendSearchResultCoverFallback', 'ensurePendingReviewView', 'pendingReviewPager', 'renderPendingReviewView', 'browseEmptyNode', 'renderSearchResultItems',
   'renderSearchResultPage', 'androidBrowseEnabled', 'androidBrowseFrame', 'openExpandedRequestWorkspace', 'closeExpandedRequestWorkspace',
-  'ensureBlacklistView', 'renderBlacklistView', 'renderBlacklistItems', 'createBlacklistResultItem', 'renderMaintenanceView'];
+  'browserFailureMessage', 'ensureBlacklistView', 'renderBlacklistView', 'renderBlacklistItems', 'createBlacklistResultItem', 'renderMaintenanceView'];
 
 async function openReview(browser, viewport, language, native, portrait = false) {
   const page = await browser.newPage({viewport, reducedMotion: 'reduce'});
@@ -257,6 +257,7 @@ test('single approval keeps the review page and scroll position, and restores ac
         window.searchResultBvid = item => item.bvid;
         window.developerTagResetSnapshot = item => item;
         window.searchResultCoverUrl = window.searchResultStatusLabel = () => '';
+        window.BilikaraSongDetail = {formatPlayCount: String};
         window.createSearchResultRatingBadge = () => null;
         window.firstSearchResultValue = (_, keys) => keys[0] === 'played_count' ? 123 : 60;
         window.createSearchResultUrlLine = () => document.createElement('span');
@@ -266,7 +267,7 @@ test('single approval keeps the review page and scroll position, and restores ac
           return new Promise((resolve,reject) => { window.complete = resolve; window.fail = reject; });
         };
       });
-      await page.addScriptTag({content:['createSearchResultItem','formatCompactCount','formatSearchDuration',
+      await page.addScriptTag({content:['createSearchResultItem','formatSearchDuration',
         'createDeveloperDeleteButton','createDeveloperTagResetButton','androidBrowseOptions',
         'handleDeveloperTagResetButtonClick','approvePendingReviewEntry','approvePendingReviewItems','removePendingReviewItem'].map(fn).join('\n')});
       await page.evaluate(() => {

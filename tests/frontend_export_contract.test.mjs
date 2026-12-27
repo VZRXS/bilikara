@@ -77,7 +77,7 @@ for (const [name, source] of iterableValues(Object.entries(this.sources))) {
 export_source = (await this.function_source(source, "async function exportHistory", (((name === "host")) ? "function diagnosticBrowserInfo" : "async function submitAddRequest")));
 assert.ok(contains("historyExportGuard.run", export_source));
 assert.ok(contains("await downloadHistoryExport", export_source));
-assert.ok(contains("normalizedErrorMessage", export_source));
+assert.ok(contains("nativeFailureText(error, t(\"history.exportFailed\"))", export_source));
 assert.ok(sourceIndex(export_source, "if (!saved)") < sourceIndex(export_source, "t(\"history.csvDownloadStarted\""));
 download_source = (await this.function_source(source, "async function downloadHistoryExport", "async function exportHistory"));
 assert.ok(contains("async function downloadHistoryExport", download_source));

@@ -95,9 +95,15 @@
     else if (tab.left < left) strip.scrollLeft -= Math.ceil(left - tab.left);
   }
   function syncStripEdges(strip) {
-    const maximum = strip.scrollWidth - strip.clientWidth;
-    strip.toggleAttribute("data-scroll-start", strip.scrollLeft > 1);
-    strip.toggleAttribute("data-scroll-end", maximum - strip.scrollLeft > 1);
+    // An edge fades only where it cuts the first or the last tab. scrollWidth also
+    // counts the row's padding, and the selected block that slides between tabs and
+    // can stand past the row while labels change size. Layout offsets leave out the
+    // entry slide: nothing measures again once it ends.
+    const tabs = Array.from(strip.children).filter(tab => tab.matches("button") && tab.offsetWidth);
+    const first = tabs[0], last = tabs[tabs.length - 1];
+    const left = strip.scrollLeft + (first?.offsetParent === strip ? 0 : strip.offsetLeft + strip.clientLeft);
+    strip.toggleAttribute("data-scroll-start", Boolean(first) && left - first.offsetLeft > 1);
+    strip.toggleAttribute("data-scroll-end", Boolean(last) && last.offsetLeft + last.offsetWidth - left - strip.clientWidth > 1);
   }
   for (const strip of requestStrips) {
     strip.addEventListener("scroll", () => syncStripEdges(strip), {passive: true});
@@ -174,7 +180,9 @@
   const qrIds = ["remote-qr-image", "remote-popover-qr-image", "remote-mini-qr-image", "player-fullscreen-remote-qr-image", "stage-invite-qr-image"];
 
   function retryFailedQr() {
-    let retry = false;
+    // A picture that failed also hides its address, which leaves no failed image to find.
+    let retry = Boolean(state.remoteAccessQrFailure);
+    state.remoteAccessQrFailure = "";
     for (const id of qrIds) {
       const image = byId(id);
       if (!image || !["failed", "missing-source", "invalid-source"].includes(image.dataset.qrState)) continue;
@@ -303,7 +311,7 @@
       else button.removeAttribute("aria-current");
     }
     for (const button of tools.querySelectorAll("[data-android-workspace]")) {
-      button.setAttribute("aria-pressed", String(button.dataset.androidWorkspace === state.activeHostWorkspace));
+      if (button.getAttribute("role") !== "tab") button.setAttribute("aria-pressed", String(button.dataset.androidWorkspace === state.activeHostWorkspace));
     }
     syncRequestTabs();
     syncHostAccountPresentation();
@@ -737,7 +745,7 @@
     if (portrait) syncVisibility();
     saveRoute(true);
   }
-  window.BilikaraHostLayout = {isPortrait: () => portrait, syncVisibility, syncPlayerFieldWidths, workspaceActivated, settingsEmbedded, syncRequestTabs, diagnosticsMarkdown, rememberSubTabs, primarySection: () => page};
+  window.BilikaraHostLayout = {isPortrait: () => portrait, showMy: () => navigate("my"), syncVisibility, syncPlayerFieldWidths, workspaceActivated, settingsEmbedded, syncRequestTabs, diagnosticsMarkdown, rememberSubTabs, primarySection: () => page};
   const fullscreenRemote = byId("android-fullscreen-remote-button");
   fullscreenRemote.addEventListener("click", () => {
     if (!state.playerFullscreenRemotePinned) retryFailedQr();
@@ -752,7 +760,11 @@
   });
   window.addEventListener("bilikara:ios-dock-select", event => {
     const button = dock.querySelectorAll("[data-android-page]")[event.detail?.index];
-    if (root.dataset.hostPlatform === "ios" && portrait && button && !dock.hidden) navigate(button.dataset.androidPage);
+    if (root.dataset.hostPlatform !== "ios" || !portrait || !button || dock.hidden) return;
+    // A tap on the native bar never reaches this page: repeat it on the Web
+    // button, so whatever closes on an outside tap closes here as well.
+    button.dispatchEvent(new PointerEvent("pointerdown", {bubbles: true}));
+    button.click();
   });
   dock.addEventListener("click", (event) => {
     const button = event.target.closest("[data-android-page]");
@@ -785,8 +797,9 @@
     else if (event.key === "End") index = buttons.length - 1;
     else index = (index + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length;
     buttons[index]?.click();
-    const target = requestTabs.hidden
-      ? document.querySelector(".request-subview:not([hidden]) .request-mode-tabs [aria-selected='true']")
+    // A section with its own row of tabs replaces this one; stay on the row shown.
+    const target = sharedRequestTabs.hidden
+      ? requestTabs.querySelector(".request-mode-tabs [aria-selected='true']") || requestTabs.querySelector("[data-request-back]")
       : buttons[index];
     target?.focus();
   }, true);

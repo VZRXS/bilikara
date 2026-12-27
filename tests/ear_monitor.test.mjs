@@ -1668,6 +1668,31 @@ test('Android service stays active while a new song starts with the screen locke
   assert.deepEqual(signals.slice(locked), ['waiting', 'playing'], 'same native ticket throughout the track change');
 });
 
+test('switching on while disconnected asks for a press after reconnecting instead of aligning forever', async t => {
+  const f = fixture(); t.after(() => f.controller.destroy());
+  f.controller.setConnected(false);
+  await f.controller.setEnabled(true); await f.clock.advance(1000);
+  assert.equal(f.models.at(-1).status, 'disconnected');
+  f.controller.setConnected(true); await f.clock.advance(5000);
+  assert.equal(f.models.at(-1).status, 'resume_required');
+  await f.controller.resume(); await f.settle();
+  assert.equal(f.audio.paused, false);
+  assert.equal(f.models.at(-1).status, 'aligned');
+});
+
+test('a connection lost while the press is still unlocking the sound asks for another press', async t => {
+  for (const lose of [f => { f.controller.setConnected(false); f.controller.setConnected(true); },
+    f => f.setSnapshot({ ...snapshot(), state_epoch: 'host-b' })]) {
+    const f = fixture(); t.after(() => f.controller.destroy());
+    const play = f.audio.play; f.audio.play = () => new Promise(() => {});
+    const pending = f.controller.setEnabled(true); await flush();
+    lose(f); await pending; await f.clock.advance(5000);
+    assert.equal(f.models.at(-1).status, 'resume_required');
+    f.audio.play = play; await f.controller.resume(); await f.settle();
+    assert.equal(f.models.at(-1).status, 'aligned');
+  }
+});
+
 test('Android honors the hidden connection grace, then releases its service at expiry', async t => {
   const signals = [];
   const bridge = Object.assign(new EventTarget(), {postMessage: signal => signals.push(signal)});
@@ -2247,6 +2272,31 @@ test('audio 409 enters preparation rather than rejecting the selected track', as
     f.setMediaStatus(200); await f.clock.advance(2000);
     assert.equal(f.controller.getState().status, 'aligned'); assert.equal(f.controller.getState().selectedTrackId, 'p1');
   }
+});
+
+test('a failed poll while preparing waits its turn instead of repeating at once', async t => {
+  const f = fixture(); t.after(() => f.controller.destroy());
+  f.setCatalog({ items: [preparingItem(f)] }); await f.start();
+  f.setResponder(url => url.includes('/tracks') ? Promise.reject(new Error('offline')) : null);
+  // Retries without a wait would keep the clock at one moment for good: past the count no timer runs any more.
+  let timers = 0; const schedule = f.clock.setTimeout; f.clock.setTimeout = (...args) => ++timers > 200 ? 0 : schedule(...args);
+  for (let step = 0; step < 6000 && timers < 200; step += 250) await f.clock.advance(250);
+  assert.ok(timers < 100, `${timers} timers in six seconds`);
+  f.setResponder(null); f.setCatalog(null); await f.clock.advance(6000); await f.settle();
+  assert.equal(f.controller.getState().status, 'aligned');
+});
+
+test('a slow answer about the last song never hides that the next one failed', async t => {
+  const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
+  let answered = 0;
+  f.setResponder((url, options) => options.method !== 'HEAD' ? null : url.includes('/song/') ? new Promise(() => {}) : (answered++, { ok: false, status: 409 }));
+  const fail = async () => { f.audio.error = { code: 2 }; f.audio.dispatchEvent(new Event('error')); await flush(); };
+  await fail();
+  const data = snapshot({ generation: 2, at: f.clock.now() }); data.state_revision = 2;
+  data.current_item.id = 'new'; data.current_item.artifact_set_id = 'b'; data.player_status.item_id = 'new';
+  f.setSnapshot(data); await f.settle();
+  await fail();
+  assert.deepEqual([answered, f.controller.getState().status], [1, 'preparing']);
 });
 
 test('audio 410 reloads the catalog and repeated stale URLs cannot retry forever', async t => {

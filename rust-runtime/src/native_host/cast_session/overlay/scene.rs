@@ -657,7 +657,13 @@ mod tests {
             (Some(status.clone()), None),
             (Some(next(1)), Some(2_000_000)),
             (Some(status), None),
-            (Some(Card::Empty), None),
+            (Some(Card::Empty { address: None }), None),
+            (
+                Some(Card::Empty {
+                    address: Some("http://192.0.2.7:8080/remote".into()),
+                }),
+                None,
+            ),
             (Some(Card::Broken), None),
         ];
         let (mut moving, mut fading, mut standing) = (0, 0, 0);
@@ -665,7 +671,7 @@ mod tests {
             let mut software = Software::new(size);
             let mut texture = vec![0; size.0 as usize * size.1 as usize * 4];
             for (n, (card, remaining)) in segments.iter().enumerate() {
-                let theme = [Theme::Light, Theme::Dark, Theme::Blue][n / 3];
+                let theme = [Theme::Light, Theme::Dark, Theme::Blue][n / 3 % 3];
                 for view in [&pixels, &scenes] {
                     view.begin_segment(card.clone(), *remaining);
                 }

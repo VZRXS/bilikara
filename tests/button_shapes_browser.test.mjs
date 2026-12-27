@@ -20,6 +20,8 @@ const alphaBinary = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY;
 const OTHER_ROLES = [
   // Parts of a segmented control, of the rail or of the dock.
   '[role="tab"]', '.mode-button', '.work-rail-button', '#android-host-dock button', '.android-page-tabs button', '.request-mode-back', '.remote-request-secondary-back',
+  // One level up in a browse path: only the chevron, the word is its accessible name.
+  '.tag-browser-back', '#follow-browse-back', '#favlist-browse-back', '#sources-follow-back',
   // Number steps with the reset beside them, and values that open an editor.
   '[class*="-step-button"]', '[class*="-reset-button"]:not(.cache-data-reset-button)', '[data-volume-step]', '[data-volume-reset]', '[class*="volume-value"]',
   // Round transport controls and icons that carry a countdown or a sign.

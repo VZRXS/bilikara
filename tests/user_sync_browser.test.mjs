@@ -39,7 +39,7 @@ async function checkSuppressionRow(page, prompt) {
         color:style.outlineColor,shadow:style.boxShadow,platform:document.documentElement.dataset.hostPlatform};
     });
     assert.ok(focus.active && focus.visible, language);
-    assert.deepEqual(focus.line, ['solid','1px','-1px'], language);
+    assert.deepEqual(focus.line, ['solid','1px','2px'], language);
     assert.notEqual(focus.color, 'rgba(0, 0, 0, 0)', language);
     assert.doesNotMatch(focus.shadow, /0px 0px 0px 3px/, language);
     await row.getByText(label, {exact:true}).click();
@@ -249,8 +249,8 @@ test('desktop and Android share private sync settings, singer selection and mana
       await go('settings');
       await setting.click();
       await choices.waitFor({state:'visible'});
-      guest.once('dialog', dialog => dialog.accept());
       await choices.selectOption({label:'新名字'});
+      await guest.locator('#duplicate-request-confirm').click();
       const selected = await remote.api('/api/remote/past-names');
       const expected = selected.find(row => row.name === '新名字').requester;
       await guest.waitForFunction(name => state.remoteIdentity.registered && state.remoteIdentity.name === name, expected);

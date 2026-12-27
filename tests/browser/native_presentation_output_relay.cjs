@@ -434,10 +434,12 @@ const commandsByRole = {
         state.data.current_item.cache_message = status;
         publishPresentationOutputState();
       }, status);
-      await controller.waitForFunction(status => {
+      // A failure without a known reason shows the general explanation, never the raw detail.
+      const shown = status === "failed" ? await host.evaluate(() => t("cache.reason.general")) : status;
+      await controller.waitForFunction(({ status, shown }) => {
         const panel = document.querySelector(".presentation-download-status");
-        return panel && (status === "ready" ? panel.hidden : !panel.hidden && panel.textContent.includes(status));
-      }, status);
+        return panel && (status === "ready" ? panel.hidden : !panel.hidden && panel.textContent.includes(shown));
+      }, { status, shown });
       assert.equal(await download.isVisible(), status !== "ready", status);
       assert.equal(await download.locator("progress").isVisible(), false, status);
       assert.deepEqual(await controller.locator('#controller-stage-frame').evaluate(frame => ({

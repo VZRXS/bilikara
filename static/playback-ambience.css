@@ -92,6 +92,36 @@
   box-shadow: 0 -1px 0 var(--line);
 }
 
+/* Phones keep the cover small so the songs after it still fit. */
+@media (orientation: portrait) and (max-width: 600px), (orientation: landscape) and (max-height: 480px) {
+  :root[data-playback-ambience="on"] body:not(.is-presentation-control-host) .player-delay-overlay:not(.is-compact) .player-delay-now-row.has-cover {
+    grid-template-columns: 112px minmax(0, 1fr) auto;
+    column-gap: 14px;
+    padding: 12px;
+    border-radius: 24px;
+  }
+  :root[data-playback-ambience="on"] body:not(.is-presentation-control-host) .player-delay-overlay:not(.is-compact) .player-delay-now-row > .player-delay-cover:not([hidden]) { align-self: center; border-radius: 12px; }
+  :root[data-playback-ambience="on"] body:not(.is-presentation-control-host) .player-delay-overlay:not(.is-compact) .player-delay-now-row.has-cover > .player-delay-play-icon {
+    left: calc(12px + 112px / 2 - 20px);
+    top: calc(50% - 20px);
+    --queue-order-size: 40px;
+  }
+}
+@media (orientation: landscape) and (max-height: 480px) {
+  :root[data-playback-ambience="on"] body:not(.is-presentation-control-host) .player-delay-overlay:not(.is-compact) .player-delay-list-row.has-cover {
+    grid-template-columns: 28px 64px minmax(0, 1fr) minmax(60px, 15%) 48px;
+  }
+}
+@media (orientation: portrait) and (max-width: 600px) {
+  :root[data-playback-ambience="on"] body:not(.is-presentation-control-host) .player-delay-overlay:not(.is-compact) .player-delay-list-row.has-cover {
+    grid-template-columns: auto 72px minmax(0, 1fr) auto;
+    padding: 8px 4px;
+  }
+  :root[data-playback-ambience="on"] body:not(.is-presentation-control-host) .player-delay-overlay:not(.is-compact) .player-delay-list-row.has-cover > .player-delay-cover { grid-area: 1 / 2 / span 2; align-self: center; }
+  :root[data-playback-ambience="on"] body:not(.is-presentation-control-host) .player-delay-overlay:not(.is-compact) .player-delay-list-row.has-cover > .player-delay-song-title { grid-column: 3 / -1; }
+  :root[data-playback-ambience="on"] body:not(.is-presentation-control-host) .player-delay-overlay:not(.is-compact) .player-delay-list-row.has-cover > .player-delay-requester { grid-column: 3; }
+}
+
 /* Covers in up-next rows, both the full screen and the dual-screen console. */
 :root[data-playback-ambience="on"] .player-delay-list-row > .player-delay-cover:not([hidden]) {
   display: block;

@@ -296,7 +296,8 @@
       if (records.length !== ids.length) return;
       const captured = {ids:records.map(row => row.id),version:this.version,filter:this.filter};
       this.confirmation = captured;
-      const names = records.slice(0,3).map(row => row.title.slice(0,80)).join('、') + (records.length > 3 ? '…' : '');
+      const separator = document.documentElement.lang === 'en' ? ', ' : '、';
+      const names = records.slice(0,3).map(row => row.title.slice(0,80)).join(separator) + (records.length > 3 ? '…' : '');
       this.options.confirm(this,captured,this.t(this.source === 'uid' ? 'sources.removeOwnersConfirm' : 'sources.removeFavoritesConfirm',
         {count:captured.ids.length,names}) + '\n' + this.t('sources.removeScope'));
     }

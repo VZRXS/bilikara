@@ -1011,7 +1011,7 @@ function selectedAudioUrlForItem(item) {
   return item.audio_variants.find((variant) => variant.id === item.selected_audio_variant_id)?.audio_url || "";
 }
 function playerDelayOverlay() { return null; }
-function hasPendingSongTransitionOverlayForItem() { return false; }
+function hasPendingSongTransitionOverlayForItem(item) { return currentItemIdFromData(state.pendingSongTransitionOverlayData) === item.id; }
 function captureLocalPlayerPreferences() {}
 function renderEmptyHostPlaybackState() { elements.playerFrame.replaceChildren(); }
 function renderPreparingHostPlaybackState() { elements.playerFrame.replaceChildren(); }
@@ -1135,6 +1135,25 @@ function runReplacement(nextArtifact, nextVariant) {
   };
 }
 
+// A second Next lands on a song that is still downloading while the first one counts down.
+renderPreparingHostPlaybackState = () => elements.playerFrame.replaceChildren();
+function runUncachedNext(pending) {
+  runReplacement("artifact-2", "instrumental");
+  state.manualTransitionHoldGeneration = 7;
+  showSongTransitionOverlayForData(state.data, 7);
+  const shown = hasLocalAdvanceDelayOverlay();
+  const current = { ...item(null, "instrumental"), id: "song-c", item_incarnation_id: "inc-c", video_media_url: "", audio_variants: [] };
+  const nextProgram = { ...program(null, "instrumental"), item_id: "song-c", item_incarnation_id: "inc-c" };
+  state.data = { playback_generation: 12, playback_program: nextProgram, current_item: current, playlist: [] };
+  if (pending) Object.assign(state, { pendingSongTransitionOverlayData: state.data, pendingSongTransitionGeneration: 8,
+    manualTransitionHoldItemId: "song-c", manualTransitionHoldGeneration: 8 });
+  const { kind } = reconcileHostPlaybackSession(current);
+  const result = { shown, kind, frozen: hasLocalAdvanceDelayOverlay(), inFlight: state.localAdvanceInFlight,
+    pending: currentItemIdFromData(state.pendingSongTransitionOverlayData), hold: [state.manualTransitionHoldItemId, state.manualTransitionHoldGeneration] };
+  Object.assign(state, { pendingSongTransitionOverlayData: null, pendingSongTransitionGeneration: 0 });
+  return result;
+}
+
 const originalResume = resumeMountedPlayerAfterOverlay;
 resumeMountedPlayerAfterOverlay = (...args) => {
   const resumed = originalResume(...args);
@@ -1144,8 +1163,13 @@ resumeMountedPlayerAfterOverlay = (...args) => {
 console.log(JSON.stringify({
   artifact: runReplacement("artifact-2", "instrumental"),
   variant: runReplacement("artifact-1", "vocal"),
+  uncached: runUncachedNext(true),
+  recached: runUncachedNext(false),
 }));
 `)));
+assert.deepEqual(result["uncached"], {shown: true, kind: "pending", frozen: false, inFlight: false, pending: "song-c", hold: ["song-c", 8]},
+  "a dead countdown leaves the stage and the new song keeps its own");
+assert.deepEqual(result["recached"], {shown: true, kind: "pending", frozen: false, inFlight: false, pending: "", hold: ["", 0]});
 for (const replacement of iterableValues([result["artifact"], result["variant"]])) {
 assert.deepEqual(replacement["kind"], "mounted");
 assert.deepEqual(replacement["oldRetired"], "retired");

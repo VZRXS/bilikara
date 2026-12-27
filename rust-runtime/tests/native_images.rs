@@ -153,8 +153,8 @@ fn real_export_abi_empty_single_boundary_zip_and_continuing_row_numbers() {
                 pages.push(decode_export(&png, rows));
             }
             assert_ne!(
-                pages[0].crop_bytes(94, 371, 51, 36),
-                pages[1].crop_bytes(94, 371, 51, 36)
+                pages[0].crop_bytes(108, 400, 51, 36),
+                pages[1].crop_bytes(108, 400, 51, 36)
             );
         }
     }
@@ -173,9 +173,9 @@ fn real_export_abi_multilingual_long_fields_and_alternate_rows_stay_in_the_card(
         ),
     );
     let pixels = decode_export(&bytes(&result, "data_base64"), 2);
-    assert_eq!(pixels.rgb(100, 365), [255, 255, 255]);
-    assert_eq!(pixels.rgb(100, 469), [251, 246, 239]);
-    for (x, y, w, h) in [(1280, 371, 225, 42), (158, 371, 492, 79)] {
+    assert_eq!(pixels.rgb(100, 418), [255, 255, 255]);
+    assert_eq!(pixels.rgb(100, 522), [251, 246, 239]);
+    for (x, y, w, h) in [(1344, 400, 148, 36), (172, 400, 500, 36)] {
         let colors: BTreeSet<_> = pixels
             .crop_bytes(x, y, w, h)
             .chunks_exact(3)

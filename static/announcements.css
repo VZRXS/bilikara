@@ -11,7 +11,7 @@
 #announcements-modal .announcement-card:is(:has(> #announcements-content:empty), :where([data-legacy-has~="r12"])) { grid-template-rows: auto auto; }
 #announcements-modal .selection-modal-head { display: flex; justify-content: space-between; gap: 16px; margin: 0; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
 #announcements-close { flex-shrink: 0; }
-#announcements-status { margin: 0; color: var(--accent); font-size: var(--text-help); font-weight: 400; line-height: var(--text-help-line); }
+#announcements-status { margin: 0; color: var(--accent-text); font-size: var(--text-help); font-weight: 400; line-height: var(--text-help-line); }
 #announcements-status:empty { display: none; }
 /* Native classic scrollbars reserve width only when this content overflows. */
 #announcements-content { overflow-y: auto; min-height: 0; overscroll-behavior: contain; scrollbar-gutter: auto; padding-right: 4px; }
@@ -23,13 +23,13 @@
 .announcement-item h3 { font-size: var(--text-body); line-height: var(--text-body-line); margin: 0; }
 .announcement-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: var(--text-caption); line-height: var(--text-caption-line); color: var(--muted); }
 .announcement-kind { border-radius: 999px; padding: 2px 8px; background: var(--btn-secondary-bg); color: var(--muted); }
-.is-active-notice .announcement-kind { color: var(--accent); font-weight: 700; }
+.is-active-notice .announcement-kind { color: var(--accent-text); font-weight: 700; }
 .announcement-detail { margin: 0; }
 .announcement-markdown { font-size: var(--text-passage); line-height: var(--text-passage-line); }
 .announcement-markdown p { white-space: pre-line; margin: 10px 0; }
 .announcement-markdown h4 { font-size: var(--text-body); line-height: var(--text-body-line); margin: 16px 0 6px; }
 .announcement-markdown ul, .announcement-markdown ol { padding-left: 22px; }
-.announcement-markdown a { color: var(--accent); text-decoration: underline; }
+.announcement-markdown a { color: var(--accent-text); text-decoration: underline; }
 .announcement-markdown pre { overflow-x: auto; border-radius: 8px; background: var(--btn-secondary-bg); padding: 12px; }
 .announcement-markdown > :first-child { margin-top: 0; }
 .announcement-markdown > :last-child { margin-bottom: 0; }

@@ -2,6 +2,11 @@
   "use strict";
 
   const nativeFetch = global.fetch.bind(global);
+  // Reading the property throws where the browser refuses storage to the page.
+  // The room then lives in this document alone.
+  let localStorage;
+  try { localStorage = global.localStorage; } catch { /* refused */ }
+  if (!localStorage) localStorage = { length: 0, key: () => null, getItem: () => null, setItem() {}, removeItem() {} };
   const fragment = new URLSearchParams(global.location.hash.slice(1));
   const roomId = fragment.get("room") || "";
   const joinToken = fragment.get("join") || "";
@@ -305,7 +310,7 @@
     const lists = rows.map(([name, value]) => {
       const [label, text] = labels[name] || ["internetRemote.sourceList", "来源目录"];
       return `${translatedCopy(label, text)} ${value.shown}/${value.total}`;
-    }).join("、");
+    }).join(document.documentElement?.lang === "en" ? ", " : "、");
     notifyOperation(translatedCopy(key, fallback).replaceAll("{lists}", lists)
       .replaceAll("{shown}", String(rows[0][1].shown)).replaceAll("{total}", String(rows[0][1].total)), false);
   }
@@ -314,7 +319,8 @@
     const raw = state.connectionMessage;
     const key = Object.hasOwn(connectionMessageKeys, raw) ? connectionMessageKeys[raw] : lowLevel?.errorCopyKey?.(raw);
     const message = raw === "remote.waitingHost" ? translatedCopy(raw, "正在等待 Host 恢复…（已等待 {n} 分钟）")
-      .replace("{n}", String(Math.floor((Date.now() - recoveryStartedAt) / 60_000))) : key ? translatedCopy(key, raw) : raw;
+      .replace("{n}", String(Math.floor((Date.now() - recoveryStartedAt) / 60_000))) : key ? translatedCopy(key, raw)
+        : global.BilikaraPartSelector?.hostMessage?.(raw) || raw;
     const reason = state.overlay?.querySelector?.("[data-room-error]");
     if (reason) {
       reason.hidden = !state.connectionIsError;
@@ -336,7 +342,8 @@
       }
     }
     if (message) global.dispatchEvent(new CustomEvent("remote-connection-message", {
-      detail: { message, isError: state.connectionIsError, recovering: recoveryStartedAt !== null || autoRetryStopped },
+      detail: { message, isError: state.connectionIsError, recovering: recoveryStartedAt !== null || autoRetryStopped,
+        firstJoin: !hasBeenReady },
     }));
     if (state.connectButton) {
       const busy = state.connectButton.hasAttribute("aria-busy") && !state.connectionIsError;
@@ -380,7 +387,7 @@
         <h2 id="internet-join-title" data-i18n="internetRemote.joinTitle">连接 bilikara 房间</h2>
         <p class="remote-identity-description" data-i18n="remoteIdentity.registerDescription">首次使用须填写用户名，登记后本设备将始终使用该身份点歌。</p>
         <form class="remote-identity-form">
-          <input id="internet-join-identity" name="identity" type="text" maxlength="24" autocomplete="nickname" aria-label="用户名" data-i18n-aria-label="remoteIdentity.inputLabel" data-i18n-placeholder="remoteIdentity.inputPlaceholder" placeholder="输入用户名" required>
+          <input id="internet-join-identity" name="identity" type="text" maxlength="24" autocomplete="nickname" autocorrect="off" spellcheck="false" aria-label="用户名" data-i18n-aria-label="remoteIdentity.inputLabel" data-i18n-placeholder="remoteIdentity.inputPlaceholder" placeholder="输入用户名" required>
           <input id="internet-join-password" name="password" type="password" minlength="4" maxlength="32" autocomplete="current-password" aria-label="房间密码" data-i18n-aria-label="internetRemote.password" data-i18n-placeholder="internetRemote.passwordPlaceholder" placeholder="输入房间密码" required>
           <div class="remote-identity-actions"><button type="submit" class="primary-button" data-i18n="internetRemote.connect">连接</button></div>
         </form>
@@ -543,6 +550,7 @@
     if (!/^[A-Za-z0-9_-]{27}$/u.test(roomId) || !/^[A-Za-z0-9_-]{43}$/u.test(joinToken)) {
       setConnectionStatus("房间链接无效，请重新扫描 Host 二维码。", true);
       state.connectButton.disabled = true;
+      showDeadEnd(true);
       return;
     }
     joining = true;
@@ -1227,6 +1235,9 @@
         item_id: current.id,
         playback_generation: Number(remoteState.playback_generation || 0),
         is_paused: !status.playing,
+        // The room sends no phase. A song that plays, or stopped part of the way,
+        // has loaded, which is what restarting from the beginning needs to know.
+        ...(Number(status.duration_seconds || 0) > 0 && (status.playing || Number(status.position_seconds || 0) > 0) ? { observed_phase: status.playing ? "playing" : "paused" } : {}),
         current_time: Number(status.position_seconds || 0),
         duration: Number(status.duration_seconds || 0),
         updated_at: Date.now() / 1000,
@@ -1239,6 +1250,13 @@
 
   function identitySessionId() {
     return `internet-${roomId}-${state.remoteState?.state_epoch || ""}-${state.remoteState?.session_generation || 0}`;
+  }
+
+  // The reconnect form keeps following the name in use until it is edited.
+  function followIdentity(previous) {
+    if (state.identityInput && state.identity && String(state.identityInput.value).trim() === previous) {
+      state.identityInput.value = state.identity;
+    }
   }
 
   function rememberIdentity() {
@@ -1292,11 +1310,13 @@
     };
     if (state.identityUserId && state.remoteState.session_user_edit_version >= 1) {
       const user = state.remoteState.session_user_entries?.find(user => user.id === state.identityUserId);
+      const previous = state.identity;
       if (user) state.identity = user.name;
       else {
         state.identity = ""; state.identityUserId = "";
         localStorage.removeItem(identityUserStorageKey);
       }
+      followIdentity(previous);
       localStorage.setItem(identityStorageKey, state.identity);
     }
     if (!notifyListeners) return;
@@ -1352,7 +1372,7 @@
       return `youtube:${youtubeId}`;
     }
     const match = text.match(/(BV[0-9A-Za-z]{10})/u);
-    if (!match) throw new Error("请输入 BV 号、Bilibili 视频链接或 YouTube 链接");
+    if (!match) throw new Error("请输入 BV 号、包含 BV 号的 Bilibili 链接或 YouTube 链接；公网版不支持 av 号和 b23.tv 短链接");
     let page = Number(selectedPage || 0);
     if (!page) {
       try { page = Number(new URL(text).searchParams.get("p") || 1); } catch { page = 1; }
@@ -1379,6 +1399,11 @@
       return nativeFetch(input, init);
     }
     if(init.signal?.aborted)throw Object.assign(new Error("Request canceled"),{name:"AbortError"});
+    // A playback command means the moment it was pressed. Held until the room
+    // returns, or sent before its state has, it would reach another song.
+    if (hasBeenReady && !state.sessionReady && url.pathname.startsWith("/api/player/") && String(init.method || "GET").toUpperCase() === "POST") {
+      return jsonResponse({ ok: false, code: "remote_disconnected", error: translatedCopy("internetRemote.notConnected", "尚未连接 Host") }, 503);
+    }
     if (!state.authorized) {
       if(!init.signal)await ready();
       else await new Promise((resolve,reject)=>{
@@ -1497,8 +1522,9 @@
         const requestedName = String(body.name || "").trim();
         const rename = url.pathname.endsWith("/rename");
         if (rename && !(state.remoteState?.session_user_edit_version >= 1)) {
-          return jsonResponse({ ok: false, code: "session_user_edit_unavailable", error: "此 Host 尚不支持保留点歌记录的改名，请先更新 Host。" }, 409);
+          return jsonResponse({ ok: false, code: "session_user_edit_unavailable", error: "这台 Host 的版本还不能改名，请先更新 Host" }, 409);
         }
+        const previousIdentity = state.identity;
         response = await request(rename ? "session.rename" : "session.set_identity", rename ? {
           name: requestedName, user_id: body.user_id || state.identityUserId,
           expected_name: body.expected_name || state.identity,
@@ -1511,6 +1537,7 @@
         state.identity = user?.name || String(response.data?.name || requestedName).trim();
         state.identityUserId = user?.id || userId;
         if (state.remoteState?.session_user_edit_version >= 1 && !user) { state.identity = ""; state.identityUserId = ""; }
+        followIdentity(previousIdentity);
         rememberIdentity();
         return jsonResponse({ ok: true, data: { registered: Boolean(state.identity), name: state.identity, user_id: state.identityUserId, session_id: identitySessionId() } });
       }
@@ -1709,6 +1736,16 @@
     }
   }
 
+  // This link can never work again: only a new code helps, so offer just that.
+  function showDeadEnd(ended) {
+    const { overlay } = state, page = global.document;
+    overlay?.toggleAttribute?.("data-dead-end", ended);
+    // The field or button that had the keyboard is gone with the form.
+    if (ended && (page?.activeElement === page?.body || overlay?.contains?.(page.activeElement))) {
+      overlay?.querySelector?.(".android-room-actions > .ghost-button:nth-child(2)")?.focus?.({preventScroll: true});
+    }
+  }
+
   function fail(error) {
     clearForegroundWindow();
     autoRetryStopped = true;
@@ -1733,7 +1770,9 @@
     reportJoinLayer();
     state.connectButton && (state.connectButton.disabled = false);
     state.connectButton?.removeAttribute("aria-busy");
+    // The first failure in a browser adds the button for a new scan.
     setConnectionStatus(configurationMessage || String(error?.message || error || "连接失败"), true);
+    showDeadEnd(code === "room_expired");
     global.dispatchEvent(new Event("remote-connection-failed"));
   }
 
@@ -1887,6 +1926,8 @@
     } else armJoinDeadline();
   });
   document.documentElement.dataset.remoteTransport = "internet-pending";
+  // The room carries BV and YouTube IDs only.
+  document.getElementById?.("url-input")?.setAttribute("data-i18n-placeholder", "internetRemote.urlPlaceholder");
   global.fetch = fetchInternet;
   global.EventSource = InternetStateSource;
   // Read-only sharing of the invitation already supplied to this client.

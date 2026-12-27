@@ -22,6 +22,30 @@ internal object RemoteBuiltin {
     else -> 0xFFF7F2EA.toInt()
   }
 
+  // The page's floating panel over that background, and its text (--ink).
+  fun panel(theme: String?) = when (theme) {
+    "dark" -> 0xFF1E1A17.toInt()
+    "blue" -> 0xFF111928.toInt()
+    else -> 0xFFFFFAF4.toInt()
+  }
+  fun ink(theme: String?) = when (theme) {
+    "dark" -> 0xFFF6F1EB.toInt()
+    "blue" -> 0xFFF0F4F8.toInt()
+    else -> 0xFF1D1A18.toInt()
+  }
+
+  // Native text, dialogs and system bar icons on that background: the App theme
+  // decides, never the system's dark mode.
+  fun night(theme: String?) = theme == "dark" || theme == "blue"
+
+  // The page's --primary-action-bg / --primary-action-color pair per theme.
+  fun primary(theme: String?) = when (theme) {
+    "dark" -> 0xFFB24733.toInt()
+    "blue" -> 0xFF00D2FF.toInt()
+    else -> 0xFFD05A3F.toInt()
+  }
+  fun onPrimary(theme: String?) = if (theme == "blue") 0xFF071C2A.toInt() else 0xFFFFFFFF.toInt()
+
   fun theme(raw: String?) = raw?.takeIf { it in themes }
   fun language(raw: String?) = raw?.takeIf { it in languages }
 

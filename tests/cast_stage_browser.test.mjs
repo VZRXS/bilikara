@@ -50,6 +50,7 @@ async function audience(browser) {
       scene: {generation: 42, language: 'zh', ...scene, overlay: scene.overlay
         && {...scene.overlay, deadline: Date.now() + 60_000, durationMs: 60_000}},
       clock: {}, language: 'zh', incomingRequest: later(extra.toast) || null,
+      remoteAccess: extra.remoteAccess,
       actionFeedback: feedback.length ? {...feedback.at(-1), entries: feedback} : null,
     }, {senderId: 'host', sequence, sentAt: Date.now()}));
   }, {scene, extra, sequence: ++sequence});
@@ -66,8 +67,9 @@ const sources = theme => {
   return {
     ink: ['.player-delay-song-title', 'color', '--ink'],
     muted: ['.player-delay-requester', 'color', '--muted'],
-    accent: ['.presentation-feedback-value', 'color', '--accent'],
+    accent: ['.presentation-download-status progress', 'accentColor', '--accent'],
     accent_text: ['.player-delay-section-title', 'color', '--accent-text'],
+    feedback_value: ['.presentation-feedback-value', 'color', '--accent-text'],
     line: ['.presentation-feedback-card', 'border', '--modal-card-border'],
     surface: ['.presentation-feedback-card', 'backgroundColor', '--modal-card-bg'],
     toast: ['.fullscreen-request-toast', 'backgroundColor', '--fullscreen-toast-bg'],
@@ -136,7 +138,8 @@ function measure() {
   const halo = value => shadows(value).find(s => s.spread)?.color ?? null;
   const theme = {
     ink: rgba(css('.player-delay-song-title').color), muted: rgba(css('.player-delay-requester').color),
-    accent: rgba(css('.presentation-feedback-value').color), accent_text: rgba(css('.player-delay-section-title').color),
+    accent: rgba(css('.presentation-download-status progress').accentColor), accent_text: rgba(css('.player-delay-section-title').color),
+    feedback_value: rgba(css('.presentation-feedback-value').color),
     line: rgba(css('.presentation-feedback-card').borderTopColor), surface: rgba(css('.presentation-feedback-card').backgroundColor),
     toast: rgba(css('.fullscreen-request-toast').backgroundColor), toast_border: rgba(css('.fullscreen-request-toast').borderTopColor),
     toast_label: rgba(css('.fullscreen-request-toast-label').backgroundColor), toast_label_ink: rgba(css('.fullscreen-request-toast-label').color),
@@ -203,6 +206,16 @@ function status() {
     bar: box('.presentation-download-status progress'), empty: type('.presentation-output-empty p'), empty_ink: css('.presentation-output-empty p').color,
     empty_background: css('.presentation-output-empty').backgroundImage};
 }
+/** Nothing to play: the Remote's QR beside what to do with it. */
+function invite() {
+  const css = selector => getComputedStyle(document.querySelector(`.presentation-idle-invite ${selector}`));
+  const type = selector => { const s = css(selector); return [Math.round(parseFloat(s.fontSize) * 1000) / 1000, Number(s.fontWeight), Math.round(parseFloat(s.lineHeight) * 1000) / 1000]; };
+  const code = css('.presentation-idle-qr'), image = css('.presentation-idle-qr > img');
+  return {code: parseFloat(code.width), margin: Math.round((1 - parseFloat(image.width) / parseFloat(code.width)) * 50), radius: code.borderRadius,
+    wide: Math.round(parseFloat(css('> div').maxWidth) / innerWidth * 100) / 100, gaps: [getComputedStyle(document.querySelector('.presentation-idle-invite')).columnGap, css('> div').rowGap].map(v => Math.round(parseFloat(v) * 100) / 100),
+    title: type('strong'), hint: type('span:not(.presentation-idle-qr)'), url: type('b'), inks: {title: css('strong').color, hint: css('div > span').color, url: css('b').color},
+    words: [...document.querySelectorAll('.presentation-idle-invite div > *')].map(node => node.textContent)};
+}
 function alert() {
   const node = document.querySelector('.presentation-output-error'), s = getComputedStyle(node), box = node.getBoundingClientRect();
   const width = parseFloat(s.lineHeight);
@@ -210,10 +223,17 @@ function alert() {
     alert_shape: [s.borderRadius, s.padding, s.maxWidth, s.textAlign], alert_text: [parseFloat(s.fontSize), Number(s.fontWeight), Number.isNaN(width) ? null : width]};
 }
 
+const luminance = rgb => rgb.slice(0, 3).map(v => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+  .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+function contrast(a, b) {
+  const [high, low] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (high + 0.05) / (low + 0.05);
+}
+
 async function pageStage(browser) {
   const page = await audience(browser);
   const row = (title, cacheStatus) => ({title, requester: 'A', duration: '4:21', cacheStatus});
-  const result = {viewport, themes: {}, tokens: {}, lengths: null, status: null};
+  const result = {viewport, themes: {}, tokens: {}, lengths: null, status: null, invite: null};
   for (const theme of ['light', 'dark', 'blue']) {
     await page.send({theme, currentItemIdentity: 'song', overlay: {visible: true, heading: '即将播放', ...row('曲', 'ready'), queueHeading: '后续',
       rows: [row('一', 'pending'), row('二', 'ready'), row('三', 'failed'), row('四', ''), row('五', '')], totalText: '共 5 首'}},
@@ -227,6 +247,8 @@ async function pageStage(browser) {
     assert.deepEqual(Object.keys(colors).sort(), Object.keys(sources(theme)).sort(), 'every color names its source');
     result.themes[theme] = colors;
     result.tokens[theme] = Object.fromEntries(Object.entries(sources(theme)).map(([key, [, , token]]) => [key, token]));
+    const ratio = contrast(colors.feedback_value, colors.surface);
+    assert.ok(ratio >= 4.5, `${theme}: an operation value reads on its card (${ratio.toFixed(2)}:1)`);
     if (result.lengths) assert.deepEqual(lengths, result.lengths, `${theme}: a theme must not move anything`);
     result.lengths = lengths;
   }
@@ -234,6 +256,9 @@ async function pageStage(browser) {
     displayMetadata: {cacheStatus: 'downloading', cacheDetail: '缓存中 42%', cacheProgress: 42}});
   await page.waitForFunction(() => document.querySelector('.presentation-download-status:not([hidden])'));
   result.status = await page.evaluate(status);
+  await page.send({theme: 'light'}, {remoteAccess: {preferred_url: 'http://192.0.2.7:8080/remote'}});
+  await page.waitForFunction(() => document.querySelector('.presentation-idle-invite')?.checkVisibility());
+  result.invite = await page.evaluate(invite);
   // A video that cannot be loaded: its frame stays black under one line.
   await page.send({theme: 'light', currentItemIdentity: 'song', title: '曲', videoUrl: `${origin}/broken.mp4`});
   await page.waitForFunction(() => document.querySelector('.presentation-output-error:not(.hidden)'));
@@ -249,6 +274,25 @@ test('the cast stage fixture is what the real Audience page computes', {timeout:
   if (process.env.CAST_STAGE_UPDATE) await writeFile(fixture, `${JSON.stringify(page, null, 1)}\n`);
   assert.deepEqual(page, JSON.parse(await readFile(fixture, 'utf8')),
     'the page changed: update the renderer (overlay/theme.rs, stage.rs) and this fixture together');
+});
+
+test('the up-next countdown stays clear of the Audience corner button at every window size', {timeout: 60_000}, async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await audience(browser);
+  const row = {title: '曲', requester: 'A', duration: '4:21', cacheStatus: 'ready'};
+  await page.send({theme: 'dark', currentItemIdentity: 'song', overlay: {visible: true, heading: '即将播放', ...row, queueHeading: '后续', rows: [row, row], totalText: '共 2 首'}});
+  await page.waitForFunction(() => document.querySelector('.player-delay-countdown')?.checkVisibility());
+  for (const [width, height] of [[480, 640], [640, 480], [800, 600], [1024, 768], [1080, 1920], [1240, 700], [1280, 720], [1920, 1080]]) {
+    await page.setViewportSize({width, height});
+    const {overlap, button, count} = await page.evaluate(() => {
+      const box = selector => { const {left, top, right, bottom} = document.querySelector(selector).getBoundingClientRect(); return {left, top, right, bottom}; };
+      const button = box('#controller-exit'), count = box('.player-delay-countdown');
+      return {button, count, overlap: Math.min(button.right, count.right) > Math.max(button.left, count.left) + 1
+        && Math.min(button.bottom, count.bottom) > Math.max(button.top, count.top) + 1};
+    });
+    assert.ok(!overlap, `${width}x${height}: ${JSON.stringify({button, count})}`);
+  }
 });
 
 test('the list shows as many songs as fit, whole, and titles of two lines keep their distance', {timeout: 60_000}, async t => {
@@ -274,4 +318,19 @@ test('the list shows as many songs as fit, whole, and titles of two lines keep t
     assert.ok(seen.list.bottom <= seen.total.y, detail);
   }
   await page.close();
+});
+
+// The Host repeats its state every 250 ms; the reason for a black display went with the next one.
+test('a video that fails on the Audience says so until another song takes its place', {timeout: 60_000}, async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await audience(browser), error = page.locator('#controller-error');
+  const song = {theme: 'dark', title: '曲', currentItemIdentity: 'broken', videoUrl: '/media/missing.mp4'};
+  await page.send(song);
+  await error.waitFor();
+  for (let repeat = 0; repeat < 4; repeat++) await page.send(song);
+  const words = JSON.parse(await readFile(new URL('i18n.json', root), 'utf8')).languages.zh;
+  assert.equal(await error.textContent(), words['controller.outputVideoFailed']);
+  await page.send({...song, currentItemIdentity: 'next', videoUrl: ''});
+  await error.waitFor({state: 'hidden'});
 });

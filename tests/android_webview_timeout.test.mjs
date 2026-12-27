@@ -63,7 +63,7 @@ function fixture(kind) {
   vm.runInContext(kind === 'state'
     ? slice(app, 'async function fetchHostApi(', 'async function apiPost(') + slice(app, 'async function fetchState(', 'function renderSignatureForData')
     : slice(room, 'function diagnosticError(', 'function pageOriginClass')
-      + slice(room, 'async function startRoom()', 'function expireRoom'), context);
+      + slice(room, 'async function drawRoomQr()', 'function expireRoom'), context);
   return { state, signals, events, timers, context, clearRoom,
     mode(value) { mode = value; },
     run: () => context[kind === 'state' ? 'fetchState' : 'startRoom'](),

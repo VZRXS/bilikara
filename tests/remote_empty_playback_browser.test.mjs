@@ -69,5 +69,44 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} empty Remote doc
   await verify();
   await page.keyboard.press('Escape'); await sheet.waitFor({state:'hidden'});
   await dock.focus(); await page.keyboard.press('Enter'); await sheet.waitFor({state:'visible'});
+  await page.keyboard.press('Escape'); await sheet.waitFor({state:'hidden'});
+  // Keyboard focus scrolls a control clear of the fixed dock, never behind it.
+  await page.setViewportSize({width:393, height:420});
+  const stops = [];
+  for (let index = 0; index < 40; index++) {
+    await page.keyboard.press('Tab');
+    const stop = await page.evaluate(async () => {
+      for (let y = -1; y !== scrollY;) { y = scrollY; await new Promise(done => setTimeout(done, 60)); }
+      const node = document.activeElement, bar = document.getElementById('playback-dock');
+      if (node === document.body) return null;
+      return {name:node.id || node.className, inDock:bar.contains(node) || node === bar,
+        bottom:node.getBoundingClientRect().bottom, top:bar.getBoundingClientRect().top, y:scrollY};
+    });
+    if (stop) stops.push(stop);
+  }
+  assert.ok(stops.some(stop => stop.y > 0), 'the short page scrolls: ' + JSON.stringify(stops));
+  assert.deepEqual(stops.filter(stop => !stop.inDock && stop.bottom > stop.top), []);
+  // The dock is as wide as the cards, on a phone and in a wide window.
+  for (const width of [360, 393, 700, 721, 744, 768, 1180, 1440]) {
+    await page.setViewportSize({width, height:844});
+    const edges = await page.evaluate(() => ['.playback-dock', '.request-panel, .queue-panel'].map(name => {
+      const boxes = [...document.querySelectorAll(name)].map(node => node.getBoundingClientRect());
+      return [Math.min(...boxes.map(box => box.left)), Math.max(...boxes.map(box => box.right))];
+    }));
+    const [[left, right], [cardLeft, cardRight]] = edges;
+    const past = [cardLeft - left, right - cardRight];
+    assert.ok(past.every(gap => Math.abs(gap) < 1), `${width}: ${JSON.stringify(edges)}`);
+  }
+  // Held sideways a phone shows the queue beside Request over a low dock, with messages just above it.
+  for (const [width, height, beside] of [[844,390,true],[932,430,true],[1180,820,true],[390,844,false],[720,360,false]]) {
+    await page.setViewportSize({width, height});
+    const view = await page.evaluate(() => {
+      const box = name => document.querySelector(name).getBoundingClientRect(), request = box('.request-panel'), queue = box('.queue-panel');
+      const dock = box('.playback-dock'), toast = parseFloat(getComputedStyle(document.querySelector('.app-toast')).bottom);
+      return {beside: queue.left >= request.right && Math.abs(queue.top - request.top) < 1, dock: dock.height,
+        message: Math.round(innerHeight - toast - dock.top), overflow: document.documentElement.scrollWidth - innerWidth};
+    });
+    assert.deepEqual(view, {beside, dock: beside && height < 480 ? 48 : 68, message: -12, overflow: 0}, `${width}x${height}`);
+  }
   assert.deepEqual(errors, []); assert.deepEqual(commands, []);
 });

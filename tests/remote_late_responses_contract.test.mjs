@@ -45,7 +45,8 @@ function selectedRequesterName() { return 'fixture'; }
 function setFormMessage() {}
 function t() { return ''; }
 const avDelayRequestTimeoutMs = 10000;
-const window = {confirm:()=>true};
+const window = {};
+const confirmRemoteAction = () => true;
 function render() { renders++; }
 class Button {
   constructor(action='remove', id='song') { this.disabled=false; this.dataset={action,id}; this.attributes={}; }
@@ -131,6 +132,7 @@ for (const change of ['revision','epoch']) {
     const old = snapshot('old-'+change+action,5,80,[{id:'song'}]);
     state.data=old;
     const pending = action==='drag' ? reorderQueue('song',0) : handleQueueAction(action,'song','i',new Button(action));
+    await null; // the page's own confirmation answers first
     const latest = snapshot(change==='epoch' ? 'new-'+action : old.state_epoch,change==='epoch' ? 1 : 6,90,[]);
     assert.equal(applyStateSnapshot(latest),true);
     resolvePost(old);
@@ -149,6 +151,7 @@ for (const fails of [false,true]) {
     state.data=snapshot('busy',5);
     const button=new Button(action), before=posts;
     const pending=handleQueueAction(action,'song','i',button);
+    await null; // the page's own confirmation answers first
     assert.equal(button.disabled,true);
     assert.equal(button.getAttribute('aria-busy'),'true');
     await handleQueueAction(action,'song','i',button);
@@ -167,26 +170,28 @@ for (const fails of [false,true]) {
     }
     assert.equal(pendingQueueActions.size,0);
     const next=handleQueueAction(action,'song','i',button);
+    await null; // the page's own confirmation answers first
     assert.equal(posts,before+2);
     resolvePost(state.data);await next;
   }
 }
 `));
 },
-async test_resort_guards_repeated_activation_and_restores_original_disabled_state() {
+async test_resort_guards_repeated_activation_and_follows_the_latest_queue() {
 (await this.run_handler(`
 for (const fails of [false,true]) {
-  for (const disabled of [false,true]) {
-    state.data=snapshot('resort',5);
-    const button=elements.resortPlaylistButton=new Button();button.disabled=disabled;
+  for (const emptied of [false,true]) {
+    state.data=snapshot('resort',5,80,[{id:'song'}]);
+    const button=elements.resortPlaylistButton=new Button();
     const before=posts, pending=resortPlaylistByCycle();
     assert.equal(button.disabled,true);
     assert.equal(button.getAttribute('aria-busy'),'true');
     await resortPlaylistByCycle();await resortPlaylistByCycle();
     assert.equal(posts,before+1);
+    if(emptied) state.data=snapshot('resort',6);
     if(fails) rejectPost(new Error('request failed')); else resolvePost(state.data);
     if(fails) await assert.rejects(pending);else await pending;
-    assert.equal(button.disabled,disabled);
+    assert.equal(button.disabled,emptied);
     assert.equal(button.getAttribute('aria-busy'),null);
     assert.equal(state.resortingPlaylist,false);
   }
@@ -198,7 +203,7 @@ test("RemoteLateResponseTest.test_delayed_resort_and_add_cannot_replace_newer_ss
 test("RemoteLateResponseTest.test_bare_av_decision_only_applies_if_request_snapshot_is_still_current", async () => { const instance = Object.create(RemoteLateResponseTest); await instance.test_bare_av_decision_only_applies_if_request_snapshot_is_still_current(); });
 test("RemoteLateResponseTest.test_queue_actions_and_drag_reject_late_snapshots_across_revision_and_epoch", async () => { const instance = Object.create(RemoteLateResponseTest); await instance.test_queue_actions_and_drag_reject_late_snapshots_across_revision_and_epoch(); });
 test("RemoteLateResponseTest.test_queue_busy_survives_button_replacement_and_clears_after_success_or_failure", async () => { const instance = Object.create(RemoteLateResponseTest); await instance.test_queue_busy_survives_button_replacement_and_clears_after_success_or_failure(); });
-test("RemoteLateResponseTest.test_resort_guards_repeated_activation_and_restores_original_disabled_state", async () => { const instance = Object.create(RemoteLateResponseTest); await instance.test_resort_guards_repeated_activation_and_restores_original_disabled_state(); });
+test("RemoteLateResponseTest.test_resort_guards_repeated_activation_and_follows_the_latest_queue", async () => { const instance = Object.create(RemoteLateResponseTest); await instance.test_resort_guards_repeated_activation_and_follows_the_latest_queue(); });
 
 test('the Remote marks the score nobody gave, and leaves it to others after a rating or in a public room', async () => {
   const source = readFileSync(path.join(ROOT, 'static/remote.js'), 'utf8');

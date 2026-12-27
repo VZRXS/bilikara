@@ -82,7 +82,7 @@ const t = key => require("./static/i18n.json").languages.en[key];
 function searchResultCoverUrl(item) { return String(item?.cover_url || ""); }
 function formatSearchDuration() { return ""; }
 function firstSearchResultValue() { return ""; }
-function formatCompactCount() { return ""; }
+const window = { BilikaraSongDetail: { formatPlayCount() { return ""; } } };
 function createSearchResultRatingBadge() { return null; }
 function searchResultStatusLabel() { return ""; }
 ` + String(this.cover_source) + `

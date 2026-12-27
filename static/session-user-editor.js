@@ -88,6 +88,10 @@
       }, { capture: true });
       list.addEventListener("dragstart", event => this.dragStart(event));
       list.addEventListener("dragover", event => this.dragOver(event));
+      // Over the trash or outside, the insertion mark would name a second target.
+      list.addEventListener("dragleave", event => {
+        if (!list.contains(event.relatedTarget)) this.clearIndicators();
+      });
       list.addEventListener("drop", event => this.drop(event));
       list.addEventListener("dragend", () => this.finishDrag());
       this.trashSlot.addEventListener("dragover", event => {
@@ -122,11 +126,6 @@
         // Only a canceled touch/pen gesture should cancel our pointer drag.
         if (this.pointer?.id === event.pointerId) this.finishDrag();
       });
-      document.addEventListener("keydown", event => {
-        if (event.key === "Escape" && !this.busy) {
-          this.closeEditor(); this.setMode(""); this.finishDrag();
-        }
-      });
       document.addEventListener("pointerdown", event => {
         if (this.pointer && event.pointerId !== this.pointer.id && event.pointerType !== "mouse") this.finishDrag();
         if (this.editor && !this.busy && !this.editor.node.contains(event.target) && !event.target.closest(".session-user-badge")) this.closeEditor();
@@ -134,6 +133,20 @@
       global.addEventListener("blur", () => this.finishDrag());
       global.addEventListener("resize", () => { this.finishDrag(); this.positionEditor(); });
       list.addEventListener("scroll", () => this.positionEditor(), { passive: true });
+    }
+
+    // One layer per press, before the tool sheet around the list; an open menu
+    // or dialog has already taken its own.
+    handleEscape() {
+      if (this.busy || !this.stage.getClientRects().length || this.stage.closest("[inert]")) return false;
+      const mode = this.mode;
+      if (this.pointer || this.drag) this.finishDrag();
+      else if (this.editor) this.closeEditor();
+      else if (mode) {
+        this.setMode("");
+        this.footer.querySelector(`[data-mode="${mode}"]`).focus({ preventScroll: true });
+      } else return false;
+      return true;
     }
 
     setMode(mode) {
@@ -164,6 +177,8 @@
       if (signature !== this.signature) {
         this.signature = signature;
         const scrollTop = this.list.scrollTop;
+        const focused = this.list.contains(document.activeElement) ? document.activeElement : null;
+        const held = focused?.closest(".session-user-badge"), place = held?.dataset.index;
         const badges = new Map([...this.list.querySelectorAll(".session-user-badge")].map(node => [node.dataset.userId, node]));
         for (const node of [...this.list.children]) if (!ids.has(node.dataset.userId)) node.remove();
         for (const [index, user] of entries.entries()) {
@@ -198,6 +213,11 @@
           this.list.append(empty);
         }
         this.list.scrollTop = scrollTop;
+        // Moving a tag's node drops its focus; the keyboard goes on with it.
+        if (focused?.isConnected) {
+          if (document.activeElement !== focused) focused.focus({ preventScroll: true });
+          if (held?.dataset.index !== place) held?.scrollIntoView({ block: "nearest" });
+        }
       }
       this.sync(); this.positionEditor();
     }
@@ -297,7 +317,7 @@
       const node = document.createElement("form");
       node.className = "session-user-rename-panel";
       node.setAttribute("role", "dialog"); node.setAttribute("aria-label", this.t("remoteIdentity.renameTitle"));
-      node.innerHTML = `<div class="session-user-rename-head"><label class="session-user-rename-label"></label><button type="button" class="banner-close">${icon('<path d="m6 6 12 12M18 6 6 18"/>')}</button></div><input name="username" type="text" autocomplete="off" required><div class="session-user-rename-actions"><button type="button" class="toolbar-button session-user-rename-cancel"></button><button type="submit" class="next-button"></button></div>`;
+      node.innerHTML = `<div class="session-user-rename-head"><label class="session-user-rename-label"></label><button type="button" class="banner-close">${icon('<path d="m6 6 12 12M18 6 6 18"/>')}</button></div><input name="username" type="text" autocomplete="off" autocorrect="off" spellcheck="false" required><div class="session-user-rename-actions"><button type="button" class="toolbar-button session-user-rename-cancel"></button><button type="submit" class="next-button"></button></div>`;
       const input = node.querySelector("input");
       const submit = node.querySelector('[type="submit"]');
       const label = node.querySelector("label");

@@ -369,3 +369,39 @@ test('all WebView page and worker scripts parse unchanged for the Android WebVie
   }
   assert.deepEqual(incompatible, [], 'Scripts using syntax newer than Chromium 83');
 });
+
+test('a device search after an unconfirmed release still leaves a way into Remote', async () => {
+  // The report could not be read; searching for TVs then moved the operation on.
+  const searched = fixture();
+  searched.ports.release = {};
+  const read = searched.ports.read;
+  let offline = false;
+  searched.ports.read = async path => {
+    if (offline && path === '/api/cast/report') throw Error('offline');
+    const value = await read(path);
+    if (path === '/api/cast/report') offline = true;
+    return value;
+  };
+  await assert.rejects(stopAndEnter('target', searched.ports), /report/);
+  offline = false;
+  searched.ports.read = read;
+  searched.snapshot.cast.operation_id++;
+  await stopAndEnter('target', searched.ports);
+  assert.equal(searched.calls.at(-1), 'enter');
+
+  // A release that really failed asks again for the new operation, and that answer counts.
+  const failed = fixture('revoke');
+  failed.ports.release = {};
+  let receipt;
+  await assert.rejects(stopAndEnter('target', failed.ports), error => { receipt = error.receipt; return true; });
+  failed.snapshot.cast.operation_id++;
+  failed.ports.approvedReceipt = receipt;
+  await assert.rejects(stopAndEnter('target', failed.ports), error => {
+    assert.equal(error.message, 'revoke');
+    assert.notEqual(error.receipt, receipt);
+    failed.ports.approvedReceipt = error.receipt;
+    return true;
+  });
+  await stopAndEnter('target', failed.ports);
+  assert.equal(failed.calls.at(-1), 'enter');
+});

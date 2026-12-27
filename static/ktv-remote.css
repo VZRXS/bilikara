@@ -19,6 +19,7 @@
 .ktv-menu-content [hidden] {display:none!important;}
 .ktv-menu-content p, .ktv-dialog p {margin:0;color:var(--muted);font-size:var(--text-help);line-height:var(--text-help-line);overflow-wrap:anywhere;}
 :root .ktv-menu-content button:not(.settings-tool-button):not(.remote-info-button), :root .ktv-dialog .ktv-actions button:not(.settings-tool-button), :root #ktv-submit-url {min-height:44px;height:auto;font-size:var(--text-body);font-weight:400;border-radius:14px;padding:10px 14px;white-space:normal;}
+:root .ktv-dialog .ktv-actions button:not(.settings-tool-button) {padding-right:8px;padding-left:8px;}
 /* The dialog's own gap spaces its parts, and its inset ends the last one. */
 .history-export-dialog.ktv-dialog [role="status"]:not(.app-toast) {margin:0;}
 .ktv-dialog #ktv-rescan {margin-bottom:0;}
@@ -26,7 +27,6 @@
 .ktv-dialog[open] {display:grid;grid-template-columns:minmax(0,1fr);gap:var(--panel-header-content-gap);}
 #ktv-invitation:not([hidden]) {display:grid;gap:var(--panel-header-content-gap);}
 #ktv-invitation > p {color:var(--ink);font-size:var(--text-body);line-height:var(--text-body-line);}
-#ktv-connection-detail:empty {display:none;}
 #ktv-session-status:empty {display:none;}
 .ktv-dialog-head {display:flex;align-items:flex-start;justify-content:space-between;gap:12px;min-height:32px;}
 .ktv-dialog-head h2 {margin:0;font-size:var(--text-title);line-height:var(--text-title-line);min-width:0;overflow-wrap:anywhere;}
@@ -38,18 +38,17 @@
 :root .ktv-dialog .ktv-close {box-sizing:border-box;display:grid;place-items:center;flex:0 0 32px;width:32px;min-width:32px;max-width:32px;height:32px;min-height:32px;max-height:32px;margin-top:-4px;margin-right:-4px;padding:0;border-radius:50%;}
 .ktv-close svg {width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;}
 .ktv-actions {display:flex;gap:8px;flex-wrap:wrap;align-items:center;}
-.ktv-actions>* {flex:1 1 130px;min-width:0;}
-.ktv-dialog > .ktv-actions {flex-wrap:nowrap;align-items:stretch;}
-.ktv-dialog > .ktv-actions > button {flex:1 1 0;min-width:0;padding-inline:8px;}
+/* Equal widths while every label fits on one line, otherwise a full row each. */
+.ktv-actions>* {flex:1 1 0;min-width:fit-content;}
 #ktv-scanner,#ktv-authorization,#ktv-qr-web:not([hidden]) {display:grid;gap:12px;min-width:0;}
 :is(#ktv-qr-web-open, #ktv-open-wechat) {box-sizing:border-box;display:flex;align-items:center;justify-content:center;min-width:0;text-align:center;text-decoration:none;}
 
 .ktv-dialog input:not([type=file]) {box-sizing:border-box;min-width:0;width:100%;height:44px;font-size:var(--text-body);border-radius:14px;}
 #ktv-authorization-url {-webkit-user-select:text;user-select:text;-webkit-touch-callout:default;}
 #ktv-advanced[open] .ktv-address-row {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;margin-top:10px;}
-#ktv-remote-error:not([hidden]) {color:var(--danger-text,var(--accent));}
+#ktv-remote-error:not([hidden]) {color:var(--danger-text,var(--red));}
 html.ktv-modal-open,html.ktv-modal-open body {overflow:hidden;overflow-anchor:none;}
 /* Remote room re-entry scanner: the empty status line reserves no space. */
 #remote-rescan-status {margin:0;}
 #remote-rescan-status:empty {display:none;}
-#remote-rescan-status.is-error {color:var(--danger-text,var(--accent));}
+#remote-rescan-status.is-error {color:var(--danger-text,var(--red));}

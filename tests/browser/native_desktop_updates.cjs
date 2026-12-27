@@ -101,7 +101,7 @@ const [packageDir,evidenceDir]=process.argv.slice(2);
   await page.evaluate(()=>setLanguage("en"));
   await page.locator("#update-check-button").click();
   const prompt=await page.locator("#confirm-text").textContent();
-  assert.equal(prompt,"A desktop update is available. The download is verified as a complete native package before installation; older Python packages cannot be installed. Download the update and restart the service automatically?");
+  assert.equal(prompt,"A desktop update is available. The package is verified before installation. Download the update and restart the app automatically?");
   assert.doesNotMatch(prompt,/[\u3040-\u30ff\u4e00-\u9fff]|Fixture native package/);
   await page.locator("#confirm-ok").click();
   await page.evaluate(()=>setLanguage("zh"));

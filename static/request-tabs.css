@@ -55,6 +55,8 @@
   cursor: pointer;
   transition: background 180ms ease, color 180ms ease;
 }
+/* Dialog tabs share the row equally, whatever their label length. */
+:root :is(.gatcha-scope-tabs, .rating-tabs) > button { flex-basis: 0; }
 :root :is(.gatcha-scope-tabs, .rating-tabs) > button:disabled { cursor: not-allowed; }
 :root :is(.android-page-tabs, .request-subview-tabs, .request-mode-tabs, .remote-request-tabs,
   .remote-search-mode-tabs, .remote-discover-mode-tabs, .remote-sources-mode-tabs, .gatcha-scope-tabs, .rating-tabs) > button[aria-selected="true"],
@@ -101,8 +103,22 @@
   }
   :root[data-host-layout="portrait"]:is(:lang(en), :lang(ja)) #android-request-tabs .request-mode-back {
     min-width: 44px;
+    padding-inline: 0 8px;
+  }
+  /* Remote uses the same compact insets so the last tab stays inside the row.
+     Back spends its insets beside the selected tab: the chevron has its own. */
+  :root:is(:lang(en), :lang(ja)) #remote-request-secondary-slot > [role="tablist"] > button {
+    min-width: 44px;
     padding-inline: 4px;
   }
+  :root:is(:lang(en), :lang(ja)) #remote-request-secondary-back {
+    min-width: 44px;
+    padding-inline: 0 8px;
+  }
+}
+/* The chevron keeps Back recognizable; its accessible name is unchanged. */
+@media (max-width: 339px) {
+  :root:lang(en) #remote-request-secondary-back > span { display: none; }
 }
 :root:not([data-host-layout="portrait"]) .request-mode-back { display: none; }
 /* A title pair and a secondary tab row occupy the same header track. The
@@ -177,11 +193,18 @@ html[data-host-layout="portrait"] .request-mode-tabs {
 }
 @media (max-width: 520px) {
   :root:is([data-ui-client="remote"], [data-host-layout="portrait"]):lang(en) .source-uid-form > button {
-    padding: 2px 4px;
+    padding: 2px 8px;
     font-size: var(--remote-peer-action-font-size, 16px);
     line-height: 18px;
     white-space: normal;
   }
+}
+/* Two actions beside the 128px field: the longest busy word needs the inset. */
+@media (max-width: 374px) {
+  :root[data-ui-client="remote"]:lang(en) .source-uid-form:is(:has(> .source-refresh-button), :where([data-legacy-has~="r24"])) > button { padding-inline: 4px; }
+}
+@media (max-width: 329px) {
+  :root[data-host-layout="portrait"]:lang(en) .source-uid-form:is(:has(> .source-refresh-button), :where([data-legacy-has~="r24"])) > button { padding-inline: 4px; }
 }
 
 /* RequestTopSlot geometry is shared by the bounded Host and document Remote.
@@ -206,6 +229,6 @@ html[data-host-layout="portrait"] .request-mode-tabs {
 :root[data-host-layout="portrait"] #host-workspace-request .browse-search-bar {
   --browse-track-inset: 0px;
 }
-:root[data-host-layout="portrait"] #host-workspace-request .browse-search-bar > .category-browser-tabs {
+:root[data-host-layout="portrait"] #host-workspace-request .category-browser-tabs {
   padding-block: 0;
 }

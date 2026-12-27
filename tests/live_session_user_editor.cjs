@@ -76,6 +76,26 @@ const [exe, directory, executablePath] = process.argv.slice(2);
     assert.equal(await host.locator('#session-user-list .session-user-badge[data-name="New phone"] .session-user-checkbox').isChecked(),false);
     await host.locator("#session-users-panel").screenshot({path:path.join(directory,"users-select.png")});
     checks.push("selection survives live addition; unchanged tag height");
+    // Escape ends one layer: the open menu, then the selection, then the narrow window's sheet.
+    const selecting=()=>host.evaluate(()=>[state.sessionUserEditor.mode,state.sessionUserEditor.selected.size,elements.appShell.classList.contains("host-tool-sheet-open")]);
+    await host.locator("#cache-settings-toggle").click();
+    await host.locator("#cache-panel").waitFor();
+    await host.keyboard.press("Escape");
+    await host.locator("#cache-panel").waitFor({state:"hidden"});
+    assert.deepEqual(await selecting(),["select",2,false]);
+    // The narrow sheet stays open around the keyboard's place.
+    await host.locator('#session-user-list .session-user-badge[data-name="Alice"] .session-user-checkbox').focus();
+    await host.setViewportSize({width:900,height:700});
+    await host.waitForFunction(()=>elements.appShell.classList.contains("host-tool-sheet-open"));
+    await host.keyboard.press("Escape");
+    assert.deepEqual(await selecting(),["",0,true]);
+    assert.equal(await host.evaluate(()=>document.activeElement.dataset.mode),"select");
+    await host.keyboard.press("Escape");
+    assert.deepEqual(await selecting(),["",0,false]);
+    await host.setViewportSize({width:1280,height:800});
+    await host.locator('[data-mode="select"]').click();
+    for(const name of ["Alice","Bob"])await host.locator(`#session-user-list .session-user-badge[data-name="${name}"] .session-user-checkbox`).check();
+    checks.push("Escape closes a menu, then the selection, then the sheet");
     // Use a real native drag/drop, and commit only on drop (never dragend).
     await host.bringToFront();
     await host.evaluate(()=>{globalThis.dragEvents=[];for(const type of ['dragstart','dragover','drop','dragend'])document.querySelector('.session-user-list').addEventListener(type,event=>dragEvents.push({type,target:event.target.className,x:event.clientX,y:event.clientY}));});

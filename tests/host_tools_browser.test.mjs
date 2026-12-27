@@ -315,6 +315,9 @@ for (const engine of [chromium, webkit]) {
       assert.ok(preparing.gap >= 0 && preparing.gap <= 12, JSON.stringify(preparing));
       assert.match(preparing.detail, /Video.*\nAudio/);
       assert.equal(preparing.invitation, false);
+      // A plain wait names what comes next, not only that it waits.
+      assert.deepEqual(await page.evaluate(() => ['', '等待缓存', '待缓存'].map(cache_message => hostCacheDetailTextForItem({ cache_status: 'pending', cache_message }))),
+        await page.evaluate(() => Array(3).fill(t('cache.nextStep'))));
       await page.screenshot({ path: path.join(evidence, `${engine.name()}-desktop-${viewport.width}-caching.png`) });
       await page.evaluate(() => renderEmptyHostPlaybackState());
       assert.deepEqual(await page.evaluate(() => ({

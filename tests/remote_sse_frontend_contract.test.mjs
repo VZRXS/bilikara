@@ -1263,8 +1263,10 @@ const audioVariantBar = new FakeElement();
 const audioVariantPopover = new FakeElement();
 const currentCacheState = new FakeElement();
 const elements = { audioVariantBar, audioVariantPopover, currentCacheState };
-const window = { confirm: () => true };
+const window = {};
+const confirmRemoteAction = () => true;
 const audioVariantSwitchDebounceMs = 350;
+const audioVariantRequestTimeoutMs = 8000;
 const state = {
   data: null,
   dataRenderSignature: "",
@@ -1523,7 +1525,8 @@ class FakeButton {
   removeAttribute(name) { delete this.attributes[name]; }
 }
 const state = { data: { state_revision: 1 } };
-const window = { confirm: () => true };
+const window = {};
+const confirmRemoteAction = () => true;
 const messages = [];
 let commandApplied = false;
 let requests = 0;

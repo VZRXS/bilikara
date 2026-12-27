@@ -48,11 +48,14 @@
       else handle.removeAttribute("aria-busy");
     }
 
+    // In a window too short for the list alone, the current song scrolls with it.
+    const scroller = () => list.closest(".is-whole-list-scrollable") || list;
+    const holds = (rect, { x, y }) => x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+
     function targetAtPointer() {
       if (!gesture) return;
-      const { x, y } = gesture;
-      const rect = list.getBoundingClientRect();
-      const inside = x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+      const { y } = gesture;
+      const inside = [list, scroller()].every(node => holds(node.getBoundingClientRect(), gesture));
       const cards = [...list.querySelectorAll(".song-item")];
       const target = inside ? (cards.find(node => {
         const bounds = node.getBoundingClientRect();
@@ -66,11 +69,12 @@
     function scrollFrame() {
       frame = 0;
       if (!gesture?.moved) return;
-      const bounds = list.getBoundingClientRect();
-      if (gesture.x >= bounds.left && gesture.x <= bounds.right
-        && gesture.y >= bounds.top && gesture.y <= bounds.bottom) {
-        const delta = gesture.y < bounds.top + 40 ? -8 : gesture.y > bounds.bottom - 40 ? 8 : 0;
-        if (delta) list.scrollTop += delta;
+      const owner = scroller(), bounds = owner.getBoundingClientRect();
+      if (holds(bounds, gesture)) {
+        // The list can run on under a native dock; it scrolls from the edge people see.
+        const bottom = bounds.bottom - (parseFloat(getComputedStyle(owner).scrollPaddingBottom) || 0);
+        const delta = gesture.y < bounds.top + 40 ? -8 : gesture.y > bottom - 40 ? 8 : 0;
+        if (delta) owner.scrollTop += delta;
       }
       targetAtPointer();
       frame = requestAnimationFrame(scrollFrame);

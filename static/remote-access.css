@@ -1,13 +1,19 @@
 /* Shared read-only Local/Public Remote access card used by the Host and the
    presentation output. Surface-specific CSS owns only positioning, opening,
    and the Host's expanded management controls. */
-:root { --qr-frame-padding: 3px; }
+/* A camera finds a code by its light margin. On a light card the card itself is
+   that margin, so 3px of white keeps the modules as large as possible. A dark
+   card needs the margin inside the frame: two modules of a LAN address (29
+   across). Surfaces with smaller modules set a narrower frame. */
+:root { --qr-frame-padding: 10px; --qr-frame-cap: 3px; --qr-frame-radius: 8px; }
+:root:is([data-theme="dark"], [data-theme="blue"]) { --qr-frame-cap: 100px; }
 
 /* Mobile single-screen fullscreen uses logical viewport/safe-area bounds.
    Audience and controller-only compositions keep their separate surfaces. */
 :root:is([data-host-platform="android"], [data-host-platform="ios"]) body:not(.is-presentation-control-host):not(.is-presentation-stage-only)
   .player-panel:is(:fullscreen, .is-tauri-fullscreen) #player-fullscreen-remote-popover {
   --fullscreen-remote-qr-size: 128px;
+  --qr-frame-padding: 8px;
   width: min(340px, max(240px, 38vw), calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 24px));
   max-height: calc(var(--legacy-vh, 1dvh) * 100 - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 96px);
   overflow-y: auto;
@@ -232,11 +238,12 @@
   width: var(--qr-size, 160px);
   height: var(--qr-size, 160px);
   box-sizing: border-box;
-  padding: var(--qr-frame-padding);
+  padding: min(var(--qr-frame-padding), var(--qr-frame-cap));
   place-items: center;
   justify-self: center;
   overflow: hidden;
   border: 0;
+  border-radius: var(--qr-frame-radius);
   background: #fff;
 }
 

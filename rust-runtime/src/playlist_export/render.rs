@@ -13,15 +13,22 @@ const WIDTH: usize = 1600;
 const ROW_HEIGHT: usize = 104;
 const TABLE_Y: usize = 292;
 const HEADER_HEIGHT: usize = 62;
-// Original columns totalled 1536 px inside a 1412 px content area, clipping
-// the time column. Redistribute 124 px; retain all six columns and font sizes.
+// Row cards sit 10 px below the header band and end 18 px above the frame.
+const ROW_INSET: usize = 20;
+const ROW_CARD: usize = 88;
+const CELL_X: i32 = 108;
+const CELL_SIZE: f32 = 24.;
+const CELL_LINE: f32 = 29.;
+const CELL_LINES: usize = 3;
+// Six columns inside the row card's rounded corners. The time and video ID are
+// fixed-width; their spare room goes to titles and names.
 const COLUMNS: [(&str, i32); 6] = [
     ("#", 64),
-    ("标题", 500),
-    ("BV 号", 218),
-    ("点歌人", 170),
-    ("UP 主", 230),
-    ("时间", 230),
+    ("标题", 518),
+    ("BV 号", 230),
+    ("点歌人", 192),
+    ("UP 主", 232),
+    ("时间", 160),
 ];
 
 pub(super) struct Fonts {
@@ -243,9 +250,37 @@ impl Fonts {
         fill: u32,
         missing: &mut BTreeSet<String>,
     ) -> Result<(), ExportError> {
-        let line_height = if size == 24. { 29. } else { size * 1.25 };
-        let buffer = self.layout(value, size, weight, width, line_height, max_lines, missing);
-        self.check_raster(&buffer)?;
+        let buffer = self.layout(value, size, weight, width, size * 1.25, max_lines, missing);
+        self.draw(image, x, y, &buffer, fill)
+    }
+
+    /// Table cells center their one to three lines in the row card.
+    #[allow(clippy::too_many_arguments)]
+    fn cell(
+        &mut self,
+        image: &mut Canvas,
+        x: i32,
+        card_top: i32,
+        value: &str,
+        width: f32,
+        fill: u32,
+        missing: &mut BTreeSet<String>,
+    ) -> Result<(), ExportError> {
+        let buffer = self.layout(value, CELL_SIZE, 450, width, CELL_LINE, CELL_LINES, missing);
+        let height = buffer.layout_runs().count() as f32 * CELL_LINE;
+        let y = card_top + ((ROW_CARD as f32 - height) / 2.) as i32;
+        self.draw(image, x, y, &buffer, fill)
+    }
+
+    fn draw(
+        &mut self,
+        image: &mut Canvas,
+        x: i32,
+        y: i32,
+        buffer: &Buffer,
+        fill: u32,
+    ) -> Result<(), ExportError> {
+        self.check_raster(buffer)?;
         let color = Color::rgb((fill >> 16) as u8, (fill >> 8) as u8, fill as u8);
         buffer.draw(
             &mut self.system,
@@ -398,7 +433,7 @@ pub(super) fn render_page(
     image.rect(70, 292, 1460, table_height, 34, 0xEADDD0);
     image.rect(72, 294, 1456, table_height - 4, 32, 0xFFFCF7);
     image.rect(88, 310, 1424, 54, 24, 0xF5E7DA);
-    let mut x = 94;
+    let mut x = CELL_X;
     for (label, width) in COLUMNS {
         fonts.text(
             &mut image,
@@ -415,12 +450,12 @@ pub(super) fn render_page(
         x += width;
     }
     for (index, entry) in entries.iter().enumerate() {
-        let top = (TABLE_Y + HEADER_HEIGHT + index * ROW_HEIGHT) as i32;
+        let top = (TABLE_Y + HEADER_HEIGHT + ROW_INSET + index * ROW_HEIGHT) as i32;
         image.rect(
             88,
-            top + 9,
+            top,
             1424,
-            88,
+            ROW_CARD as i32,
             18,
             if index % 2 == 0 { 0xFFFFFF } else { 0xFBF6EF },
         );
@@ -440,17 +475,14 @@ pub(super) fn render_page(
             },
             format_time(entry.timestamp, true)?,
         ];
-        let mut x = 94;
+        let mut x = CELL_X;
         for (col, ((_, width), value)) in COLUMNS.iter().zip(values).enumerate() {
-            fonts.text(
+            fonts.cell(
                 &mut image,
                 x,
-                top + 17,
+                top,
                 &value,
-                24.,
-                450,
                 (width - 18) as f32,
-                3,
                 match col {
                     0 => 0x8F3E2B,
                     1 => 0x1F1A16,
@@ -532,6 +564,72 @@ mod tests {
     use super::*;
     fn path() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../static/fonts/SourceHanSans-VF.ttf")
+    }
+    #[test]
+    fn cells_break_between_words_and_center_inside_their_row_card() {
+        let resources = font_resources(&path()).unwrap();
+        let mut fonts = resources.lock().unwrap();
+        let mut missing = BTreeSet::new();
+        let width = |column: usize| (COLUMNS[column].1 - 18) as f32;
+        let mut lines = |text: &str, column: usize| -> Vec<String> {
+            fonts
+                .layout(
+                    text,
+                    CELL_SIZE,
+                    450,
+                    width(column),
+                    CELL_LINE,
+                    CELL_LINES,
+                    &mut missing,
+                )
+                .layout_runs()
+                .map(|run| {
+                    let start = run.glyphs.iter().map(|g| g.start).min().unwrap_or(0);
+                    let end = run.glyphs.iter().map(|g| g.end).max().unwrap_or(0);
+                    run.text[start..end].trim().to_owned()
+                })
+                .collect()
+        };
+        assert_eq!(
+            lines("Alexandra Montgomery", 3),
+            ["Alexandra", "Montgomery"]
+        );
+        assert_eq!(
+            lines("KARAOKE MANIA Official Channel", 4),
+            ["KARAOKE MANIA", "Official Channel"]
+        );
+        // One long token still fills its lines, and fixed-width values keep one.
+        assert_eq!(lines(&"W".repeat(90), 1).len(), CELL_LINES);
+        assert_eq!(lines("BV1MW4m1w7Mm", 2).len(), 1);
+        assert_eq!(lines("10-20 20:48", 5).len(), 1);
+
+        let blank = Canvas::new(1).unwrap().pixels;
+        for (text, count) in [
+            ("晴天", 1),
+            ("国".repeat(30).as_str(), 2),
+            ("国".repeat(90).as_str(), 3),
+        ] {
+            let mut image = Canvas::new(1).unwrap();
+            let top = 200;
+            fonts
+                .cell(&mut image, 172, top, text, width(1), 0, &mut missing)
+                .unwrap();
+            let rows: Vec<i32> = image
+                .pixels
+                .chunks_exact(WIDTH * 3)
+                .zip(blank.chunks_exact(WIDTH * 3))
+                .enumerate()
+                .filter(|(_, (drawn, empty))| drawn != empty)
+                .map(|(y, _)| y as i32)
+                .collect();
+            let (first, last) = (rows[0], *rows.last().unwrap());
+            assert!(
+                first >= top && last < top + ROW_CARD as i32,
+                "{count} lines stay in the card: {first}..{last}"
+            );
+            let center = (first + last) / 2 - top - ROW_CARD as i32 / 2;
+            assert!(center.abs() <= 4, "{count} lines are centered: {center}");
+        }
     }
     #[test]
     fn primary_weights_fallback_layout_and_prewarm_share_resources() {

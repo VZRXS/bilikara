@@ -20,6 +20,7 @@ $files = @(
     "browse-search.css",
     "export-download.js",
     "export-guard.js",
+    "first-paint.js",
     "gatcha-dice.css",
     "gatcha-dice.js",
     "i18n.json",

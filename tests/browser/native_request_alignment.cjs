@@ -79,7 +79,7 @@ async function box(page, selector) {
       await page.locator(".category-browser-tabs .category-browser-tab").first().waitFor();
       await page.waitForTimeout(250);
       const row = await box(page, ".category-browser-tabs");
-      const back = await box(page, ".category-browser-tabs .tag-browser-back");
+      const back = await box(page, ".category-browser-nav .tag-browser-back");
       const tab = await box(page, ".category-browser-tabs .category-browser-tab");
       const action = await box(page, ".browse-search-bar .browse-search-cancel");
       assert.ok(row.height > tab.height, JSON.stringify({ width, row, tab }));
@@ -115,7 +115,7 @@ async function box(page, selector) {
     await portrait.locator(".category-browser-tabs .category-browser-tab").first().waitFor();
     await portrait.waitForTimeout(250);
     const chip = await box(portrait, ".category-browser-tabs .category-browser-tab");
-    const chipBack = await box(portrait, ".category-browser-tabs .tag-browser-back");
+    const chipBack = await box(portrait, ".category-browser-nav .tag-browser-back");
     const chipAction = await box(portrait, ".browse-search-bar .browse-search-form");
     assert.ok(near(chipBack.center, chip.center) && near(chipAction.center, chip.center), JSON.stringify({ chip, chipBack, chipAction }));
     await portrait.screenshot({ path: path.join(evidence, "host-desktop-narrow-600x900.png") });

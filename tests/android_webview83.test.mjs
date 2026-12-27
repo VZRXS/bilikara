@@ -11,6 +11,18 @@ const executable=process.env.BILIKARA_TEST_CHROMIUM83;
 test('WebView 83 generated syntax/layout assets are reproducible; pinned vendor DSP is unchanged', async()=>{
   for(const [name,output] of await artifacts()) assert.equal(readFileSync(new URL('../static/'+name,import.meta.url),'utf8').replace(/\r\n|\r/g,'\n'),output,name);
 });
+test('WebView 83 keeps every surface blur in the property Chromium reads', async () => {
+  const blurs = css => (css.replace(/\/\*[\s\S]*?\*\//g, '').match(/(?<![\w-])backdrop-filter\s*:/g) || []).length;
+  let total = 0;
+  for (const [name, output] of await artifacts()) {
+    if (!name.endsWith('.css')) continue;
+    const source = blurs(readFileSync(new URL('../static/' + name.replace('compat83/', ''), import.meta.url), 'utf8'));
+    assert.ok(blurs(output) >= source, `${name}: ${blurs(output)} of ${source} blurs survive`);
+    assert.doesNotMatch(output, /-webkit-backdrop-filter/, name);
+    total += source;
+  }
+  assert.ok(total >= 10, `${total} blurs`);
+});
 // WebView 83 drops declarations it cannot parse (color-mix(), container query
 // units). Each must sit inside a matching @supports block or follow a
 // same-property fallback in its rule; cq* may appear only as the fallback of

@@ -17,6 +17,10 @@
     return handoff && HANDOFF_STATES.includes(handoff.state) ? handoff : null;
   };
   const handoffHeld = data => Boolean(handoffOf(data)) && handoffOf(data).state !== "active";
+  // Only L1 (live, or regenerated files) and the composited L2 render pitch,
+  // delay and track. Otherwise the receiver gets the sound as it is: says why.
+  const dspUnavailable = output => output?.target==="purek"&&!["L1","L2"].includes(output.pipeline_level)
+    ? output.pipeline_reason==="long_gop"?"mediaOutput.dspUnavailableSource":"mediaOutput.dspUnavailable" : "";
   const HANDOFF_ERRORS = ["purek_authorization","purek_identity_changed","purek_network","cast_no_media","cast_resume_failed"];
   const HANDOFF_REQUEST_ERRORS = ["cast_handoff_stale","cast_handoff_busy","cast_yielded"];
   const SNAPSHOT_WAIT_MS = 15000;
@@ -111,7 +115,7 @@
       try { await work(); clearError(); }
       catch (error) {
         const unavailable = control === nodes.pipeline ? "mediaOutput.standaloneUnavailable" : "mediaOutput.backendUnavailable";
-        const key = error?.outputKey || (error?.code==="purek_output_backend_unavailable"?unavailable:"mediaOutput.error");
+        const key = error?.outputKey || (error?.code==="purek_output_backend_unavailable"?unavailable:"ktv.error.failed");
         if(epoch===actionEpoch&&visible()){errorKey=key;errorContext=context(current);}
         else clearError();
         options.onError?.(options.t(key), key, error?.code);
@@ -150,7 +154,7 @@
           const code = error?.code || "";
           let key = HANDOFF_REQUEST_ERRORS.includes(code) ? `cast.handoff.request.${code}`
             : code === "cast_no_media" ? "cast.handoff.error.cast_no_media"
-            : error?.status === 403 ? "cast.handoff.request.forbidden" : "mediaOutput.error";
+            : error?.status === 403 ? "cast.handoff.request.forbidden" : "ktv.error.failed";
           if (code === "cast_handoff_stale") {
             // «Refreshed» only once a newer binding was actually accepted.
             try { await options.refresh?.(); } catch { /* Reported below. */ }
@@ -158,7 +162,7 @@
           }
           throw {outputKey: key, code};
         }
-        if (response?.accepted !== true) throw {outputKey: "mediaOutput.error"};
+        if (response?.accepted !== true) throw {outputKey: "ktv.error.failed"};
         if (!watch.progressed) await new Promise(resolve => { watch.wake = resolve; setTimeout(resolve, SNAPSHOT_WAIT_MS); });
         if (watch.progressed) return;
         // Nothing arrived: reread once, never resubmit the old binding.
@@ -269,7 +273,7 @@
       const output = data?.media_output, network = selected(data), t = options.t;
       const waiting = output?.requested_target==="purek" && output.authorized && output.status==="waiting";
       const receiverReconnecting = !options.host && output?.receiver_volume?.reconnecting === true;
-      root.hidden = !output || (!network && !waiting && !receiverReconnecting && !options.host);
+      root.hidden = !output || (!network && !waiting && !receiverReconnecting && !options.host && !lossText(data,t,false));
       if (root.hidden) { actionEpoch++; clearError(); if (nodes.connection) hostNotice = ""; return; }
       const host = options.host && output.can_manage, noDevice = !output.authorized;
       const handoff = handoffOf(data), held = handoffHeld(data);
@@ -312,10 +316,10 @@
       nodes.mode.hidden = !network;
       text(nodes.mode.firstElementChild,t("mediaOutput.mode"));
       nodes.modeHelp.setAttribute("aria-label",`${t("mediaOutput.mode")} · ${t("common.moreInfo")}`);
-      window.BilikaraHelpText?.fill(nodes.modeText,t("mediaOutput.modeHelp"));
+      window.BilikaraHelpText?.fill(nodes.modeText,t(dspUnavailable(output)||"mediaOutput.modeHelp"));
       text(nodes.select.options[0],t("mediaOutput.splice"));text(nodes.select.options[1],t("mediaOutput.gradual"));
       if (!nodes.select.hasAttribute("aria-busy")) nodes.select.value=output.offset_mode||"splice";
-      nodes.select.setAttribute("aria-label",t("mediaOutput.mode"));nodes.select.disabled = pending || output.busy || held;
+      nodes.select.setAttribute("aria-label",t("mediaOutput.mode"));nodes.select.disabled = pending || output.busy || held || Boolean(dspUnavailable(output));
       const serverError = output.status==="error" || output.status==="unsupported";
       const deliveryError = ["cast_live_rejected", "cast_live_unsupported"].includes(output.last_error) ? `cast.error.${output.last_error}` : null;
       const specific = deliveryError || {purek_authorization_required:"cast.receiverError.authorization_required",purek_output_backend_unavailable:"mediaOutput.backendUnavailable",purek_output_codec:"mediaOutput.codec",purek_output_foreground_required:"mediaOutput.foreground",purek_output_thermal:"mediaOutput.thermal",purek_output_notification_stop:"mediaOutput.notificationStop",purek_output_no_av_transport:"cast.output.noAvTransport",purek_output_no_video_format:"cast.output.noVideoFormat",purek_output_not_requested:"cast.output.notRequested",purek_output_request_rejected:"cast.output.requestRejected",purek_output_no_delivery:"cast.output.noDelivery"}[output.last_error];
@@ -328,10 +332,11 @@
       // row for distinct media activity, recovery and actionable failures.
       nodes.status.hidden=!errorKey&&options.host
         &&(["local","authorized"].includes(phase)||root.dataset.mediaOutput==="settings"&&phase==="notConnected");
-      if (host && data.cast?.auto_reconnect) {
+      const loss = lossText(data,t,options.host);
+      if (loss) {
         nodes.status.hidden=false;
         nodes.error.hidden=true;
-        text(nodes.status,t("cast.autoReconnect",data.cast.auto_reconnect));
+        text(nodes.status,loss);
       } else if (receiverReconnecting) {
         nodes.status.hidden=false;
         nodes.error.hidden=true;
@@ -351,13 +356,25 @@
         root.classList.toggle("is-empty", [...root.children].every(node => node.hidden));
         hostNotice = !nodes.error.hidden ? nodes.error.textContent
           : !nodes.handoffStatus.hidden ? nodes.handoffStatus.textContent
-          : data.cast?.auto_reconnect || waiting || output.file_regenerating || output.status === "starting" ? nodes.status.textContent : "";
+          : loss || waiting || output.file_regenerating || output.status === "starting" ? nodes.status.textContent : "";
       } else if (root.dataset.mediaOutput === "room") {
         header.hidden = nodes.retry.hidden;
         root.classList.toggle("is-empty", [...root.children].every(node => node.hidden));
       }
     }
     return {render,refresh:()=>render(current)};
+  }
+  // By the time Rust reconnects or waits for the network it has handed the song
+  // back, so say where it plays now. The seconds before that belong to a TV
+  // that stopped answering, not to an output that ended.
+  function lossText(data, t, host=true) {
+    const output=data?.media_output,cast=data?.cast;
+    const resume=cast?.resume_pending===true?cast.resume:null;
+    const playing=resume?resume.is_paused!==true:data?.player_status?.is_paused===false;
+    if(!host)return output?.recovery?t(playing?"cast.lostRemotePlaying":"cast.lostRemotePaused"):"";
+    if(cast?.auto_reconnect)return t(playing?"cast.autoReconnect":"cast.autoReconnectPaused",cast.auto_reconnect);
+    if(cast?.phase==="waiting_network")return t(playing?"cast.lostPlaying":"cast.lostPaused");
+    return cast?.phase==="recovering"&&cast.error_code==="cast_receiver_unreachable"&&output?.target==="purek"?t("cast.receiverSilent"):"";
   }
   // The Remote drawer keeps no output group. It only says, in one line, why its
   // controls are held, still pending or failing; everything else is in the menu.
@@ -373,7 +390,7 @@
   const signed=value=>value>0?`+${value}`:`${value}`;
   // Last confirmed settings rebuild ("sequence:item"); undefined before the
   // first snapshot, so an existing rebuild is not announced on page load.
-  let appliedSeen;
+  let appliedSeen, lossSeen;
   function sync(data, options) {
     // One confirmation per settings rebuild that Rust committed for this
     // connection and item, once the receiver plays the new file.
@@ -382,6 +399,11 @@
     if(appliedSeen!==undefined&&key&&key!==appliedSeen&&options.host&&applied.item_id===data?.current_item?.id)
       options.onNotice?.(options.t("mediaOutput.fileApplied",{offset:signed(applied.av_offset_ms),key:signed(applied.key_shift)}));
     if(key||appliedSeen===undefined)appliedSeen=key;
+    // The song just came back to this device: say so once, wherever the user is.
+    const lost=data?.cast?.auto_reconnect?data.media_output?.recovery?.id??true:null;
+    if(lossSeen!==undefined&&lost!==null&&lost!==lossSeen&&options.host)
+      options.onNotice?.(lossText({...data,cast:{...data.cast,auto_reconnect:null,phase:"waiting_network"}},options.t));
+    if(lost!==null||lossSeen===undefined)lossSeen=lost;
     for (const root of document.querySelectorAll("[data-media-output]")) {
       let instance=instances.get(root);
       if (!instance) {instance=create(root, options);instances.set(root,instance);}
@@ -390,6 +412,7 @@
     for (const node of document.querySelectorAll("[data-media-output-notice]")) {
       const message=options.host?hostNotice:drawerNotice(data,options.t);
       node.hidden=!message;
+      node.classList.toggle("is-error",["error","unsupported"].includes(data?.media_output?.status));
       text(node,message);
     }
     for (const node of document.querySelectorAll("[data-media-output-latency]")) {
@@ -400,5 +423,5 @@
       text(node,node.hidden?"":options.t("mediaOutput.latencyShort",args));
     }
   }
-  globalThis.BilikaraMediaOutput=Object.freeze({sync,selected,handoffHeld,busy:()=>pending});
+  globalThis.BilikaraMediaOutput=Object.freeze({sync,selected,handoffHeld,dspUnavailable,lossText,busy:()=>pending});
 })();

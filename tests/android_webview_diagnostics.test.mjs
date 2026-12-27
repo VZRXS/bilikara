@@ -82,7 +82,7 @@ test('working frontend primitives do not conceal an unavailable native bridge', 
   await vm.runInContext(bootstrap, f.context);
   assert.ok(f.elapsed() >= 5000 && f.elapsed() < 5150, 'poll until the five-second deadline');
   assert.equal(f.destination(), undefined);
-  assert.match(f.status.textContent, /原生消息桥未就绪/u);
+  assert.match(f.status.textContent, /没能连上应用里的 Host。/u);
 });
 
 test('supported capability fixture proceeds through the existing authenticated bootstrap', async () => {
@@ -296,12 +296,12 @@ test('startup reports a persistent setup timeout and preserves terminal native e
   await vm.runInContext(bootstrap, delayed.context);
   assert.equal(delayed.elapsed(), 12000);
   assert.equal(delayed.destination(), undefined);
-  assert.match(delayed.status.textContent, /原生 Host 初始化超时/u);
+  assert.match(delayed.status.textContent, /启动用时太久，没有完成/u);
   const stalled = fixture({invoke: () => new Promise(() => {})});
   await vm.runInContext(bootstrap, stalled.context);
   assert.equal(stalled.elapsed(), 12000);
   assert.equal(stalled.destination(), undefined);
-  assert.match(stalled.status.textContent, /原生 Host 初始化超时/u);
+  assert.match(stalled.status.textContent, /启动用时太久，没有完成/u);
   const broken = fixture({invoke: async () => { throw 'checkpoint unreadable'; }});
   await vm.runInContext(bootstrap, broken.context);
   assert.equal(broken.elapsed(), 0);
@@ -363,7 +363,7 @@ test('native probe sees startup readiness after entry registration and separates
   assert.ok(JSON.parse(vm.runInContext(probe,f.context)).legacy_missing.includes('secure context'));
   f.context.window.bilikaraStartLegacy();await new Promise(resolve=>setImmediate(resolve));
   assert.equal(f.destination(),undefined);
-  assert.match(f.status.textContent,/安全上下文/u);
+  assert.match(f.status.textContent,/缺少启动需要的功能/u);
   assert.doesNotMatch(native,/versionName\?\.substringBefore/u,'OEM provider package versions are diagnostics only');
 });
 
@@ -376,7 +376,7 @@ for(const missing of ['Web Crypto','ResizeObserver','URL','Number.isSafeInteger'
   if(missing==='secure context')f.context.window.isSecureContext=false;
   await vm.runInContext(bootstrap,f.context);
   assert.equal(f.destination(),undefined);
-  assert.match(f.status.textContent,/安全上下文或必要 API/u);
+  assert.match(f.status.textContent,/缺少启动需要的功能/u);
   const report=JSON.parse(vm.runInContext(probe,f.context));
   assert.ok(report.missing.includes(missing));assert.ok(report.legacy_missing.includes(missing));
 });

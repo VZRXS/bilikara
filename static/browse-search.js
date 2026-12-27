@@ -9,6 +9,14 @@
   const closeIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>';
   const busyIcon = '<svg class="browse-search-spinner" viewBox="0 0 24 24" aria-hidden="true">'
     + '<path d="M12 3a9 9 0 1 1-9 9"/></svg>';
+  // Every snapshot renders the bar again; an unchanged icon keeps its node, so
+  // the spinner turns evenly.
+  const icons = new WeakMap();
+  function setIcon(button, icon) {
+    if (icons.get(button) === icon) return;
+    icons.set(button, icon);
+    button.innerHTML = icon;
+  }
 
   function createField(input, form) {
     const field = document.createElement("div");
@@ -19,6 +27,9 @@
     clear.innerHTML = closeIcon;
     input.before(field);
     field.append(input, clear);
+    // Titles and names are not dictionary words: no autocorrection or red underline.
+    input.spellcheck = false;
+    input.setAttribute("autocorrect", "off");
     // Keep a single owner on WebViews without :has(). Clear and submit
     // are independent controls even when they are inside the search shell.
     form.addEventListener("focusin", event => form.classList.toggle("has-focused-action", event.target !== input));
@@ -98,18 +109,18 @@
       form.inert = !opened;
       context.inert = opened;
       context.setAttribute("aria-hidden", String(opened));
-      input.value = draft;
+      if (input.value !== draft) input.value = draft;
       input.placeholder = scope;
       input.setAttribute("aria-label", scope);
       input.tabIndex = opened ? 0 : -1;
       form.setAttribute("aria-label", scope);
       form.setAttribute("aria-busy", String(loading));
-      submit.innerHTML = loading ? busyIcon : searchIcon;
+      setIcon(submit, loading ? busyIcon : searchIcon);
       submit.setAttribute("aria-expanded", String(opened));
       submit.setAttribute("aria-label", loading ? translate("search.browseLoading")
         : opened ? translate("search.submit") : scope);
       submit.title = submit.getAttribute("aria-label");
-      cancel.innerHTML = opened ? closeIcon : searchIcon;
+      setIcon(cancel, opened ? closeIcon : searchIcon);
       cancel.setAttribute("aria-expanded", String(opened));
       cancel.setAttribute("aria-controls", input.id);
       cancel.setAttribute("aria-label", opened ? translate("search.cancelInline") : scope);

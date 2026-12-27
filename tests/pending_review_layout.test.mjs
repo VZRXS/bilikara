@@ -82,7 +82,7 @@ test('one authorized Host review session reuses its snapshot across mutations, r
   const messages = [], approvals = [], rejects = [], reads = [];
   let snapshots = 0, failing = '';
   const state = {developerMode:true, bilikaraSecret:'fixture', pendingReviewSeq:0, pendingReviewItems:[]};
-  const ctx = vm.createContext({state, elements:{}, searchResultBvid:item=>item.bvid,
+  const ctx = vm.createContext({state, elements:{}, androidBrowseEnabled:()=>false, searchResultBvid:item=>item.bvid,
     t:(key, params)=>JSON.stringify([key,params]), renderPendingReviewView(){},
     setAppMessage:msg=>messages.push(JSON.parse(msg)), selectedRequesterName:()=>'tester',
     apiPost:async (path, body) => {
@@ -107,7 +107,7 @@ test('one authorized Host review session reuses its snapshot across mutations, r
       return {items:rows.filter(row=>body.keys.includes(row.bvid) && row !== rows[20])};
     }});
   for (const name of ['fetchPendingReviewItems','approvePendingReviewItems','loadPendingReviewItems',
-    'changePendingReviewPage','approvePendingReviewVisibleItems','rejectPendingReviewPage','rejectPendingReviewEntry','removePendingReviewItem']) {
+    'changePendingReviewPage','pendingReviewPageItems','approvePendingReviewVisibleItems','rejectPendingReviewPage','rejectPendingReviewEntry','removePendingReviewItem']) {
     const start = new RegExp('^(async )?function '+name+'\\(','m').exec(source).index;
     vm.runInContext(source.slice(start,source.indexOf('\n}',start)+2),ctx);
   }

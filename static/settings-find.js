@@ -24,7 +24,7 @@
         const heading = section.querySelector(".settings-section-heading h3");
         if (!heading) return [];
         // Read localized captions only, never option text, field values or live status.
-        const fields = [...section.querySelectorAll(".cache-panel-label, .settings-switch-name > span:first-child, .cast-pipeline-label, label > [data-i18n], label[data-i18n], button[data-i18n], button > [data-i18n]")]
+        const fields = [...section.querySelectorAll(".cache-panel-label, .settings-switch-name > span:first-child, .cast-pipeline-label, label > [data-i18n], label[data-i18n], button[data-i18n], button > [data-i18n], button > .settings-tool-button")]
           .filter(shown).flatMap(label => {
             const action = label.closest("button");
             const row = label.closest(".cache-panel-row, .settings-switch-row, .cast-pipeline-row") || action || label;

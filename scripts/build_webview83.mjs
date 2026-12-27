@@ -22,6 +22,9 @@ export async function artifacts(root = defaultRoot) {
     let source = readFileSync(path.join(root, name), 'utf8').replace(/\r\n|\r/g, '\n');
     // These are the finite relation adapters already maintained by the shared UI.
     // :has/:where cannot be polyfilled by a parser. Select only the legacy branch.
+    // The -webkit- blur twin serves older WebKit only. Merged with a variable in the
+    // plain property, the transform would keep just the twin, which Chromium ignores.
+    source = source.replace(/-webkit-backdrop-filter\s*:[^;{}]*;?/g, '');
     source = source.replace(/:is\(:has\((.*?)\), :where\((\[data-legacy-has[^\]]+\])\)\)/gs, '$2')
       .replace('html[data-host-layout="portrait"] :where(.android-host-only):not([hidden])',
         'html[data-host-layout="portrait"] .android-host-only').replace(/:focus-visible/g, ':focus')

@@ -135,6 +135,9 @@ test('what does not work here can be picked, says why and is used only when want
   assert.deepEqual(await commands(page), []);
   assert.equal(await page.locator(PICTURE).inputValue(), 'auto', 'the choice in use stays');
   assert.deepEqual([(await state(page)).notice, (await state(page)).action], ['电视不支持“完整合成”，上次测试时未能播放。', '仍要使用']);
+  await page.evaluate(() => fixture.language('en'));
+  assert.equal((await state(page)).notice, dictionary.en['cast.refusedReceiver'].replace('{value}', dictionary.en['cast.picture.composited']));
+  await page.evaluate(() => fixture.language('zh'));
   // Something that works ends the question.
   await page.locator(PICTURE).selectOption('pure');
   assert.equal((await commands(page)).at(-1).picture, 'pure');

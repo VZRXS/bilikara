@@ -305,7 +305,7 @@
     return Array.from({ length }, (_, index) => start + index);
   }
 
-  function create(container, { translate, renderItems, reportError, rows = 0, ignoreSwipe = "", footer = null, fit = null, minimumRows = 1, minimumFrame = null, retainPages = false, onCommit = () => {} }) {
+  function create(container, { translate, renderItems, reportError, rows = 0, ignoreSwipe = "", footer = null, fit = null, minimumRows = 1, minimumFrame = null, retainPages = false, onCommit = () => {}, onTurn = () => {} }) {
     const viewport = document.createElement("div");
     viewport.className = "result-page-viewport";
     container.before(viewport);
@@ -801,6 +801,15 @@
       if (pager.getClientRects().length) reportError(pageErrorMessage(error));
     });
 
+    // Whether a swipe holds or settles the page, which is when a second one shows.
+    let announcedTurn = false;
+    const turning = () => Boolean(drag?.horizontal && drag.pageable) || settling;
+    function announceTurn() {
+      if (announcedTurn === turning()) return;
+      announcedTurn = turning();
+      onTurn(announcedTurn);
+    }
+
     function clearSwipe() {
       swipeAnimations.forEach(animation => animation.cancel());
       swipeAnimations = [];
@@ -820,6 +829,7 @@
       else releaseDrag();
       settling = false;
       clearSwipe();
+      announceTurn();
     }
 
     function pageStride() {
@@ -903,6 +913,7 @@
     async function navigate(page, distance = null) {
       if (settling || model.loading || page === model.page) return;
       settling = true;
+      announceTurn();
       deferPaint = retainPages && distance !== null;
       closeEditor();
       const ticket = ++navigationVersion;
@@ -956,6 +967,7 @@
           clearSwipe();
           settling = false;
           if (retainPages) model.onChange();
+          announceTurn();
           rest();
         }
       }
@@ -985,7 +997,8 @@
     });
     pager.addEventListener("keydown", event => {
       if (event.key === "Escape" && editor.classList.contains("is-editing")) {
-        event.preventDefault(); closeEditor(); input.blur(); return;
+        // This Escape is spent on the page number, not on a selection behind it.
+        event.preventDefault(); event.stopPropagation(); closeEditor(); input.blur(); return;
       }
       if (event.target === input || event.altKey || event.ctrlKey || event.metaKey) return;
       const target = { ArrowLeft: model.page - 1, ArrowRight: model.page + 1,
@@ -997,12 +1010,14 @@
 
     async function restoreDrag(displacement) {
       settling = true;
+      announceTurn();
       const ticket = ++navigationVersion;
       try { await settleSwipe(displacement, 0, ticket); }
       finally {
         if (ticket === navigationVersion) {
           clearSwipe();
           settling = false;
+          announceTurn();
           rest();
         }
       }
@@ -1041,6 +1056,7 @@
         if (drag.pageable) showDots();
       }
       if (!drag.horizontal || !drag.pageable) return;
+      announceTurn();
       const distance = x - drag.x;
       const canTurn = distance < 0 ? model.canNext : model.page > 1;
       drag.displacement = canTurn ? Math.sign(distance) * Math.min(Math.abs(distance), pageStride()) : distance * .2;
@@ -1157,6 +1173,10 @@
       localize(language) {
         options.language = language;
         if (!pager.hidden) model.onChange();
+      },
+      // The page that is on screen, and stays there until a turn has settled.
+      page() {
+        return {items:(retainPages ? livePaint?.items : model.items) || [], turning:turning()};
       },
       resources() {
         return {pages:paintedPages.size, limit:3, preparing:deferPaint,

@@ -69,10 +69,10 @@ test('a blocked camera shows a fitted, busy-guarded settings entry beside the ga
     assert.ok(gallery.left - button.right >= 8, `${label}: at least 8px clear of the gallery action (${gallery.left - button.right})`);
     assert.ok(button.top >= view.top && button.right <= view.right, `${label}: inside the scanner`);
     assert.equal(geometry.overflow, false, `${label}: label is not clipped`);
-    // Keyboard focus paints the shared 1px ring on the control itself.
+    // Keyboard focus paints a 1px ring in the control's own ink, inside its white fill.
     await tab.locator('.ktv-scan-gallery').focus();await tab.keyboard.press('Tab');
     assert.equal(await tab.evaluate(() => document.activeElement.id), 'ktv-host-camera-settings', `${label}: keyboard order after the gallery`);
-    assert.match(await settings.evaluate(node => getComputedStyle(node).outlineStyle + ' ' + getComputedStyle(node).outlineWidth), /^solid 1px$/);
+    assert.deepEqual(await settings.evaluate(node => { const style = getComputedStyle(node); return [style.outlineStyle, style.outlineWidth, style.outlineOffset, style.outlineColor === style.color]; }), ['solid', '1px', '-4px', true]);
     // §5.2: busy while the native settings request is pending; duplicates are rejected.
     await settings.click();
     assert.deepEqual(await settings.evaluate(node => [node.disabled, node.getAttribute('aria-busy')]), [true, 'true']);

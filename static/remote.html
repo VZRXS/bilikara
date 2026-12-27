@@ -7,6 +7,9 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
     />
+    <meta name="theme-color" content="#f7f2ea" />
+    <!-- Safari would link UIDs and room passwords as phone numbers. -->
+    <meta name="format-detection" content="telephone=no" />
     <title data-i18n="document.remoteTitle">bilikara remote</title>
     <link rel="icon" href="/pic/icon.png" />
     <link rel="stylesheet" href="/remote.css" />
@@ -25,6 +28,8 @@
   <link rel="stylesheet" href="/gatcha-dice.css" />
   <link rel="stylesheet" href="/media-output.css" />
   <link rel="stylesheet" href="/ktv-remote.css" />
+  <!-- After the stylesheets, as on the other pages: no control exists before it is styled. -->
+  <script src="/first-paint.js"></script>
 </head>
   <body>
     <main class="remote-shell" id="remote-shell">
@@ -92,7 +97,7 @@
                 <h3 class="remote-access-title" data-i18n="internetRemote.localEntry">本地入口</h3>
                 <div class="remote-access-qr">
                   <img id="remote-popover-qr-image" class="remote-popover-qr-image hidden" alt="手机点歌二维码" data-i18n-alt="remote.qrAlt" />
-                  <div id="remote-popover-qr-placeholder" class="remote-popover-qr-placeholder" data-i18n="remote.qrLoading">正在生成二维码...</div>
+                  <div id="remote-popover-qr-placeholder" class="remote-popover-qr-placeholder" data-i18n="remote.qrLoading">正在生成二维码…</div>
                 </div>
                 <a id="remote-popover-url-link" class="remote-popover-url-link remote-access-link" href="/remote" target="_blank" rel="noreferrer">/remote</a>
                 <p id="remote-popover-url-hint" class="remote-popover-url-hint" data-i18n="remote.defaultHint">需与 Host 在同一网络。</p>
@@ -248,9 +253,9 @@
               id="url-input"
               name="url"
               type="text"
-              placeholder="Bilibili 链接 / BV / av / YouTube 链接"
+              placeholder="Bilibili / YouTube 链接 / BV / av"
               data-i18n-placeholder="request.urlPlaceholder"
-              autocomplete="off"
+              autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"
             />
             <div class="action-row request-action-row">
               <button type="submit" class="primary-button" data-i18n="request.submit">点歌</button>
@@ -363,7 +368,7 @@
                     id="sources-follow-uid-input"
                     placeholder="UID 或 UP 主空间链接"
                     data-i18n-placeholder="gatcha.uidPlaceholder"
-                    autocomplete="off"
+                    autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"
                   />
                   <button type="submit" id="sources-add-follow-uid-button" class="primary-button" data-i18n="gatcha.add">添加</button>
                   <button type="button" id="refresh-gatcha-cache-button" class="secondary-button source-refresh-button"
@@ -408,7 +413,7 @@
                   id="sources-favlist-uid-input"
                   placeholder="UID 或 UP 主空间链接"
                   data-i18n-placeholder="gatcha.uidPlaceholder"
-                  autocomplete="off"
+                  autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"
                 />
                 <button type="submit" id="sources-pull-favlist-button" class="primary-button" data-i18n="gatcha.pullFavlist">拉取收藏</button>
               </form>
@@ -503,7 +508,7 @@
             <label for="history-export-page-size" data-i18n="history.exportPageSizeLabel">图片每页歌曲数</label>
             <span class="info-trigger-wrap">
               <button type="button" class="remote-info-button" aria-expanded="false" aria-describedby="history-export-page-info" data-i18n-aria-label="common.moreInfo" aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
-              <span id="history-export-page-info" class="remote-tooltip-bubble" role="tooltip" data-i18n="history.exportPageSizeNote">仅影响图片分页，CSV会导出完整列表</span>
+              <span id="history-export-page-info" class="remote-tooltip-bubble" role="tooltip" data-i18n="history.exportPageSizeNote">仅影响图片分页，CSV 会导出完整列表</span>
             </span>
           </div>
           <select id="history-export-page-size" class="history-export-page-size" aria-label="图片每页歌曲数" data-i18n-aria-label="history.exportPageSizeLabel">
@@ -535,7 +540,7 @@
           </div>
           <div class="gatcha-head-actions">
             <button type="button" id="gatcha-pool-config-toggle" class="secondary-button gatcha-pool-config-toggle" data-i18n="gatcha.poolConfig">
-              自定义卡池
+              卡池设置
             </button>
           </div>
         </div>
@@ -544,14 +549,14 @@
         </div>
         <div id="gatcha-init-view" class="gatcha-content">
           <p class="gatcha-desc" data-i18n="gatcha.description">从所选范围随机抽取一首歌曲</p>
-          <p id="gatcha-login-notice" class="gatcha-login-notice" data-i18n="gatcha.loginRequired">请登录 Bilibili 账号</p>
+          <p id="gatcha-login-notice" class="gatcha-login-notice" data-i18n="gatcha.loginOnHost" hidden>请先在 Host 登录 Bilibili</p>
           <button type="button" id="gatcha-button" class="primary-button" data-i18n="gatcha.title">试试运气</button>
         </div>
         <div id="gatcha-result-view" class="gatcha-content hidden">
           <div class="gatcha-result-copy">
             <p class="gatcha-label" data-i18n="gatcha.resultLabel">运气不错，抽到了：</p>
             <div id="gatcha-candidate-cover" class="search-result-cover" aria-hidden="true"></div>
-            <h3 id="gatcha-candidate-title" data-i18n="gatcha.titleLoading">歌曲标题加载中...</h3>
+            <h3 id="gatcha-candidate-title" data-i18n="gatcha.titleLoading">歌曲标题加载中…</h3>
           </div>
           <div class="action-row gatcha-actions">
             <button type="button" id="gatcha-confirm-button" class="primary-button" data-i18n="gatcha.confirm">确定点歌</button>
@@ -590,6 +595,7 @@
               aria-controls="binding-sheet-video-options-wrap"
             >
               <span data-i18n="binding.video">视频画面（选一个）</span>
+              <span class="binding-accordion-value"></span>
               <svg class="binding-accordion-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
             </button>
             <div id="binding-sheet-video-options-wrap" class="binding-accordion-panel hidden">
@@ -605,6 +611,7 @@
               aria-controls="binding-sheet-audio-options-wrap"
             >
               <span data-i18n="binding.audio">音频轨道（至少选一个）</span>
+              <span class="binding-accordion-value"></span>
               <svg class="binding-accordion-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
             </button>
             <div id="binding-sheet-audio-options-wrap" class="binding-accordion-panel hidden">
@@ -654,9 +661,10 @@
                 aria-label="关闭" data-i18n-aria-label="common.close"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
             </div>
           </div>
-          <div class="gatcha-scope-tabs" data-gatcha-scope-tabs role="tablist" hidden></div>
+          <div class="gatcha-scope-tabs" data-gatcha-scope-tabs role="tablist" aria-label="抽取范围" data-i18n-aria-label="gatcha.scope" hidden></div>
           <select id="gatcha-pool-scope" class="gatcha-scope-select" hidden tabindex="-1" aria-hidden="true"></select>
           <div class="gatcha-scope-panel" data-gatcha-scope-panel hidden></div>
+          <div class="pool-config-body">
           <section class="binding-sheet-section pool-config-section" data-gatcha-personal-pool>
             <div id="gatcha-pool-weight-label" class="pool-weight-scale">
               <span class="pool-weight-side" data-pool-weight-side="uid"><span class="pool-weight-swatch" aria-hidden="true"></span><span data-pool-weight-text>UID 50%</span></span>
@@ -686,6 +694,7 @@
             </div>
             <div id="gatcha-pool-favlist-options" class="binding-option-list pool-config-option-list"></div>
           </section>
+          </div>
           <p class="gatcha-scope-summary" data-gatcha-scope-summary aria-live="polite" hidden></p>
           <div class="binding-sheet-actions">
             <button type="button" id="gatcha-pool-config-sheet-cancel" class="ghost-button" data-i18n="common.cancel">取消</button>
@@ -871,7 +880,7 @@
               </div>
               <div class="playback-sheet-summary-copy">
                 <div class="playback-metadata-field playback-metadata-title-field" data-playback-metadata-field="title">
-                  <h3 id="current-title" class="playback-metadata-text" data-i18n="remote.loadingState">正在读取状态...</h3>
+                  <h3 id="current-title" class="playback-metadata-text" data-i18n="remote.loadingState">正在读取状态…</h3>
                 </div>
                 <div class="playback-metadata-field hidden" data-playback-metadata-field="requester">
                   <p id="current-requester" class="requester-meta requester-line playback-metadata-text hidden"></p>
@@ -986,43 +995,7 @@
           <section class="playback-sheet-secondary" aria-label="设置" data-i18n-aria-label="settings.title">
             <p id="playback-sheet-output-notice" class="playback-sheet-output-notice" data-media-output-notice role="status" hidden></p>
             <div class="playback-sheet-settings-card">
-              <section id="remote-av-sync-panel" class="remote-setting-panel">
-                <div class="remote-setting-copy">
-                  <div class="remote-setting-header remote-contextual-info-region">
-                    <p class="panel-tag" data-i18n="player.avSyncTag">音画延迟</p>
-                    <div class="info-trigger-wrap">
-                      <button type="button" class="remote-info-button" aria-expanded="false"
-                        aria-describedby="remote-av-sync-info" data-i18n-aria-label="common.moreInfo"
-                        aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
-                      <div class="remote-tooltip-bubble" id="remote-av-sync-info" role="tooltip"
-                        data-i18n="player.avSyncHint">正数表示画面提前，负数表示画面延后。</div>
-                    </div>
-                    <span data-media-output-latency hidden></span>
-                  </div>
-                </div>
-                <div class="remote-setting-controls">
-                  <button type="button" class="ghost-button remote-step-button" data-av-step="-200">-200</button>
-                  <button type="button" class="ghost-button remote-step-button" data-av-step="-50">-50</button>
-                  <button type="button" class="ghost-button remote-step-button" data-av-step="50">+50</button>
-                  <button type="button" class="ghost-button remote-step-button" data-av-step="200">+200</button>
-                  <button type="button" id="remote-av-offset-reset-button" class="ghost-button remote-reset-button" data-reset-av-offset disabled data-i18n="common.resetShort">复位</button>
-                  <label class="remote-input-wrap" for="remote-av-offset-input">
-                    <input id="remote-av-offset-input" type="number" min="-5000" max="5000" step="10" value="0" />
-                    <span data-i18n="player.ms">ms</span>
-                  </label>
-                  <button type="button" id="remote-av-delay-lock-button" class="ghost-button remote-lock-button" data-av-delay-lock disabled data-i18n-aria-label="player.lockAvDelay" aria-label="锁定为全局音画延迟">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" data-av-lock-icon="unlocked">
-                      <rect x="5.5" y="10" width="13" height="10" rx="2"></rect>
-                      <path d="M15.5 10V6.5a3.5 3.5 0 0 1 7 0V7.5"></path>
-                    </svg>
-                    <svg class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" data-av-lock-icon="locked">
-                      <rect x="5.5" y="10" width="13" height="10" rx="2"></rect>
-                      <path d="M8.5 10V7.5a3.5 3.5 0 0 1 7 0V10"></path>
-                    </svg>
-                  </button>
-                </div>
-              </section>
-              <section id="remote-volume-panel" class="remote-setting-panel">
+              <section id="remote-volume-panel" class="remote-setting-panel" role="group" aria-label="播放音量" data-i18n-aria-label="player.volumeTag">
                 <div class="remote-setting-copy">
                   <div class="remote-setting-header remote-contextual-info-region">
                     <p class="panel-tag" data-i18n="player.volumeTag">播放音量</p>
@@ -1061,7 +1034,7 @@
                   <button type="button" class="remote-volume-value" id="remote-volume-value">100%</button>
                 </div>
               </section>
-              <section id="remote-key-shift-panel" class="remote-setting-panel">
+              <section id="remote-key-shift-panel" class="remote-setting-panel" role="group" aria-label="音调调整" data-i18n-aria-label="player.keyShiftTag">
                 <div class="remote-setting-copy">
                   <div class="remote-setting-header remote-contextual-info-region">
                     <p class="panel-tag" data-i18n="player.keyShiftTag">音调调整</p>
@@ -1082,6 +1055,42 @@
                     <span data-i18n="player.keyUnit">key</span>
                   </label>
                   <button type="button" id="remote-key-shift-inc-button" class="ghost-button remote-step-button">+1</button>
+                </div>
+              </section>
+              <section id="remote-av-sync-panel" class="remote-setting-panel" role="group" aria-label="音画延迟" data-i18n-aria-label="player.avSyncTag">
+                <div class="remote-setting-copy">
+                  <div class="remote-setting-header remote-contextual-info-region">
+                    <p class="panel-tag" data-i18n="player.avSyncTag">音画延迟</p>
+                    <div class="info-trigger-wrap">
+                      <button type="button" class="remote-info-button" aria-expanded="false"
+                        aria-describedby="remote-av-sync-info" data-i18n-aria-label="common.moreInfo"
+                        aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
+                      <div class="remote-tooltip-bubble" id="remote-av-sync-info" role="tooltip"
+                        data-i18n="player.avSyncHint">正数表示画面提前，负数表示画面延后。</div>
+                    </div>
+                    <span data-media-output-latency hidden></span>
+                  </div>
+                </div>
+                <div class="remote-setting-controls">
+                  <button type="button" class="ghost-button remote-step-button" data-av-step="-200">-200</button>
+                  <button type="button" class="ghost-button remote-step-button" data-av-step="-50">-50</button>
+                  <button type="button" class="ghost-button remote-step-button" data-av-step="50">+50</button>
+                  <button type="button" class="ghost-button remote-step-button" data-av-step="200">+200</button>
+                  <button type="button" id="remote-av-offset-reset-button" class="ghost-button remote-reset-button" data-reset-av-offset disabled data-i18n="common.resetShort">复位</button>
+                  <label class="remote-input-wrap" for="remote-av-offset-input">
+                    <input id="remote-av-offset-input" type="number" min="-5000" max="5000" step="10" value="0" />
+                    <span data-i18n="player.ms">ms</span>
+                  </label>
+                  <button type="button" id="remote-av-delay-lock-button" class="ghost-button remote-lock-button" data-av-delay-lock disabled data-i18n-aria-label="player.lockAvDelay" aria-label="锁定为全局音画延迟">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" data-av-lock-icon="unlocked">
+                      <rect x="5.5" y="10" width="13" height="10" rx="2"></rect>
+                      <path d="M15.5 10V6.5a3.5 3.5 0 0 1 7 0V7.5"></path>
+                    </svg>
+                    <svg class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" data-av-lock-icon="locked">
+                      <rect x="5.5" y="10" width="13" height="10" rx="2"></rect>
+                      <path d="M8.5 10V7.5a3.5 3.5 0 0 1 7 0V10"></path>
+                    </svg>
+                  </button>
                 </div>
               </section>
               <section id="remote-ear-monitor" class="remote-setting-panel remote-ear-monitor-panel" aria-labelledby="ear-monitor-title" hidden>
@@ -1171,10 +1180,13 @@
     <div id="remote-identity-modal" class="remote-identity-modal hidden" role="dialog" aria-modal="true" aria-labelledby="remote-identity-title">
       <div class="remote-identity-backdrop" id="remote-identity-backdrop"></div>
       <div class="remote-identity-card">
-        <h2 id="remote-identity-title" data-i18n="remoteIdentity.registerTitle">添加点歌用户</h2>
+        <div class="binding-sheet-head">
+          <h2 id="remote-identity-title" data-i18n="remoteIdentity.registerTitle">添加点歌用户</h2>
+          <button type="button" id="remote-identity-close" class="binding-sheet-close hidden" aria-label="关闭" data-i18n-aria-label="common.close"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
+        </div>
         <p id="remote-identity-description" class="remote-identity-description" data-i18n="remoteIdentity.registerDescription">首次使用须填写用户名，登记后本设备将始终使用该身份点歌。</p>
         <form id="remote-identity-form" class="remote-identity-form">
-          <input id="remote-identity-input" name="remote_identity" type="text"  required autocomplete="nickname" aria-label="用户名" data-i18n-aria-label="remoteIdentity.inputLabel" data-i18n-placeholder="remoteIdentity.inputPlaceholder" placeholder="输入用户名" />
+          <input id="remote-identity-input" name="remote_identity" type="text"  required autocomplete="nickname" autocorrect="off" spellcheck="false" aria-label="用户名" data-i18n-aria-label="remoteIdentity.inputLabel" data-i18n-placeholder="remoteIdentity.inputPlaceholder" placeholder="输入用户名" />
           <div class="remote-identity-actions">
             <button type="button" id="remote-identity-cancel" class="ghost-button hidden" data-i18n="common.cancel">取消</button>
             <button type="button" id="remote-identity-mode-exit" class="ghost-button hidden" data-i18n="remoteMode.exit">返回 Host</button>
@@ -1208,7 +1220,7 @@
         <p id="duplicate-request-message"></p>
         <div class="history-export-actions">
           <button type="submit" value="cancel" class="ghost-button" data-i18n="common.cancel" autofocus>取消</button>
-          <button type="submit" value="confirm" class="primary-button" data-i18n="common.confirm">确认</button>
+          <button type="submit" value="confirm" id="duplicate-request-confirm" class="primary-button" data-i18n="request.duplicateAction">继续点歌</button>
         </div>
       </form>
     </dialog>
@@ -1222,7 +1234,7 @@
         <p id="cast-recovery-note" class="cast-recovery-note"></p>
         <div id="cast-recovery-actions" class="history-export-actions cast-recovery-actions">
           <button type="button" id="cast-recovery-retry" class="ghost-button" data-i18n="cast.retryNow">立即重试</button>
-          <button type="button" id="cast-recovery-local" class="primary-button" data-i18n="castRecovery.localRemote">断开并改由 Host 播放</button>
+          <button type="button" id="cast-recovery-local" class="primary-button" data-i18n="castRecovery.localRemote">断开投屏，在 Host 播放</button>
         </div>
       </div>
     </dialog>
@@ -1234,8 +1246,7 @@
             <button type="button" class="remote-info-button" aria-expanded="false" aria-describedby="ktv-transport-info" data-i18n-aria-label="common.moreInfo"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
             <span class="remote-tooltip-bubble" id="ktv-transport-info" role="tooltip">
               <span data-i18n="ktv.remoteGuide"></span>
-              <span id="ktv-connection-detail"></span>
-              <span id="ktv-secure-fallback" data-i18n="ktv.secureFallback" hidden>本地 HTTP 连接未加密，二维码中的授权信息会经局域网传给 Host。仅在你信任的网络中使用；图片不会上传。</span>
+              <span id="ktv-secure-fallback" data-i18n="ktv.secureFallback" hidden>本地 HTTP 连接未加密，二维码中的授权信息会经局域网传给 Host。仅在你信任的网络中使用。</span>
             </span>
           </span>
         </div>
@@ -1278,7 +1289,7 @@
       <div class="ktv-actions">
         <button type="button" id="ktv-cancel-session" class="ghost-button" data-i18n="ktv.cancelSession">取消本次协助</button>
         <button type="button" id="ktv-check" class="primary-button" data-i18n="ktv.check" hidden>检查连接</button>
-        <button type="button" id="ktv-rescan" class="ghost-button settings-tool-button" data-i18n="ktv.rescan" hidden>重新扫码</button>
+        <button type="button" id="ktv-rescan" class="ghost-button" data-i18n="ktv.rescan" hidden>重新扫码</button>
       </div>
     </dialog>
     <script src="/internet-remote-transport.js" defer></script>

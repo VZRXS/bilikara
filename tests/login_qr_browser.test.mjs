@@ -303,3 +303,46 @@ for(const engine of [chromium,webkit])for(const [platform,width] of [['desktop',
   assert.equal(asked.length,phone?4:5);
   assert.deepEqual(errors,[]);
 });
+
+for(const [platform,width,height] of [['desktop',1280,900],['android',393,736]])test(`${platform} draw page leads to the sign-in and asks for a code`,{timeout:90000,skip:process.platform!=='linux'},async t=>{
+  const home=ownedDirectory('login from draw');removeAfterHosts(t, home);
+  const phone=platform==='android';
+  const host=await RunningHost.start(phone?alpha:desktop,home,phone?[home,path.join(root,'static')]:['--data-dir',path.join(home,'data'),'--static-dir',path.join(root,'static')],isolatedEnvironment(home),phone);
+  t.after(()=>host.close());
+  const browser=await chromium.launch();t.after(()=>browser.close());
+  const context=await browser.newContext({viewport:{width,height},hasTouch:phone,isMobile:phone});
+  await context.addCookies([...host.cookies].map(([name,value])=>({name,value,url:host.base})));
+  await context.addInitScript(()=>localStorage.setItem('bilikara.update.automatic','false'));
+  await context.route('**/*',r=>new URL(r.request().url()).origin===host.base?r.continue():r.abort());
+  let asked=0;
+  await context.route('**/api/bbdown/login/start',async route=>{asked+=1;await route.fulfill({status:503,json:{ok:false,error:'isolated login unavailable'}});});
+  const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+  await page.goto(host.base);await page.waitForFunction(()=>typeof state!=='undefined'&&state.hasValidStateResponse);
+  await page.evaluate(()=>{state.eventSource?.close();fetchState=pollHostState=async()=>{};setLanguage('zh');activateHostWorkspace('random');});
+  const draw=page.locator('#gatcha-button');
+  assert.equal(await draw.textContent(),'去登录');
+  await draw.click();
+  await waitFor(()=>asked>0,'the sign-in asks for a code');
+  const shown=await page.evaluate(()=>{
+    const button=document.getElementById('bbdown-login-button'),box=button.getBoundingClientRect();
+    return {settings:document.documentElement.dataset.hostSettings??null,workspace:state.activeHostWorkspace,
+      reachable:document.elementFromPoint(box.left+box.width/2,box.top+box.height/2)?.closest('button')===button};
+  });
+  assert.equal(shown.reachable,true,JSON.stringify(shown));
+  if(phone)assert.equal(shown.settings,'false',JSON.stringify(shown));
+  else assert.equal(shown.workspace,'random','the runtime menu opens over the draw page');
+  if(phone){
+    // The answer to the last code can come in between; the same button would then sign out.
+    await page.waitForFunction(()=>!state.bbdownLoginRequesting);
+    assert.deepEqual(await page.evaluate(async()=>{
+      const seen=[],login=(logged_in,phase)=>{state.data={...state.data,bbdown:{...state.data.bbdown,logged_in,login:{state:phase,logged_in}}};renderBBDownLogin(state.data.bbdown.login);};
+      elements.bbdownLoginButton.addEventListener('click',event=>{event.stopImmediatePropagation();seen.push(state.data.bbdown.login.logged_in);},true);
+      for(const signedIn of [false,true]){
+        login(false,'idle');openBilibiliSignIn();if(signedIn)login(true,'logged_in');
+        for(let i=0;i<3;i+=1)await new Promise(requestAnimationFrame);
+      }
+      return seen;
+    }),[false]);
+  }
+  assert.deepEqual(errors,[]);
+});

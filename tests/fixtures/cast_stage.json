@@ -29,6 +29,12 @@
     33,
     1
    ],
+   "feedback_value": [
+    163,
+    54,
+    33,
+    1
+   ],
    "line": [
     87,
     63,
@@ -258,6 +264,12 @@
     96,
     1
    ],
+   "feedback_value": [
+    229,
+    120,
+    96,
+    1
+   ],
    "line": [
     246,
     241,
@@ -481,6 +493,12 @@
     255,
     1
    ],
+   "feedback_value": [
+    111,
+    220,
+    255,
+    1
+   ],
    "line": [
     255,
     255,
@@ -699,6 +717,7 @@
    "muted": "--muted",
    "accent": "--accent",
    "accent_text": "--accent-text",
+   "feedback_value": "--accent-text",
    "line": "--modal-card-border",
    "surface": "--modal-card-bg",
    "toast": "--fullscreen-toast-bg",
@@ -732,6 +751,7 @@
    "muted": "--muted",
    "accent": "--accent",
    "accent_text": "--accent-text",
+   "feedback_value": "--accent-text",
    "line": "--modal-card-border",
    "surface": "--modal-card-bg",
    "toast": "--fullscreen-toast-bg",
@@ -765,6 +785,7 @@
    "muted": "--muted",
    "accent": "--accent",
    "accent_text": "--accent-text",
+   "feedback_value": "--accent-text",
    "line": "--modal-card-border",
    "surface": "--modal-card-bg",
    "toast": "--fullscreen-toast-bg",
@@ -988,6 +1009,41 @@
    13,
    400,
    null
+  ]
+ },
+ "invite": {
+  "code": 273.594,
+  "margin": 11,
+  "radius": "14px",
+  "wide": 0.44,
+  "gaps": [
+   38.4,
+   10.08
+  ],
+  "title": [
+   43.52,
+   700,
+   54.4
+  ],
+  "hint": [
+   28.16,
+   700,
+   39.424
+  ],
+  "url": [
+   28.16,
+   700,
+   39.424
+  ],
+  "inks": {
+   "title": "rgb(255, 255, 255)",
+   "hint": "rgba(255, 255, 255, 0.68)",
+   "url": "rgb(255, 255, 255)"
+  },
+  "words": [
+   "扫码点歌",
+   "手机连上同一个 Wi-Fi，歌会在这里播放。",
+   "http://192.0.2.7:8080/remote"
   ]
  }
 }

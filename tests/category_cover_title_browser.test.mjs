@@ -3,7 +3,7 @@
 // desktop Host and the native alpha phone Host alike, in every theme. Type
 // sizes stay with their owners. The Remote keeps its own frosted title pill.
 import assert from 'node:assert/strict';
-import {mkdirSync, mkdtempSync, rmSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import path from 'node:path';
 import test, {before} from 'node:test';
 import {chromium} from 'playwright';
@@ -164,5 +164,38 @@ test('Remote category covers keep their title pill without an outline', {skip, t
       assert.equal(cover.stroke, '0px', `${theme} ${cover.title}`);
       assert.equal(cover.scrim.content, 'none', `${theme} the pill needs no scrim`);
     }
+  }
+});
+
+test('Japanese category names wrap between words on every cover', {skip, timeout: 180000}, async t => {
+  const messages = JSON.parse(readFileSync(path.join(root, 'static/i18n.json'), 'utf8')).languages.ja;
+  const names = Object.entries(messages).filter(([key]) => key.startsWith('search.category.')).map(([, name]) => name);
+  assert.ok(names.length >= 40, `${names.length} Japanese names`);
+  const pages = await Promise.all([
+    openCategoryHome(t, 'desktop', {width: 1440, height: 900}),
+    openCategoryHome(t, 'phone', {width: 360, height: 780}),
+    openCategoryHome(t, 'remote', {width: 360, height: 780}),
+  ]);
+  for (const [index, page] of pages.entries()) {
+    // Every name in a real cover's own box, whichever page it belongs to.
+    const broken = await page.evaluate(names => {
+      setLanguage('ja');
+      const label = [...document.querySelectorAll('[data-category-browser-grid] .category-browser-card-name')].find(name => name.getClientRects().length);
+      return names.flatMap(name => {
+        label.textContent = name;
+        const node = label.firstChild, range = document.createRange(), lines = [];
+        let top = null;
+        for (let at = 0; at < node.length; at++) {
+          range.setStart(node, at); range.setEnd(node, at + 1);
+          const box = range.getClientRects()[0];
+          if (!box?.width) continue;
+          if (top === null || box.top > top + box.height / 2) { lines.push(''); top = box.top; }
+          lines[lines.length - 1] += node.data[at];
+        }
+        const words = name.split(/[\s\u200b]|(?<=！)/).filter(Boolean);
+        return lines.length > 1 && lines.some(line => !words.some(word => line.startsWith(word))) ? [lines.join('|')] : [];
+      });
+    }, names);
+    assert.deepEqual(broken, [], ['desktop', 'phone', 'Remote'][index]);
   }
 });

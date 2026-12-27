@@ -2,7 +2,7 @@
 // to the Host-provided page, and the App/Gradle wiring that serves it.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {readFileSync} from 'node:fs';
+import {readFileSync, readdirSync} from 'node:fs';
 import vm from 'node:vm';
 import {webcrypto} from 'node:crypto';
 
@@ -436,6 +436,18 @@ test('a public room page asks the App for its camera permission with an id-bound
   assert.equal(load({transport: {mode: 'lan'}}).context.BilikaraRemoteCamera, undefined);
   assert.equal(load({marker: false, transport: {mode: 'internet'}}).context.BilikaraRemoteCamera, undefined);
   assert.equal(load({transport: {mode: 'internet'}, bridge: null}).context.BilikaraRemoteCamera, undefined);
+});
+
+test('every native dialog wears the page panel and its action roles, not Material stock colours', () => {
+  const dialogs = readdirSync(java).map(name => read(name))
+    .filter(source => source.includes('AlertDialog.Builder('));
+  assert.equal(dialogs.length, 2, 'leaving the Remote and the WebView diagnosis');
+  for (const source of dialogs) assert.equal(source.split('AlertDialog.Builder(').length,
+    source.replace('fun AlertDialog.paintPanel(', '').split('paintPanel(').length);
+  const css = repo('static/remote.css'), kotlin = read('RemoteBuiltin.kt');
+  for (const ink of ['1D1A18', 'F6F1EB', 'F0F4F8']) {
+    assert.ok(kotlin.includes(`0xFF${ink}`) && css.toUpperCase().includes(`--INK: #${ink}`), `the page's ink ${ink}`);
+  }
 });
 
 test('the App serves one page from one source, from the public sync list, and falls back once per session', () => {

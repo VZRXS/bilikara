@@ -20,7 +20,7 @@ test('actual Host and two Remotes preserve stable identities through roster edit
     directory, process.env.BILIKARA_TEST_CHROMIUM_EXECUTABLE || chromium.executablePath()], environment, 240000);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const evidence = JSON.parse(result.stdout.trim());
-  assert.equal(evidence.passed.length, 10);
+  assert.equal(evidence.passed.length, 11);
   assert.ok(evidence.passed.includes('atomic batch deletion revokes both devices'));
   assert.ok(evidence.passed.includes('touch checkbox selection, immediate group drag, and interrupted gesture cancellation'));
   if (process.env.BILIKARA_SESSION_USERS_EVIDENCE) {

@@ -161,7 +161,7 @@
   cursor: pointer;
   touch-action: manipulation;
 }
-.result-pager button:disabled { cursor: default; }
+.result-pager button:disabled { cursor: not-allowed; }
 .result-pager button:not(:disabled):active { background: var(--host-control-pressed-bg); }
 .result-pager [data-page-action] {
   width: 44px;

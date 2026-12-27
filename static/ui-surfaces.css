@@ -5,8 +5,12 @@
   /* Controls retain app pressed/focus feedback instead of WebKit's tap tint. */
   -webkit-tap-highlight-color: transparent;
   --request-song-grid-gap: 8px;
+  /* Phone layouts keep two song cards per row and add one per further 200px (tablets, unfolded phones). */
+  --request-phone-song-columns: repeat(auto-fill, minmax(min(200px, 45%), 1fr));
   --request-compact-grid-gap: 10px;
   --settings-group-bg: #ffffff;
+  /* Unfilled part of every volume and weight slider, both clients. */
+  --range-track-bg: rgba(109, 98, 88, 0.22);
   --queue-order-bg: rgba(255, 255, 255, 0.96);
   --queue-order-border: 1.4px solid rgba(109, 98, 88, 0.18);
   --queue-order-color: rgba(91, 78, 69, 0.92);
@@ -14,6 +18,10 @@
   --queue-ready-border-color: rgba(43, 123, 96, 0.4);
   --queue-ready-shadow: 0 0 0 3px rgba(43, 123, 96, 0.07);
 }
+/* The markup is Chinese. Until the saved language is read (first-paint.js),
+   its words stay unpainted; surfaces and icons already show. */
+:root[data-awaiting-language] body { -webkit-text-fill-color: transparent; }
+:root[data-awaiting-language] :is(.remote-brand-wordmark, .host-brand h1) { -webkit-text-fill-color: currentColor; }
 /* Text styles (AGENTS.md §5.3). A rule names a style, never a number: the size
    and the line height of one style belong together, in whole pixels. Text of
    one line in a control of fixed height names the size only, and the control
@@ -148,6 +156,7 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
   --settings-group-bg: #302925;
+  --range-track-bg: rgba(255, 255, 255, 0.18);
   --queue-order-bg: rgba(30, 26, 23, 0.96);
   --queue-order-border: 1.4px solid rgba(246, 241, 235, 0.15);
   --queue-order-color: var(--ink);
@@ -158,6 +167,7 @@
 :root[data-theme="blue"] {
   color-scheme: dark;
   --settings-group-bg: #1e293b;
+  --range-track-bg: rgba(255, 255, 255, 0.18);
   --queue-order-bg: rgba(8, 18, 32, 0.96);
   --queue-order-border: 1.4px solid rgba(148, 202, 233, 0.18);
   --queue-order-color: var(--ink);
@@ -175,11 +185,15 @@
   --field-focus-shadow: 0 0 0 var(--focus-spread) var(--accent-soft-hover);
   --action-focus-outline: var(--field-focus-outline);
   --filled-action-focus-outline: 1px solid var(--primary-action-color);
+  /* Inside the fill: at its edge a light line would merge with a light page. */
+  --filled-action-focus-outline-offset: -4px;
 }
 @media (forced-colors: active) {
   :root {
-    --field-focus-outline: 1px solid Highlight;
-    --filled-action-focus-outline: 1px solid ButtonText;
+    /* Every action is outlined in this mode, so focus needs more than a color change. */
+    --field-focus-outline: 3px solid Highlight;
+    --filled-action-focus-outline: 3px solid ButtonText;
+    --filled-action-focus-outline-offset: -1px;
   }
 }
 .queue-order {
@@ -425,6 +439,8 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   --primary-action-bg: var(--accent);
   --primary-action-color: #ffffff;
   --danger-btn-color: #a53c3c;
+  /* Error sentences and failed marks. The fills keep --red. */
+  --danger-text: var(--red);
   --outline-action-border: #94847a;
   --modal-surface-rgb: 255, 250, 244;
   --modal-card-bg: rgba(var(--modal-surface-rgb), 0.90);
@@ -439,13 +455,37 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   --panel-header-content-gap: 12px;
   --host-control-hover-bg: rgba(255, 255, 255, 0.95);
   --host-control-pressed-bg: color-mix(in srgb, var(--sync-btn-bg, var(--btn-secondary-bg)), var(--ink) 6%);
+  --press-tint: rgba(29, 26, 24, 0.08);
   --rating-card-shadow: 0 18px 48px rgba(35, 26, 20, 0.24);
+}
+:root:is([data-theme="dark"], [data-theme="blue"]) { --press-tint: rgba(255, 255, 255, 0.1); }
+/* One pointer per state: the hand where a click works, the unavailable sign
+   where it does not, progress while the action runs. Drag handles, sliders,
+   text fields and the caption buttons keep their own. */
+button, select, summary, input[type="checkbox"], input[type="radio"], .selection-option { cursor: pointer; }
+button:disabled, select:disabled, input[type="checkbox"]:disabled, input[type="radio"]:disabled { cursor: not-allowed; }
+button[aria-busy="true"]:disabled, select[aria-busy="true"]:disabled { cursor: progress; }
+.window-control-button { cursor: default; }
+/* Every enabled action answers a press at once, touch included: one tint over
+   its own fill, inside its own shape. A control that paints another pressed
+   surface sets --press-tint to transparent, and one that casts a shadow names it
+   in --rest-shadow so it stays. Drag handles and user names are left out: their
+   box is larger than the badge they show. */
+:root :is(button, summary, [role="button"]):not(.queue-drag-handle):not(.queue-current-drag-handle):not(.session-user-name):active:not(:disabled):not([aria-disabled="true"]):not([aria-busy="true"]) {
+  box-shadow: inset 0 0 0 999px var(--press-tint), var(--rest-shadow, 0 0 transparent);
+}
+:root :is(.topbar :is(.mode-control, .status-chip) > button, .android-host-dock button) { --press-tint: transparent; }
+/* White text on the Dark accent gains contrast from a darker press, not a lighter one. */
+:root[data-theme="dark"] :is(.next-button, .primary-button, .cast-primary, .audio-variant-button.active, .stage-controls-toggle,
+  .add-form button[type="submit"], .compact-form button[type="submit"], .session-user-form button):not(.player-transport-button) {
+  --press-tint: rgba(0, 0, 0, 0.16);
 }
 :root[data-theme="dark"] {
   --primary-action-bg: var(--accent-deep);
   --primary-action-color: #ffffff;
   --outline-action-border: #877a70;
   --danger-btn-color: #f38e91;
+  --danger-text: var(--danger-btn-color);
   --danger-btn-bg: rgba(243, 142, 145, 0.10);
   --danger-btn-hover-bg: rgba(243, 142, 145, 0.17);
   --danger-icon-bg: rgba(243, 142, 145, 0.14);
@@ -460,6 +500,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   --primary-action-color: #071c2a;
   --outline-action-border: #6b8196;
   --danger-btn-color: #fb7185;
+  --danger-text: var(--danger-btn-color);
   --danger-btn-bg: rgba(251, 113, 133, 0.10);
   --danger-btn-hover-bg: rgba(251, 113, 133, 0.17);
   --danger-icon-bg: rgba(251, 113, 133, 0.14);
@@ -502,12 +543,14 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   outline: var(--action-focus-outline);
   outline-offset: var(--field-focus-outline-offset);
 }
-/* The filled action keeps that same fine geometry in its paired foreground. */
-:root :is(.action-primary, .next-button, .primary-button, .cast-primary,
-  .add-form button[type="submit"]):not(.action-destructive):focus-visible,
+/* The filled action keeps that same fine line in its paired foreground, set into
+   the fill. The Remote play button is a light surface, not a filled action. */
+:root :is(.action-primary, .next-button, .primary-button:not(.player-transport-button), .cast-primary, .audio-variant-button.active,
+  .stage-controls-toggle, .volume-mute-button.is-muted, .remote-mute-button.is-muted,
+  :is(.add-form, .compact-form, .session-user-form) button[type="submit"]):not(.action-destructive):focus-visible,
 :root .mode-switch:not(.theme-switch) .mode-button.active:focus-visible {
   outline: var(--filled-action-focus-outline);
-  outline-offset: var(--field-focus-outline-offset);
+  outline-offset: var(--filled-action-focus-outline-offset);
 }
 @media (hover: hover) and (pointer: fine) {
   :root:not([data-ui-client="remote"]) .action-outline:not(:disabled):hover {
@@ -523,6 +566,16 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
     background: var(--danger-btn-hover-bg);
     color: var(--danger-btn-color, var(--red));
   }
+  /* Segments, track pills and text targets answer with color alone: a shared
+     track or a scrolling row must not shift under the pointer. */
+  :root:not([data-ui-client="remote"]) :is(.android-page-tabs, .request-subview-tabs, .request-mode-tabs, .gatcha-scope-tabs, .rating-tabs)
+    > button:not(:disabled):not([aria-selected="true"]):not([aria-pressed="true"]):not(.active):hover,
+  :root:not([data-ui-client="remote"]) .mode-switch:not(.theme-switch) .mode-button:not(.active):hover { color: var(--ink); }
+  :root:not([data-ui-client="remote"]) .mode-switch:not(.theme-switch) .mode-button:hover { transform: none; }
+  :root:not([data-ui-client="remote"]) .audio-variant-button:not(.active):not(:disabled):hover { border-color: var(--accent); color: var(--ink); }
+  :root:not([data-ui-client="remote"]) .volume-value-button:not(:disabled):hover { background: var(--host-control-pressed-bg); }
+  :root:not([data-ui-client="remote"]) .song-detail-bilibili-link:hover { text-decoration-thickness: 2px; }
+  :root:not([data-ui-client="remote"]) .cast-dlna-entry > summary:hover { color: var(--accent-text); }
 }
 
 /* Shared setting switches: the associated label owns its row-sized target;
@@ -694,6 +747,26 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   margin-inline-end: var(--panel-header-control-offset);
 }
 :root .rating-header + .rating-tabs { margin-top: var(--panel-header-content-gap); }
+/* Every client names the song being rated: the tabs switch between two songs. */
+:root .rating-song-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  padding-right: 0;
+}
+/* The shortest phone windows fit the title in one line above the stars. */
+@media (max-height: 480px) {
+  :root .rating-song-title { -webkit-line-clamp: 1; line-clamp: 1; }
+  :root .rating-body .song-detail-facts { gap: 6px; }
+}
+/* Below that the link moves beside the uploader, so the stars stay in sight. */
+@media (max-height: 340px) {
+  :root .rating-body .song-detail-facts { flex-flow: row wrap; align-content: start; gap: 0 12px; padding-block: 0; }
+  :root .rating-body .song-detail-facts > :is(.rating-song-title, .rating-score) { flex: 0 0 100%; }
+  :root .rating-body .song-detail-facts > .rating-owner { flex: 1 1 0; min-width: 0; }
+}
 :root .rating-tabs + [data-rating-content] { margin-top: var(--panel-header-content-gap); }
 /* Absolute close controls must reserve the same title-row space as flex/grid
    headers. Extra title lines grow naturally. */
@@ -706,18 +779,24 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
    titles readable; wrap the action group as a unit when translation needs it. */
 :root .pool-config-list-head {
   flex-wrap: wrap;
-  gap: 6px 8px;
+  align-content: flex-start;
+  gap: 2px 8px;
 }
 :root .pool-config-list-head > h3 {
   /* The title and its selected count stay on one line; the bulk tools wrap
      below them first when the head is narrow. */
   flex: 1 0 auto;
+  /* About the longer of the two titles, so neighbouring heads wrap together. */
+  min-width: min(100%, 11.25em);
   max-width: 100%;
-  margin: 0;
+  /* Level with the 32px tools beside it, and close above them once they wrap. */
+  align-self: flex-start;
+  margin: 4px 0 0;
   font-size: var(--text-body);
   font-weight: 700;
   line-height: var(--text-body-line);
 }
+:root:lang(en) .pool-config-list-head > h3 { min-width: min(100%, 13.75em); }
 :root .pool-config-list-head > h3 > .pool-config-count {
   margin-inline-start: 8px;
   color: var(--muted);
@@ -726,9 +805,10 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   white-space: nowrap;
 }
 :root .pool-config-count[hidden] { display: none; }
-@media (max-width: 359.98px) {
-  /* Below the common 360px phone width the head shows only the numbers, so
-     the title, count and bulk tools keep their one-line rhythm. */
+@media (max-width: 359.98px), (max-height: 480px) and (min-width: 600px) {
+  /* Below the common 360px phone width, and in the half-width columns of a
+     landscape phone, the head shows only the numbers, so the title, count and
+     bulk tools keep their one-line rhythm. */
   :root .pool-config-count-label {
     position: absolute;
     width: 1px;
@@ -742,7 +822,6 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
    slider, above that source's column, around the control's caption. The
    swatches repeat the slider's filled and resting track colours. */
 :root .pool-weight-scale {
-  --pool-weight-rest: rgba(109, 98, 88, 0.22);
   grid-column: 1 / -1;
   display: grid;
   grid-template-columns: auto minmax(min-content, 1fr) auto;
@@ -751,7 +830,6 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   font-size: var(--text-help);
   line-height: var(--text-help-line);
 }
-:root[data-ui-client="remote"] .pool-weight-scale { --pool-weight-rest: var(--remote-slider-rest-bg); }
 :root .pool-weight-side {
   display: inline-flex;
   align-items: center;
@@ -775,7 +853,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   border-radius: 999px;
   background: var(--accent);
 }
-:root [data-pool-weight-side="favlist"] .pool-weight-swatch { background: var(--pool-weight-rest); }
+:root [data-pool-weight-side="favlist"] .pool-weight-swatch { background: var(--range-track-bg); }
 @media (max-width: 480px) {
   /* Phone sheets give the caption its own row so the two ends never meet. */
   :root .pool-weight-scale { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
@@ -817,27 +895,46 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 }
 
 /* Only the source list gives up space when the Host dialog reaches its height limit. */
-:root .gatcha-pool-config-card {
+:root .gatcha-pool-config-card,
+:root .pool-config-body {
   display: flex;
   flex-direction: column;
 }
-:root .gatcha-pool-config-card > :not(.pool-config-source-list) {
+:root .gatcha-pool-config-card > :not(.pool-config-body),
+:root .pool-config-body > .pool-config-weight-row {
   flex: 0 0 auto;
 }
+:root .pool-config-body {
+  flex: 0 1 auto;
+  min-height: 0;
+}
 :root [data-gatcha-personal-pool][hidden],
+:root .gatcha-scope-panel:not([hidden]) + .pool-config-body,
 :root #gatcha-pool-config-message:empty { display: none; }
 :root #gatcha-pool-config-message { margin-top: 12px; }
 
-/* Mobile Host uses Remote's unframed pool sections. */
-:root:is([data-host-platform="android"], [data-host-platform="ios"]) .pool-config-weight-row { margin-top: 18px; }
-:root:is([data-host-platform="android"], [data-host-platform="ios"]) .selection-modal-grid.pool-config-source-list {
+/* Mobile Host uses Remote's unframed pool sections. The draw weight keeps its
+   full height and the two source lists share what is left, each up to its own
+   content, so neither list nor the slider can be squeezed away. */
+:root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-config-body {
+  display: grid;
   grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, max-content) minmax(0, max-content);
   gap: 18px;
-  margin-top: 18px;
+  margin-top: 6px; /* With the tabs' own 12px, the gap between the groups. */
+}
+:root:is([data-host-platform="android"], [data-host-platform="ios"]) .pool-config-body > .pool-config-weight-row { margin-top: 0; }
+:root:is([data-host-platform="android"], [data-host-platform="ios"]) .selection-modal-grid.pool-config-source-list:not([hidden]) { display: contents; }
+:root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-config-body > .pool-config-section {
+  margin-top: 0;
   padding-right: 0;
+  overflow: visible;
+}
+:root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) :is(.pool-config-column, .pool-config-section) {
+  min-height: 0;
+  grid-template-rows: auto minmax(0, auto);
 }
 :root:is([data-host-platform="android"], [data-host-platform="ios"]) .pool-config-column {
-  grid-template-rows: auto auto;
   gap: 10px;
   padding: 0;
   border: 0;
@@ -846,7 +943,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 }
 :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
   :is(#gatcha-pool-uid-options, #gatcha-pool-favlist-options) {
-  max-height: clamp(130px, 22vh, 230px);
+  max-height: none;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding-right: 4px;
@@ -855,10 +952,66 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
      list reached its cap (WebKit), so a two-line row overflowed its card. */
   grid-auto-rows: max-content;
 }
-/* The two pool sections are sized by content as well, never squeezed into
-   overlapping rows by the shrinkable source list. */
-:root:is([data-host-platform="android"], [data-host-platform="ios"]) .selection-modal-grid.pool-config-source-list {
-  grid-auto-rows: max-content;
+/* Too short for two usable lists: the whole body becomes the only scroller. */
+@media (max-height: 779px) {
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-config-body {
+    grid-template-rows: none;
+    grid-auto-rows: max-content;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    padding-right: 4px;
+  }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
+    :is(#gatcha-pool-uid-options, #gatcha-pool-favlist-options) { overflow: visible; padding-right: 0; }
+}
+/* A phone shows one list at a time, chosen by the shares under the slider. */
+:root .pool-config-body > .pool-config-sides { display: none; }
+@media (max-width: 599.98px) {
+  :root .pool-config-body > .pool-config-sides:not([hidden]) { display: flex; margin: 0; }
+  :root .pool-config-body .pool-weight-side { display: none; }
+  :root .pool-config-body[data-pool-side="uid"] [data-pool-kind="favlist"],
+  :root .pool-config-body[data-pool-side="favlist"] [data-pool-kind="uid"] { display: none; }
+  :root .pool-config-body [data-pool-kind] .pool-config-list-head > h3 { min-width: 0; }
+  :root .pool-config-body [data-pool-kind] .pool-config-list-head > h3 > [data-i18n] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  :root .pool-config-body [data-pool-kind] .pool-config-count { margin-inline-start: 0; }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-config-body {
+    grid-template-rows: auto auto minmax(0, max-content);
+    row-gap: 12px;
+  }
+}
+@media (max-width: 599.98px) and (min-height: 600px) {
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-config-body {
+    overflow: visible;
+    padding-right: 0;
+  }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
+    :is(#gatcha-pool-uid-options, #gatcha-pool-favlist-options) { overflow-y: auto; padding-right: 4px; }
+}
+/* A tablet has the width for both lists beside each other, each with its own
+   scroll, like the desktop dialog. */
+@media (min-width: 600px) and (min-height: 481px) {
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-config-body {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: auto minmax(0, max-content);
+    grid-auto-rows: auto;
+    align-items: stretch;
+    overflow: visible;
+    padding-right: 0;
+  }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-config-body > [data-gatcha-personal-pool]:first-child {
+    grid-column: 1 / -1;
+  }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
+    :is(#gatcha-pool-uid-options, #gatcha-pool-favlist-options) { overflow-y: auto; padding-right: 4px; }
 }
 :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-config-option {
   border-radius: 18px;
@@ -886,6 +1039,86 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   font-size: var(--text-body);
 }
 
+/* A landscape phone also gives up the footer's second line and puts the two
+   lists side by side, so sources are visible without scrolling. */
+@media (max-height: 480px) and (min-width: 600px) {
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
+    :is(.gatcha-pool-config-card, .pool-config-sheet .binding-sheet-panel) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+    max-height: calc(calc(var(--legacy-vh, 1vh) * 100) - 24px);
+    max-height: calc(100dvh - 24px);
+    padding-block: 16px;
+  }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
+    :is(.gatcha-pool-config-card, .pool-config-sheet .binding-sheet-panel) > * { grid-column: 1 / -1; }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
+    :is(.gatcha-pool-config-card, .pool-config-sheet .binding-sheet-panel) > :is(.pool-config-body, .gatcha-scope-panel) { grid-row: 3; }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
+    :is(.gatcha-pool-config-card, .pool-config-sheet .binding-sheet-panel) > #gatcha-pool-config-message { grid-row: 4; }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
+    :is(.gatcha-pool-config-card, .pool-config-sheet .binding-sheet-panel) > .gatcha-scope-summary {
+    grid-column: 1;
+    grid-row: 5;
+    align-self: center;
+    margin: 12px 0 0;
+  }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
+    :is(.gatcha-pool-config-card .selection-modal-actions, .pool-config-sheet .binding-sheet-actions) {
+    grid-column: 2;
+    grid-row: 5;
+    grid-template-columns: repeat(2, minmax(120px, auto));
+    margin-top: 12px;
+    padding: 0;
+  }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-config-body {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: 12px 16px;
+    margin-top: 0;
+  }
+  /* The draw weight takes one line, slider between its two ends, so the first
+     sources show above the footer. */
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-config-body > [data-gatcha-personal-pool]:first-child {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0 12px;
+    margin-top: 0;
+  }
+  :root .pool-config-body > [data-gatcha-personal-pool]:first-child[hidden] { display: none; }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-weight-scale { display: contents; }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-weight-caption { order: -1; }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-weight-side[data-pool-weight-side="favlist"] { order: 1; }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-config-body #gatcha-pool-weight-slider { grid-column: auto; }
+}
+
+/* Side by side, both list heads share one row: a head whose tools wrap does not
+   start its list lower than the other. */
+@supports (grid-template-rows: subgrid) {
+  @media (min-width: 601px) {
+    :root:not([data-host-platform="android"], [data-host-platform="ios"]) .pool-config-source-list { grid-template-rows: max-content max-content; }
+    :root:not([data-host-platform="android"], [data-host-platform="ios"]) .pool-config-source-list > .pool-config-column {
+      grid-row: span 2;
+      grid-template-rows: subgrid;
+    }
+  }
+  @media (min-width: 600px) {
+    :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-config-body
+      :is(.pool-config-column, .pool-config-section:not(:first-child)) {
+      grid-row: span 2;
+      grid-template-rows: subgrid;
+    }
+  }
+  @media (min-width: 600px) and (min-height: 481px) {
+    :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-config-body {
+      grid-template-rows: auto auto minmax(0, max-content);
+    }
+  }
+}
+
 /* Header pills and close controls reuse ordinary secondary-button colors.
    Center 32px controls on the title's 24px first line, while
    preserving the header's flow height and its horizontal insets. */
@@ -903,6 +1136,13 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   background: var(--pill-fill, var(--btn-secondary-bg));
   color: var(--pill-ink, var(--ink));
   white-space: nowrap;
+}
+/* Blue's secondary fill equals its floating panels, and these actions carry no
+   border: they take the same token one step lighter to stay visible. */
+:root[data-theme="blue"] :is(.panel-header-pill, .pool-config-head-actions > .toolbar-button, .pool-config-head-actions > .ghost-button,
+  .playback-sheet-status-actions > #open-rating-button, .playback-sheet-status-actions > #refresh-button,
+  .banner-close, .binding-sheet-close, #confirm-close, .rating-close, .song-detail-close) {
+  --btn-secondary-bg: rgba(41, 55, 78, 0.9);
 }
 @media (pointer: coarse) {
   :root :is(.panel-header-pill, .pool-config-head-actions > .toolbar-button,
@@ -923,7 +1163,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   }
   /* Low specificity on purpose: absolutely placed corner actions keep their
      own rule, and no target layer may escape to an ancestor. */
-  .banner-close, .binding-sheet-close, .ktv-close, .icon-close, .current-cache-retry { position: relative; }
+  .banner-close, .binding-sheet-close, .ktv-close, .icon-close, .queue-retry-button, .current-cache-retry { position: relative; }
   :root :is(.settings-tool-button, .cache-mode-toggle, .cache-retry-current-button, .cache-update-button, .cache-data-reset-button,
     .bbdown-login-badge, .presentation-identify-button, .presentation-output-switch, .internet-remote-disclosure,
     .remote-reconnect-button, .pool-config-bulk-actions > button, .catalog-advanced > summary)::after {
@@ -932,7 +1172,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
     inset: calc(50% - 22px) 0;
   }
   :root :is(.banner-close, .binding-sheet-close, #confirm-close, .rating-close, .song-detail-close, .ktv-close, #play-stats .icon-close,
-    .presentation-refresh-button, .theme-switch .mode-button, .cache-retry-button, .current-cache-retry)::after {
+    .presentation-refresh-button, .theme-switch .mode-button, .cache-retry-button, .queue-retry-button, .current-cache-retry)::after {
     content: "";
     position: absolute;
     inset: calc(50% - 22px);
@@ -951,7 +1191,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   /* Room for 44px targets side by side. */
   :root :is(.theme-switch, .language-switch) { gap: 12px !important; }
   :root .av-sync-step-button { min-width: 44px; }
-  :root :is(#cache-usage-row, #bbdown-status-row) { min-height: 44px; align-items: center; }
+  :root :is(#cache-usage-row, #bbdown-status-row) { flex-shrink: 0; min-height: 44px; align-items: center; }
   /* The phone login card is itself 44px high: its row stays compact. */
   :root #android-account-slot #bbdown-status-row { min-height: 0; }
   :root [data-catalog-tool] { min-height: 44px; }
@@ -1021,11 +1261,14 @@ dialog { max-width: none; }
   margin-inline-end: var(--panel-header-control-offset);
 }
 
-:root :is(button, a[href], summary, [tabindex="0"], [role="button"], [role="tab"], [role="menuitem"],
+:root :is(button, a[href], summary, [tabindex="0"], .search-result-item, [role="button"], [role="tab"], [role="menuitem"],
   input[type="range"], input[type="checkbox"], input[type="radio"]):focus-visible {
   outline: var(--action-focus-outline);
   outline-offset: var(--field-focus-outline-offset);
 }
+/* A box this small shares its edge, and once checked its fill, with the line's
+   own color, so the line stands just outside. */
+:root input:is([type="checkbox"], [type="radio"]):focus-visible { outline-offset: 2px; }
 
 @media (forced-colors: active) {
   :root .action-destructive { border-color: ButtonText; }
@@ -1042,10 +1285,10 @@ dialog { max-width: none; }
 
 /* One closed-field chevron. The select still opens the platform picker. */
 :root {
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='%2388817b' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round' d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("/pic/ui-chevron.svg");
 }
 :root:is([data-theme="dark"], [data-theme="blue"]) {
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='%23aab8c8' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round' d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("/pic/ui-chevron-dark.svg");
 }
 :root select:not([multiple]):not([size]) {
   appearance: none;
@@ -1347,19 +1590,18 @@ dialog { max-width: none; }
   font-weight: 700;
   line-height: normal;
   box-shadow: none;
-  cursor: pointer;
 }
-/* iOS keeps the real select as its sole hit/focus/event owner. Paint the
+/* Phones and tablets keep the real select as sole hit/focus/event owner. Paint the
    existing 34px closed pill on its shell, with a 44px native target extending
    5px at each edge. Appearance changes only the closed field, not the system
    picker. No overlaid button, duplicate input or custom popup is involved. */
-:root[data-host-platform="ios"] .cache-quality-field > .runtime-settings-select-shell {
+:root:is([data-host-platform="android"], [data-host-platform="ios"]) .cache-quality-field > .runtime-settings-select-shell {
   position: relative;
   overflow: visible;
   background: var(--input-bg);
   box-shadow: var(--select-focus-shadow, inset 0 0 0 1px var(--line));
 }
-:root[data-host-platform="ios"] .cache-quality-field > .runtime-settings-select-shell > select {
+:root:is([data-host-platform="android"], [data-host-platform="ios"]) .cache-quality-field > .runtime-settings-select-shell > select {
   position: absolute;
   top: -5px;
   left: 0;
@@ -1390,6 +1632,19 @@ dialog { max-width: none; }
   outline-offset: var(--field-focus-outline-offset);
   box-shadow: var(--field-focus-shadow);
 }
+/* The step buttons beside these fields replace the browser's own arrows, which
+   took the space next to the unit and changed the value when the reader only
+   clicked the number to edit it. */
+:root :is(.av-sync-input-wrap, .remote-input-wrap, .ear-monitor-lead-wrap) input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+:root :is(.av-sync-input-wrap, .remote-input-wrap, .ear-monitor-lead-wrap) input[type="number"]::-webkit-inner-spin-button,
+:root :is(.av-sync-input-wrap, .remote-input-wrap, .ear-monitor-lead-wrap) input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
 /* Numeric/search/select shells already own the whole field. Do not introduce
    a second focus rectangle around the native child or resize native controls. */
 :root :is(.av-sync-input-wrap, .remote-input-wrap,
@@ -1442,19 +1697,12 @@ dialog { max-width: none; }
   background-color: var(--accent);
   background-position: center;
   background-repeat: no-repeat;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='m4 10 4 4 8-8' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-image: url("/pic/ui-check.svg");
 }
 :root :is(.selection-option, .binding-option) > input[type="radio"]:checked {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Ccircle cx='10' cy='10' r='4' fill='white'/%3E%3C/svg%3E");
+  background-image: url("/pic/ui-radio.svg");
 }
-:root :is(.selection-option, .binding-option) > input:focus-visible {
-  outline: var(--action-focus-outline);
-  outline-offset: var(--field-focus-outline-offset);
-}
-:root :is(.selection-option, .binding-option) > input:checked:focus-visible {
-  outline: var(--filled-action-focus-outline);
-}
-:root :is(.selection-option, .binding-option) > input:disabled { opacity: 0.5; cursor: default; }
+:root :is(.selection-option, .binding-option) > input:disabled { opacity: 0.5; cursor: not-allowed; }
 :root .song-detail-card {
   padding: 20px;
 }
@@ -1533,8 +1781,8 @@ dialog { max-width: none; }
   border: var(--modal-card-border);
   border-radius: var(--floating-panel-radius, 18px);
   box-shadow: var(--rating-card-shadow);
-  -webkit-backdrop-filter: blur(var(--modal-surface-blur));
   backdrop-filter: blur(var(--modal-surface-blur));
+  -webkit-backdrop-filter: blur(12px);
 }
 
 /* A native stage has no WebView video controls (on iOS no AVPlayer, so no
@@ -1557,8 +1805,8 @@ dialog { max-width: none; }
   border: var(--modal-card-border);
   border-radius: var(--floating-panel-radius, 18px);
   box-shadow: var(--rating-card-shadow);
-  -webkit-backdrop-filter: blur(var(--modal-surface-blur));
   backdrop-filter: blur(var(--modal-surface-blur));
+  -webkit-backdrop-filter: blur(12px);
   opacity: 0;
   pointer-events: none;
   transition: opacity 120ms ease;
@@ -1582,6 +1830,8 @@ html[data-host-platform="ios"][data-native-video-engine="ios"] body:not(.is-pres
   border: var(--modal-card-border);
   border-radius: 14px;
 }
+/* A place in the panel's grid would become the box these insets count from. */
+html[data-host-platform="ios"][data-native-video-engine="ios"] body:not(.is-presentation-control-host) .app-shell .left-column > .player-panel:not(:fullscreen):not(.is-tauri-fullscreen) > .presentation-host-controls:not([hidden]) { grid-column: auto; }
 html[data-host-platform="ios"][data-native-video-engine="ios"] body:not(.is-presentation-control-host) .player-panel:not(.is-tauri-fullscreen) .presentation-host-transport-row {
   grid-template-columns: auto minmax(0, 1fr) var(--playback-song-actions-width, 44px);
   gap: 8px;
@@ -1690,7 +1940,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 :root .playback-song-actions .playback-restart-action:disabled {
   background: var(--remote-secondary-button-disabled-bg, var(--btn-secondary-bg));
   color: var(--remote-secondary-button-disabled-color, var(--muted));
-  cursor: default;
+  cursor: not-allowed;
 }
 :root .playback-restart-popover > .playback-restart-action {
   position: relative;
@@ -1820,7 +2070,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   text-align: center;
   overflow-wrap: anywhere;
 }
-.presentation-feedback-value { max-width: 100%; min-width: 0; color: var(--accent); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.presentation-feedback-value { max-width: 100%; min-width: 0; color: var(--accent-text); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .presentation-feedback-value[hidden] { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .presentation-feedback-card { transition: none; }
@@ -1932,7 +2182,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   color: var(--muted);
   box-shadow: var(--rating-card-shadow);
   backdrop-filter: blur(var(--modal-surface-blur));
-  -webkit-backdrop-filter: blur(var(--modal-surface-blur));
+  -webkit-backdrop-filter: blur(12px);
   font-family: var(--font-sans);
   font-size: var(--text-help);
   font-weight: 400;
@@ -2055,16 +2305,18 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   border-radius: var(--request-inner-card-radius);
 }
 
-/* Compact entries keep two title lines above one metadata line. */
+/* Compact entries keep two title lines above one metadata line. Android's
+   system font size enlarges text and line height but not px or em lengths, so
+   boxes that clip text count lines (lh); older engines keep the px value. */
 :root :is(#host-workspace-request, .request-workspace, .request-panel, .selection-modal, .binding-sheet)
   :is(.follow-up-button, .tag-browser-tag) {
   box-sizing: border-box;
-  height: 72px;
+  height: auto;
   min-height: 72px;
   padding: 10px;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: 32px 16px;
+  grid-template-rows: auto auto;
   align-content: start;
   gap: 2px;
   text-align: left;
@@ -2074,7 +2326,8 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   margin: 0;
   min-width: 0;
   height: 32px;
-  min-height: 32px;
+  height: 2lh;
+  min-height: 0;
   font-size: var(--text-card-title);
   font-weight: 700;
   line-height: var(--text-card-title-line);
@@ -2089,13 +2342,23 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   margin: 0;
   min-width: 0;
   height: 16px;
+  height: 1lh;
   display: block;
-  white-space: nowrap;
+  /* A count too long for the line loses its unit word, never a digit. */
+  white-space: normal;
   overflow: hidden;
-  text-overflow: ellipsis;
   font-size: var(--text-caption);
   font-weight: 400;
   line-height: var(--text-caption-line);
+}
+/* A fetch status shares the line with the count, or takes it when only one fits:
+   the wrapped status is the row that stays inside the box. */
+:root :is(#host-workspace-request, .request-workspace, .request-panel, .selection-modal, .binding-sheet)
+  .source-card-noted .follow-up-count {
+  display: flex;
+  flex-wrap: wrap-reverse;
+  align-content: flex-end;
+  white-space: nowrap;
 }
 :root :is(#host-workspace-request, .request-workspace, .request-panel, .selection-modal, .binding-sheet)
   .follow-up-button:is(:has(.follow-up-avatar), :where([data-legacy-has~="r2"])) .follow-up-count {
@@ -2124,7 +2387,8 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 :root :is(#host-workspace-request, .request-workspace, .search-card-surface, .remote-search-browser-view)
   .search-result-url {
   height: 16px;
-  min-height: 16px;
+  height: 1lh;
+  min-height: 0;
   line-height: var(--text-caption-line);
 }
 :root :is(#host-workspace-request, .request-workspace, .search-card-surface, .remote-search-browser-view)
@@ -2135,8 +2399,9 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 :root :is(#host-workspace-request, .request-workspace, .search-card-surface, .remote-search-browser-view)
   .search-result-title {
   height: 40px;
-  min-height: 40px;
-  max-height: 40px;
+  height: 2lh;
+  min-height: 0;
+  max-height: none;
   font-size: var(--text-help);
   font-weight: 700;
   line-height: var(--text-help-line);
@@ -2150,6 +2415,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   overflow-wrap: anywhere;
   line-height: var(--text-help-line);
   max-height: 52px;
+  max-height: calc(2lh + 12px);
 }
 
 .request-card-title-line {
@@ -2157,6 +2423,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   flex: none;
   box-sizing: content-box;
   height: 16px;
+  height: 1lh;
   line-height: var(--text-caption-line);
   /* Keep the 16px text rhythm, but leave ink room for emoji/diacritics.
      The matching negative margins preserve both title and metadata positions. */
@@ -2229,6 +2496,12 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   grid-template-columns: repeat(auto-fill, minmax(40px, 1fr));
   gap: 6px;
 }
+/* A compact desktop sheet fits the 27 initials in two rows from 700px up. */
+@media (pointer: fine) {
+  :root[data-host-columns="compact"]:not([data-host-layout="portrait"]) .tag-browser-alphabet {
+    grid-template-columns: repeat(auto-fill, minmax(34px, 1fr));
+  }
+}
 :root .tag-letter-button {
   width: 100%;
   height: 40px;
@@ -2258,7 +2531,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   clip-path: inset(50%);
 }
 :root[data-theme] [data-search-panel] > .search-message:not(:empty):not(.is-error),
-:root[data-theme] :is([data-remote-search-panel], .tag-browser, .category-browser, .follow-browser, .favlist-browser) .search-empty {
+:root[data-theme] :is([data-remote-search-panel], .tag-browser, .category-browser, .follow-browser, .favlist-browser, .pending-review-browser) .search-empty {
   grid-column: 1 / -1;
   align-self: start;
   margin: 0;
@@ -2271,6 +2544,53 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   font-weight: 400;
   line-height: var(--text-help-line);
   text-align: center;
+}
+/* A hint longer than its field ends in an ellipsis, not halfway through a glyph. */
+:root input:placeholder-shown { text-overflow: ellipsis; }
+/* A line never starts with a small kana or a long vowel mark, in song titles too. */
+:root { line-break: strict; }
+/* Japanese category names and the compatibility test's actions break between words,
+   at their space or the zero-width break in i18n.json; dialog titles, small actions
+   and a dialog's own actions break between phrases. */
+:root:lang(ja) :is(.category-browser-card-name, .cast-self-test button) { word-break: keep-all; overflow-wrap: anywhere; }
+:root:lang(ja) :is(h2:not(#current-title), .sc-h, .settings-tool-button, .selection-modal-actions button, .binding-sheet-actions button) { word-break: auto-phrase; }
+/* Centered guidance shares its words between lines instead of leaving one or
+   two characters on the last one, and Japanese breaks between phrases. Engines
+   without support keep the plain wrap. The doubled root outranks the rule for
+   statuses below. `text-wrap` itself would turn wrapping back on for text kept
+   on one line, which only the compatibility test's actions want. */
+:root:root :is(.queue-empty, .search-empty, .message-surface, .search-message, .gatcha-desc, .gatcha-message, .gatcha-login-notice,
+  .request-session-user-notice, .session-user-empty, .empty-state > p, .ear-monitor-header-status, .presentation-display-empty,
+  .selection-modal-actions button, .binding-sheet-actions button, .sc-p) { text-wrap-style: balance; }
+:root:root .cast-self-test button { text-wrap: balance; }
+:root:lang(ja) :is(.queue-empty, .search-empty, .message-surface, .search-message, .gatcha-desc, .gatcha-message, .gatcha-login-notice,
+  .request-session-user-notice, .session-user-empty, .empty-state > p, .ear-monitor-header-status, .presentation-display-empty,
+  .sc-p) { word-break: auto-phrase; }
+/* Questions, notices, help and listed song titles keep their full measure; only the last line is spared
+   from holding a lone character or half a phrase. */
+:root :is(.confirm-text, .confirm-manual-update, .reorder-confirm-text, .backup-text, .cast-recovery-status, .cast-recovery-note,
+  .ear-monitor-status > p, [id="duplicate-request-message"], [role="tooltip"], .cache-panel-hint, .settings-supporting-text,
+  [role="status"], [role="alert"], .ktv-dialog p, :is(.ktv-dialog, .cast-card) summary, .cast-receivers h3, .cast-self-test :is(p, legend), .remote-access-copy-title, .remote-access-meta, .settings-switch-name, .queue-title, .song-title, .queue-current-title, .history-title,
+  .search-result-title, .song-detail-title, .current-title-text, .player-delay-song-title, .fullscreen-request-toast-title,
+  .song-note:not(:lang(ja)), .announcement-markdown :is(p, li), .bbdown-login-message, .cast-card p, .remote-identity-description, .developer-tag-reset-note, .queue-note, .presentation-host-target-summary, [data-i18n="display.detectingDisplays"], [data-i18n="player.idleInviteHint"],
+  [data-i18n="cast.addressConfirmed"], [id="android-remote-confirmation"], [id="user-sync-limit"], [id="user-sync-songs-note"], [id="ktv-menu-recovery"], [id="gatcha-favlist-sheet-text"]) { text-wrap-style: pretty; }
+:root:lang(ja) :is(.confirm-text, .confirm-manual-update, .reorder-confirm-text, .backup-text, .cast-recovery-status, .cast-recovery-note,
+  .ear-monitor-status > p, [id="duplicate-request-message"], [role="tooltip"], .cache-panel-hint, .settings-supporting-text, .settings-switch-name,
+  [role="status"], [role="alert"], .ktv-dialog p, :is(.ktv-dialog, .cast-card) summary, .cast-receivers h3, .cast-self-test :is(p, legend), .remote-access-copy-title, .remote-access-meta, .announcement-markdown :is(p, li), .bbdown-login-message, .cast-card p, .remote-identity-description, .developer-tag-reset-note, .queue-note, .presentation-host-target-summary, [data-i18n="display.detectingDisplays"], [data-i18n="player.idleInviteHint"],
+  [data-i18n="cast.addressConfirmed"], [id="android-remote-confirmation"], [id="user-sync-limit"], [id="user-sync-songs-note"], [id="ktv-menu-recovery"], [id="gatcha-favlist-sheet-text"]) { word-break: auto-phrase; }
+/* Phone and Remote lists say they are empty in plain text, like Session Users;
+   the desktop Host keeps its icon version in host-desktop.css. */
+:root[data-theme]:is([data-ui-client="remote"], [data-host-layout="portrait"], [data-host-platform="android"], [data-host-platform="ios"]) .queue-empty {
+  padding: 16px 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  box-shadow: none;
+}
+:root[data-theme]:is([data-ui-client="remote"], [data-host-layout="portrait"], [data-host-platform="android"], [data-host-platform="ios"]) .queue-empty > p:first-child {
+  color: var(--accent-text);
+  font-weight: 700;
 }
 @media (hover: hover) and (pointer: fine) {
   :root:not([data-ui-client="remote"]) .browse-search-bar:not(.is-open) .browse-search-form:not([aria-busy="true"]):hover,
@@ -2331,6 +2651,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   #follow-browse-back, #favlist-browse-back, #catalog-advanced-back,
   .av-sync-step-button, .av-sync-reset-button, [data-volume-step], [data-volume-reset],
   .critical-banner-region .banner-action:not(.action-destructive)):active:not(:disabled) {
+  --press-tint: transparent;
   transform: none;
   background: var(--host-control-pressed-bg);
   border-color: var(--sync-focus-border);
@@ -2350,7 +2671,29 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   outline: var(--action-focus-outline);
   outline-offset: var(--field-focus-outline-offset);
 }
-:root:not([data-ui-client="remote"]) .browse-search-bar:is(:has(> .category-browser-tabs), :where([data-legacy-has~="r3"])) { --browse-track-inset: 2px; }
+/* One level up inside a browse path is a round chevron. The word Back belongs to the
+   tab row above it, and stays here as the accessible name. */
+:root { --ui-icon-back: url("/pic/ui-back.svg"); }
+:root :is(.tag-browser-back, #follow-browse-back, #favlist-browse-back, #sources-follow-back) {
+  flex: 0 0 auto;
+  width: var(--host-control-height, 44px);
+  min-width: var(--host-control-height, 44px);
+  max-width: var(--host-control-height, 44px);
+  padding: 0;
+  border-radius: 50%;
+  font-size: 0;
+}
+:root :is(.tag-browser-back, #follow-browse-back, #favlist-browse-back, #sources-follow-back)::before {
+  content: "";
+  display: block;
+  width: 18px;
+  height: 18px;
+  margin: 0 auto;
+  background-color: currentColor;
+  -webkit-mask: var(--ui-icon-back) center / contain no-repeat;
+  mask: var(--ui-icon-back) center / contain no-repeat;
+}
+:root:not([data-ui-client="remote"]) .browse-search-bar:is(:has(> .category-browser-nav), :where([data-legacy-has~="r3"])) { --browse-track-inset: 2px; }
 :root:not([data-ui-client="remote"]) .category-browser-tabs { padding-top: 2px; }
 
 /* Shared QR acquisition stage. The gallery belongs to the scanner itself. */
@@ -2377,6 +2720,8 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 :root .ktv-scan-settings {position:absolute;left:12px;bottom:12px;box-sizing:border-box;width:auto;min-width:0;max-width:calc(100% - 76px);min-height:44px;height:auto;padding:6px 14px;border:1px solid rgba(255,255,255,.4);border-radius:14px;background:#fff;color:#242424;font-family:inherit;font-size:var(--text-body);font-weight:400;line-height:var(--text-body-line);white-space:normal;overflow-wrap:anywhere;text-align:center;box-shadow:none;}
 .ktv-scan-view button:focus-visible {outline: var(--action-focus-outline);outline-offset: var(--field-focus-outline-offset);}
 .ktv-scan-view .ktv-scan-capture:focus-visible {outline-offset: var(--field-focus-outline-offset);}
+/* White in every theme: as on other solid actions, the line is their own ink, inside the fill. */
+:root .ktv-scan-view :is(.ktv-scan-gallery,.ktv-scan-expand,.ktv-scan-zoom,.ktv-scan-settings):focus-visible {outline-color: currentColor;outline-offset: var(--filled-action-focus-outline-offset);}
 .ktv-scan-view button:disabled {opacity:.5;}
 @media (max-height:480px) {.ktv-scan-view {min-height:140px;max-height:45vh;aspect-ratio:auto;}}
 
@@ -2444,6 +2789,8 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 /* Who asked for a song: information, not a button. Always lower than a pill action, in
    regular weight, without outline, shadow or answer to a press. */
 :root .requester-meta:not(.hidden) {
+  /* Holds the read-aloud label below, so a long name cannot push it past the page edge. */
+  position: relative;
   display: inline-block;
   width: fit-content;
   max-width: 100%;
@@ -2526,6 +2873,22 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   font-weight: 700;
   line-height: var(--text-caption-line);
 }
+/* A list title that cannot share its line with the whole count keeps the line; the
+   count follows the small line (fitListCount in media-list.js). It stays readable
+   for assistive technology in the heading. */
+:root [data-count-below] > :is(.queue-count, .list-count) { position: absolute; clip-path: inset(50%); }
+:root [data-list-count] { white-space: nowrap; overflow: hidden; }
+:root [data-list-count]::after {
+  content: attr(data-list-count);
+  content: attr(data-list-count) / "";
+  margin-inline-start: 6px;
+  color: var(--muted);
+  font-size: var(--text-caption);
+  letter-spacing: 0;
+  text-transform: none;
+}
+:root [data-list-count-only] { font-size: 0; }
+:root [data-list-count-only]::after { margin: 0; vertical-align: top; }
 .requester-style-field {
   display: flex;
   width: 100%;
@@ -2551,14 +2914,14 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 /* Keep the native select's intrinsic text width and 44px activation box.
    The shell owns the compact surface, including its single focus line. */
 :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
-  :is(.requester-style-field, .cast-field) > .runtime-settings-select-shell {
+  :is(.requester-style-field, .cast-field, .media-output-mode) > .runtime-settings-select-shell {
   overflow: visible;
   background: var(--input-bg);
   box-shadow: var(--select-focus-shadow, inset 0 0 0 1px var(--line));
   grid-template-rows: 34px;
 }
 :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
-  :is(.requester-style-field, .cast-field) .runtime-settings-select {
+  :is(.requester-style-field, .cast-field, .media-output-mode) .runtime-settings-select {
   height: 44px;
   min-height: 44px;
   background-color: transparent;
@@ -2568,13 +2931,13 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   .settings-requester-group :is(.requester-color-field, .requester-display-field) { min-height: 44px; }
 @media (pointer: coarse) {
   :root .settings-requester-group :is(.requester-color-field, .requester-display-field) { min-height: 44px; }
-  :root :is(.requester-style-field, .cast-field) > .runtime-settings-select-shell {
+  :root :is(.requester-style-field, .cast-field, .media-output-mode) > .runtime-settings-select-shell {
     overflow: visible;
     background: var(--input-bg);
     box-shadow: var(--select-focus-shadow, inset 0 0 0 1px var(--line));
     grid-template-rows: 34px;
   }
-  :root :is(.requester-style-field, .cast-field) .runtime-settings-select {
+  :root :is(.requester-style-field, .cast-field, .media-output-mode) .runtime-settings-select {
     background-color: transparent;
     border-color: transparent;
     height: 44px;
@@ -2650,6 +3013,13 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   max-width: var(--row-menu-action-size);
   padding: 0;
 }
+/* Two rows: the ordering pair, then playback and removal, in DOM order. Labels too
+   wide to share a row with removal put the first of them beside the pair. */
+:root .media-row-actions.menu-content[data-menu-rows] button:not(.queue-move-button):not(.danger-button) { flex: 1 1 auto; }
+:root .media-row-actions.menu-content[data-menu-rows="two"] .queue-move-button {
+  flex: 1 0 calc(50% - 4px);
+  max-width: none;
+}
 :root .media-row-actions.menu-content .icon-button svg {
   width: 16px;
   height: 16px;
@@ -2673,6 +3043,45 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 /* Below the current song, the tabs or a heading the first title has the distance
    that the others have below their divider: the gap above the list is enough. */
 :root :is(.song-item, .queue-item, .history-item):first-child { padding-top: 0; }
+/* A newly requested song's row is tinted, then settles into the list. */
+:root :is(.song-item, .queue-item).is-just-added:not(.drop-before):not(.drop-after):not(.defer-drop-before):not(.defer-drop-after)::before {
+  content: "";
+  position: absolute;
+  inset: 3px 0;
+  z-index: -1;
+  border-radius: 14px;
+  background: var(--accent-soft);
+  animation: queue-row-added 2600ms var(--added-easing, ease-out) var(--added-elapsed, 0ms) both;
+}
+:root :is(.song-item, .queue-item).is-just-added { position: relative; isolation: isolate; }
+@keyframes queue-row-added { 0%, 45% { opacity: 1; } 100% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  :root :is(.song-item, .queue-item).is-just-added { --added-easing: steps(1, end); }
+}
+/* Queue and history metadata stay inside their own column; long singer names
+   or English counts never push the row menu onto another line. */
+:root :is(.song-meta-row, .queue-meta-row, .history-meta-row, .history-meta) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 8px;
+}
+/* A failure reason sits beside the singer, so a failed download does not push
+   the songs below it; it takes its own line only when too little is left. */
+:root .song-meta-info { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; }
+:root .song-meta-info > .requester-meta { margin-inline-end: 8px; }
+:root .song-meta-info > .song-note { flex: 1 1 120px; width: auto; margin-block: 0; -webkit-line-clamp: 5; line-clamp: 5; }
+:root :is(.song-meta-row, .queue-meta-row) > :is(.song-actions-wrap, .queue-actions-wrap) { grid-column: 2; }
+/* A title may be one long word (a file name, underscores): break it rather than widen the page. */
+:root :is(.queue-title, .queue-current-title, .song-title, .history-title) { overflow-wrap: anywhere; }
+:root .history-meta-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-width: 0;
+}
+:root .history-meta-info > * { max-width: 100%; }
 :root { --row-toggle-size: 32px; --row-toggle-hit: 32px; }
 :root[data-host-layout="portrait"] { --row-toggle-size: 28px; --row-toggle-hit: 44px; }
 @media (pointer: coarse) {
@@ -2696,6 +3105,11 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   min-height: var(--row-toggle-size);
   padding: 0;
 }
+/* Beside a retry icon the row menu keeps its column and its whole touch target. */
+:root .queue-actions-wrap > .queue-retry-button:not(.hidden) ~ .menu-toggle {
+  margin-right: calc((var(--row-toggle-hit) - var(--row-toggle-size)) / 2);
+  margin-left: calc((var(--row-toggle-hit) - var(--row-toggle-size)) / 2 + 2px);
+}
 :root :is(.song-actions-wrap, .queue-actions-wrap, .history-actions-wrap) > .menu-toggle::before {
   content: "";
   position: absolute;
@@ -2710,7 +3124,12 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   background: var(--media-row-danger-bg);
   color: var(--danger-btn-color, var(--red));
 }
+:root .media-row-actions.menu-content button:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
 :root :is(.song-actions-wrap, .queue-actions-wrap, .history-actions-wrap) > .menu-toggle:is(:active, [aria-expanded="true"]) {
+  --press-tint: transparent;
   background: var(--media-row-control-active-bg);
 }
 :root :is(.media-row-actions button, .menu-toggle):focus-visible {
@@ -2721,7 +3140,6 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 :root .media-row-actions.menu-content .primary-button:focus-visible {
   outline-color: var(--primary-action-color);
 }
-:root .media-row-actions button:not(:disabled):active { filter: brightness(.92); }
 @media (hover: hover) and (pointer: fine) {
   :root:not([data-ui-client="remote"]) .media-row-actions.menu-content .secondary-button:not(:disabled):hover,
   :root:not([data-ui-client="remote"]) :is(.song-actions-wrap, .queue-actions-wrap, .history-actions-wrap) > .menu-toggle:hover {
@@ -2737,14 +3155,17 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 }
 
 /* Host and Remote toast text may grow to three quarters of the viewport. */
-/* Shared toast appearance; client sheets own only their stacking-layer role. */
+/* Shared toast appearance; client sheets own only their stacking-layer role.
+   A long message stays for as long as it takes to read, so what it covers stays usable. */
 .app-toast {
+  pointer-events: none;
   position: fixed;
   left: 50%;
   bottom: 22px;
   transform: translateX(-50%);
   padding: 11px 16px;
-  border-radius: 999px;
+  /* Half of one line's height: a wrapped message keeps its corners clear. */
+  border-radius: 22px;
   background: var(--toast-bg);
   border: var(--toast-border);
   box-shadow: var(--toast-shadow);
@@ -2753,9 +3174,10 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   line-height: var(--text-help-line);
   text-align: center;
   backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
 }
 .app-toast.is-error {
-  color: var(--red);
+  color: var(--danger-text, var(--red));
   border-color: var(--toast-error-border, rgba(177, 69, 69, 0.22));
 }
 :root .app-toast {box-sizing:border-box;width:max-content;max-width:min(75vw, calc(100vw - 32px));overflow-wrap:anywhere;}
@@ -2835,12 +3257,12 @@ html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-mod
    keeps each glyph outside the label text, which busy states and localization
    replace, and the glyph takes the control's own text color in every theme. */
 :root {
-  --ui-icon-queue: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%221.8%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M3 5h17M3 12h9M3 19h7M16 11l6 4-6 4z%22/%3E%3C/svg%3E");
-  --ui-icon-next: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%221.8%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22m4 5 11 7-11 7zM19 5v14%22/%3E%3C/svg%3E");
-  --ui-icon-link: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%221.8%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M9 15l6-6M10 7l2-2a4 4 0 0 1 6 6l-2 2M14 17l-2 2a4 4 0 0 1-6-6l2-2%22/%3E%3C/svg%3E");
-  --ui-icon-cloud: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%221.8%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M6 18a4 4 0 1 1 0-8 6 6 0 0 1 12 0 4 4 0 1 1 0 8H6ZM9 13l3-3 3 3m-3-3v8%22/%3E%3C/svg%3E");
-  --ui-icon-sheet: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%221.8%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M4 3h16v18H4zM4 9h16M4 15h16M10 9v12%22/%3E%3C/svg%3E");
-  --ui-icon-photo: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%221.8%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M3 4h18v16H3zM3 16l5-5 5 5 3-3 5 5M15 8v.1%22/%3E%3C/svg%3E");
+  --ui-icon-queue: url("/pic/ui-queue.svg");
+  --ui-icon-next: url("/pic/ui-next.svg");
+  --ui-icon-link: url("/pic/ui-link.svg");
+  --ui-icon-cloud: url("/pic/ui-cloud.svg");
+  --ui-icon-sheet: url("/pic/ui-sheet.svg");
+  --ui-icon-photo: url("/pic/ui-photo.svg");
 }
 .ui-icon-queue { --ui-icon: var(--ui-icon-queue); }
 .ui-icon-next { --ui-icon: var(--ui-icon-next); }
@@ -2848,7 +3270,7 @@ html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-mod
 .ui-icon-cloud { --ui-icon: var(--ui-icon-cloud); }
 .ui-icon-sheet { --ui-icon: var(--ui-icon-sheet); }
 .ui-icon-photo { --ui-icon: var(--ui-icon-photo); }
-:root { --ui-icon-search: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Ccircle cx=%2210.5%22 cy=%2210.5%22 r=%226.5%22/%3E%3Cpath d=%22m15.5 15.5 5 5%22/%3E%3C/svg%3E"); }
+:root { --ui-icon-search: url("/pic/ui-search.svg"); }
 .ui-icon-search { --ui-icon: var(--ui-icon-search); }
 .ui-icon::before {
   content: "";
@@ -2866,8 +3288,8 @@ html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-mod
 .ui-icon:empty::before { margin-inline-end: 0; }
 /* Export range check (Host confirmation and Remote dialog). The sheet is
    decoration; the count and first entries follow the export order. */
-:root { --ui-icon-mic: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%221.8%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M8 6a4 4 0 0 1 8 0v5a4 4 0 0 1-8 0ZM5 10v1a7 7 0 0 0 14 0v-1M12 18v4m-4 0h8%22/%3E%3C/svg%3E"); }
-:root { --ui-icon-note: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%221.8%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M9 17V5l11-2v12M9 9l11-2M9 17a3 2.5 0 1 1-6 0 3 2.5 0 1 1 6 0m11-2a3 2.5 0 1 1-6 0 3 2.5 0 1 1 6 0%22/%3E%3C/svg%3E"); }
+:root { --ui-icon-mic: url("/pic/ui-mic.svg"); }
+:root { --ui-icon-note: url("/pic/ui-note.svg"); }
 .export-preview {
   grid-column: 1 / -1;
   display: flex;
@@ -2945,7 +3367,7 @@ html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-mod
 
 /* Touch shows no scroll bar beside these lists, so their right edge is the panel's. */
 @media (hover: none), (pointer: coarse) {
-  :root :is(.selection-option-list, #gatcha-favlist-sheet .binding-sheet-section, .pool-config-sheet .binding-sheet-section, .selection-modal-grid.pool-config-source-list) { padding-inline-end: 0; }
+  :root :is(.selection-option-list, #gatcha-favlist-sheet .binding-sheet-section, .pool-config-sheet .binding-sheet-section, .selection-modal-grid.pool-config-source-list) { margin-inline-end: 0; padding-inline-end: 0; }
 }
 
 /* static/tab-motion.js: the selected block while it slides to another tab. It
@@ -2976,3 +3398,52 @@ html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-mod
 
 /* While a finger holds a page of the Remote's Request card, the card is its window. */
 .request-panel[data-subtab-motion] { overflow: hidden !important; }
+
+/* Contrast themes (Windows) drop every author fill, gradient and shadow. Here
+   selection, switches, sliders and masked icons are fills, so each one names a
+   system color instead. Geometry stays the same: outlines replace borders. */
+@media (forced-colors: active) {
+  /* Help icons, drag badges and the sheet handle already draw a smaller shape inside their target. */
+  :root button:not(:focus-visible):not(.cache-advanced-info-button):not(.remote-info-button):not(.playback-sheet-collapse):not(.category-browser-tab),
+  :root .category-browser-tab:not(:focus-visible) { outline: var(--contrast-edge, 1px solid ButtonText); outline-offset: -1px; }
+  /* A heading that opens the rows below it has a chevron, and no padding for an edge. */
+  .internet-remote-disclosure, .cast-device-toggle { --contrast-edge: none; }
+  :root button:disabled:not(:focus-visible) { outline-color: GrayText; }
+  :root :is(button, [role="tab"]):is([aria-selected="true"], [aria-pressed="true"], [aria-checked="true"], [aria-current="page"], .active):not(.category-browser-tab),
+  :root .mode-switch:not(.theme-switch) .mode-button.active {
+    --action-focus-outline: var(--filled-action-focus-outline);
+    forced-color-adjust: none;
+    background-color: var(--contrast-selected-bg, Highlight);
+    color: var(--contrast-selected-color, HighlightText);
+  }
+  /* A star is its own shape: outlined until it is given, then filled. */
+  :root .rating-stars.rating-stars button {
+    --contrast-edge: none;
+    --contrast-selected-bg: transparent;
+    --contrast-selected-color: Highlight;
+    forced-color-adjust: none;
+    color: Canvas;
+    -webkit-text-stroke: 1px ButtonText;
+  }
+  :root .rating-stars.rating-stars button.active { -webkit-text-stroke-color: Highlight; }
+  :root .category-browser-tab.active { outline: 3px solid Highlight; outline-offset: -3px; }
+  /* The transparent bands of a segment reserve its touch height, not a border. */
+  :root :is(.android-page-tabs, .request-subview-tabs, .request-mode-tabs, .remote-request-tabs,
+    .remote-search-mode-tabs, .remote-discover-mode-tabs, .remote-sources-mode-tabs,
+    .gatcha-scope-tabs, .rating-tabs, .view-toggle) > button { border-color: Canvas; }
+  /* The drawn check mark is white; the system draws its own on any Canvas. */
+  :root :is(.selection-option, .binding-option) > input:is([type="radio"], [type="checkbox"]) { appearance: auto; -webkit-appearance: auto; }
+  :root :is(.cache-preview-switch, .cache-hires-switch) { forced-color-adjust: none; background: Canvas; box-shadow: inset 0 0 0 1px CanvasText; }
+  :root :is(.cache-preview-switch-thumb, .cache-hires-switch-thumb) { background: CanvasText; box-shadow: none; }
+  :root input:checked + :is(.cache-preview-switch, .cache-hires-switch) { background: Highlight; }
+  :root input:checked + :is(.cache-preview-switch, .cache-hires-switch) > :is(.cache-preview-switch-thumb, .cache-hires-switch-thumb) { background: HighlightText; }
+  :root input:disabled + :is(.cache-preview-switch, .cache-hires-switch) { box-shadow: inset 0 0 0 1px GrayText; }
+  :root .presentation-output-switch-thumb { forced-color-adjust: none; background: ButtonText; box-shadow: none; }
+  :root .presentation-output-switch:disabled > .presentation-output-switch-thumb { background: GrayText; }
+  :root .presentation-output-switch[aria-checked="true"] > .presentation-output-switch-thumb { background: HighlightText; }
+  :root input[type="range"] { forced-color-adjust: none; --accent: Highlight; --range-track-bg: GrayText; --line: GrayText; }
+  :root :is(.ui-icon, .export-preview-sheet, .tag-browser-back, #follow-browse-back, #favlist-browse-back, #sources-follow-back)::before, :root .remote-menu-icon span { background-color: ButtonText; }
+  :is(#playlist, #history-list) > .queue-empty::after { background-color: CanvasText !important; }
+  /* Theme samples and the statistics posters are pictures of a color. */
+  :root :is(.theme-switch .mode-button, #play-stats .sc) { forced-color-adjust: none; }
+}
