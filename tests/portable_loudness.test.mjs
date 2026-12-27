@@ -3,7 +3,7 @@
 // background execution or speakers.
 import assert from 'node:assert/strict';
 import {test, before} from 'node:test';
-import {readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, statSync} from 'node:fs';
+import {readFileSync, writeFileSync, mkdirSync, rmSync, existsSync} from 'node:fs';
 import path from 'node:path';
 import {chromium, webkit} from 'playwright';
 import {root, runNative} from './desktop_construction_support.mjs';
@@ -41,7 +41,10 @@ before(async t => {
     }
   }
   for (const [name, expression] of [['aac-quantized.m4a', 'round(PTS*TB*1000)/(TB*1000)'],
-    ['aac-gap.m4a', 'PTS+not(not(floor(N/4)))*0.01/TB'], ['aac-overlap.m4a', 'PTS-not(not(floor(N/4)))*0.01/TB']]) {
+    // What real tracks carry: times rounded in another time base, which add up, and one short jump.
+    ['aac-drift.m4a', 'PTS+floor(N/40)+8*not(not(N))'], ['aac-jump.m4a', 'PTS+not(not(floor(N/4)))*0.036/TB'],
+    // Not a whole track: two seconds missing, or times that run a tenth too fast.
+    ['aac-gap.m4a', 'PTS+not(not(floor(N/4)))*2/TB'], ['aac-overlap.m4a', 'floor(PTS*0.9)']]) {
     const filter = `setts=pts=${expression}:dts=${expression.replaceAll('PTS', 'DTS')}`;
     const result = await runNative('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', path.join(directory, 'aac-48000.m4a'),
       '-map', '0:a:0', '-c:a', 'copy', '-bsf:a', filter, path.join(directory, name)], process.env, 30000);
@@ -83,12 +86,12 @@ test('portable scanner fixture retains its features after an ordinary Host fixtu
   {skip: process.platform !== 'linux', timeout: 90000}, async t => {
     assert.notEqual(alpha, ordinaryAlpha);
     const {host} = await start(t);
-    assert.equal((await host.api('/api/state')).automatic_volume.scanner_probe_available, true);
+    assert.equal((await host.api('/api/state')).automatic_volume.scanner_available, true, 'the scanner is part of the program');
     const home = ownedDirectory('ordinary loudness capability');
     removeAfterHosts(t, home);
     const plain = await RunningHost.start(ordinaryAlpha, home, [home, path.join(root, 'static')], isolatedEnvironment(home), true);
     t.after(() => plain.close());
-    assert.equal((await plain.api('/api/state')).automatic_volume.scanner_probe_available, false);
+    assert.equal((await plain.api('/api/state')).automatic_volume.scanner_available, false);
   });
 
 test('portable scanner matches independent FFmpeg, accepts retained Rust AAC and rejects incomplete/unsupported tracks',
@@ -112,17 +115,16 @@ test('portable scanner matches independent FFmpeg, accepts retained Rust AAC and
     await host.api('/api/player/automatic-volume', {action:'enable', enabled:true});
     const measured = await waitFor(async()=>{
       const snapshot=await host.api('/api/state');return snapshot.automatic_volume.can_reference && snapshot;
-    }, 'retained Rust AAC verification', 30000);
+    }, 'retained Rust AAC measurement', 30000);
     assert.equal(measured.automatic_volume.scanner_available, true);
-    assert.equal(measured.player_settings.volume_percent, 100, 'verification preserves manual level');
+    assert.equal(measured.player_settings.volume_percent, 100, 'the measurement preserves the manual level');
   });
 
-test('native Host verifies before enabling; malformed and cancelled scans preserve manual volume',
+test('native Host turns on at once; malformed and cancelled scans preserve manual volume and say why',
   {skip: process.platform !== 'linux', timeout: 90000}, async t => {
     const {host, home} = await start(t, 'long.m4a');
     const initial = await host.api('/api/state');
-    assert.equal(initial.automatic_volume.scanner_available, false);
-    assert.equal(initial.automatic_volume.scanner_probe_available, true);
+    assert.equal(initial.automatic_volume.scanner_available, true);
     assert.equal(initial.automatic_volume.enabled, false);
     const relative = new URL(initial.current_item.audio_variants[0].audio_url, host.base).pathname.slice('/media/'.length);
     const source = path.resolve(home, 'media', relative);
@@ -134,55 +136,45 @@ test('native Host verifies before enabling; malformed and cancelled scans preser
     assert.equal((await phone.request('/api/player/automatic-volume', {action: 'enable', enabled: true})).status, 403);
     assert.equal((await host.request('/api/player/automatic-volume', {action: 'enable', enabled: true, unexpected: 1})).status, 400);
     await host.api('/api/player/volume', {volume_percent: 61});
-    const request = host.request('/api/player/automatic-volume', {action: 'enable', enabled: true});
-    await waitFor(async () => (await host.api('/api/state')).automatic_volume.scanner_verifying, 'active scanner proof');
-    assert.equal((await host.request('/api/player/automatic-volume', {action: 'enable', enabled: true})).status, 409);
+    const state = async () => (await host.api('/api/state'));
+    const enable = () => host.api('/api/player/automatic-volume', {action: 'enable', enabled: true});
+    const analyzing = async () => { const now = (await state()).automatic_volume; return now.reference_reason === 'analyzing' && now; };
+    assert.equal((await enable()).automatic_volume.enabled, true, 'the switch does not wait for the song');
+    const running = await waitFor(analyzing, 'active analysis');
     await host.api('/api/player/volume', {volume_percent: 62});
-    assert.equal((await request).status, 409);
-    const cancelled = await host.api('/api/state');
-    assert.equal(cancelled.automatic_volume.scanner_available, false);
-    assert.equal(cancelled.automatic_volume.enabled, false);
-    assert.equal(cancelled.player_settings.volume_percent, 62);
-    const second = host.request('/api/player/automatic-volume', {action: 'enable', enabled: true});
-    const verifying = await waitFor(async () => { const state = await host.api('/api/state'); return state.automatic_volume.scanner_verifying && state; }, 'second active scanner proof');
-    const cancelPayload = {action:'cancel', context:verifying.automatic_volume.context, analysis_epoch:verifying.automatic_volume.analysis_epoch};
+    const cancelPayload = {action: 'cancel', context: (await state()).automatic_volume.context, analysis_epoch: running.analysis_epoch};
     await host.api('/api/player/automatic-volume', cancelPayload);
-    assert.equal((await second).status, 409);
     assert.equal((await host.request('/api/player/automatic-volume', cancelPayload)).status, 409, 'stale cancellation cannot cancel a new epoch');
-    assert.equal((await host.api('/api/state')).automatic_volume.enabled, initial.automatic_volume.enabled);
+    const cancelled = await state();
+    assert.deepEqual([cancelled.automatic_volume.enabled, cancelled.automatic_volume.status, cancelled.automatic_volume.analysis_reason,
+      cancelled.player_settings.volume_percent], [true, 'unavailable', 'cancelled', 62]);
+    assert.equal(existsSync(source + '.loudness.json'), false, 'a cancelled scan leaves no fact');
+    await enable();
+    await waitFor(analyzing, 'the switch starts it again');
+    await host.api('/api/player/automatic-volume', {action: 'enable', enabled: false});
+    assert.deepEqual([(await state()).automatic_volume.status, (await state()).automatic_volume.analysis_reason], ['off', null]);
     const {host: invalid, home: invalidHome} = await start(t, 'invalid.m4a');
-    const invalidState = await invalid.api('/api/state');
-    const invalidRelative = invalidState.current_item.audio_variants[0].audio_url.slice('/media/'.length);
-    const invalidPath = path.join(invalidHome, 'media', invalidRelative), identity = statSync(invalidPath, {bigint: true});
-    // Even a matching old sidecar cannot qualify a new process/device. The
-    // first enable must decode the bytes, so this invalid file still fails.
-    const saved = JSON.stringify({schema: 1, bytes: Number(identity.size), modified_nanos: 'TIME',
-      fact: {algorithm: 'ebur128-0.1.10-i-histogram-pcm-v1', integrated_lufs: -21,
-        duration_seconds: 90, elapsed_seconds: .1, sample_rate: 48000, channels: 1, codec: 'aac'}})
-      .replace('"TIME"', identity.mtimeNs.toString());
-    writeFileSync(invalidPath + '.loudness.json', saved, 'utf8');
-    const failed = await invalid.request('/api/player/automatic-volume', {action: 'enable', enabled: true});
-    assert.equal(failed.status, 503);
-    assert.equal(JSON.parse(failed.body.toString('utf8')).analysis_reason, 'unsupported_container');
-    const failures = (await invalid.api('/api/diagnostics/native')).events
-      .filter(event => event.event === 'automatic-volume-analysis-failed');
-    assert.ok(failures.some(event => event.reason === 'unsupported_container' && event.phase === 'verification'));
+    const failure = async (client, reason) => {
+      await client.api('/api/player/automatic-volume', {action: 'enable', enabled: true});
+      const failed = await waitFor(async () => { const now = await client.api('/api/state'); return now.automatic_volume.status === 'unavailable' && now; }, reason, 30000);
+      assert.deepEqual([failed.automatic_volume.enabled, failed.automatic_volume.analysis_reason], [true, reason], 'the switch stays on for the next song');
+      return (await client.api('/api/diagnostics/native')).events.filter(event => event.event === 'automatic-volume-analysis-failed');
+    };
+    const failures = await failure(invalid, 'unsupported_container');
+    assert.ok(failures.some(event => event.reason === 'unsupported_container' && event.phase === 'analysis'));
     assert.ok(!JSON.stringify(failures).includes(invalidHome), 'scanner diagnostics must not expose artifact paths');
-    assert.equal((await invalid.api('/api/state')).automatic_volume.enabled, false);
     const {host: gap} = await start(t, 'aac-gap.m4a');
-    const gapFailure = await gap.request('/api/player/automatic-volume', {action: 'enable', enabled: true});
-    assert.equal(gapFailure.status, 503);
-    assert.equal(JSON.parse(gapFailure.body.toString('utf8')).analysis_reason, 'duration_mismatch');
-    const gapDiagnostic = (await gap.api('/api/diagnostics/native')).events.find(row => row.reason === 'duration_mismatch');
+    const [gapDiagnostic] = await failure(gap, 'duration_mismatch');
     assert.equal(gapDiagnostic.scan.codec, 'aac');
     assert.ok(gapDiagnostic.scan.packet_index > 1);
-    assert.ok(gapDiagnostic.scan.packet_duration > .025, 'the remuxed discontinuity lengthens a packet beyond its decoded block');
+    assert.ok(gapDiagnostic.scan.declared_seconds - gapDiagnostic.scan.decoded_seconds > 1.9, 'two seconds of the track are missing');
     assert.ok(!JSON.stringify(gapDiagnostic).includes(directory));
     const {host: flac} = await start(t, 'flac-96000.flac');
     const enabled = await flac.api('/api/player/automatic-volume', {action: 'enable', enabled: true});
     assert.equal(enabled.automatic_volume.enabled, true);
     assert.equal(enabled.automatic_volume.scanner_available, true);
     assert.equal(enabled.automatic_volume.calibrated, false);
+    await waitFor(async () => (await flac.api('/api/state')).automatic_volume.can_reference, 'FLAC measurement', 30000);
   });
 
 for (const engine of [chromium, webkit]) test(`${engine.name()} iOS automatic volume first analyzes real cached audio with a dismissible UI [IOS-09-06]`,
@@ -266,25 +258,19 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} long native anal
     await page.locator('#volume-value').click();
     const dialog=page.locator('.volume-adjust-popover'), toggle=dialog.locator('[data-auto-switch]');
     await dialog.locator('.automatic-volume-toggle').tap();
-    await page.waitForFunction(()=>state.data.automatic_volume.scanner_verifying);
+    await page.waitForFunction(()=>state.data.automatic_volume.reference_reason==='analyzing');
     const epoch=(await host.api('/api/state')).automatic_volume.analysis_epoch;
     await dialog.locator('[data-auto-cancel]').tap();
-    await page.waitForFunction(()=>!state.data.automatic_volume.scanner_verifying&&!document.querySelector('[data-auto-switch]').disabled);
-    assert.equal((await host.api('/api/state')).automatic_volume.enabled,before.enabled);
+    await page.waitForFunction(()=>state.data.automatic_volume.analysis_reason==='cancelled'&&!document.querySelector('[data-auto-switch]').disabled);
+    assert.equal(await toggle.isChecked(),true,'cancelling one song leaves the switch on');
+    assert.equal(await dialog.locator('[data-auto-status]').textContent(),await page.evaluate(()=>t('automaticVolume.analysis.cancelled')));
     assert.equal((await host.api('/api/state')).automatic_volume.calibrated,before.calibrated);
     assert.equal(await dialog.locator('.volume-adjust-error').isVisible(),false,'cancelled original request is not a late UI error');
-    // Qualification decodes a real 20-minute track and owns a 120-second
-    // backend budget. Measure UI settlement separately, after that HTTP job
-    // actually returns; CPU competition is not a foreground recovery failure.
-    const verifiedResponse=page.waitForResponse(response=>{
-      const request=response.request();
-      return new URL(response.url()).pathname==='/api/player/automatic-volume'
-        &&request.method()==='POST'&&request.postDataJSON()?.action==='enable'
-        &&request.postDataJSON()?.enabled===true;
-    },{timeout:125000});
-    verifiedResponse.catch(()=>{});
+    // Off and on again starts a real 20-minute track once more.
     await dialog.locator('.automatic-volume-toggle').tap();
-    await page.waitForFunction(epoch=>state.data.automatic_volume.scanner_verifying&&state.data.automatic_volume.analysis_epoch>epoch,epoch);
+    await page.waitForFunction(()=>!state.data.automatic_volume.enabled&&!document.querySelector('[data-auto-switch]').disabled);
+    await dialog.locator('.automatic-volume-toggle').tap();
+    await page.waitForFunction(epoch=>state.data.automatic_volume.reference_reason==='analyzing'&&state.data.automatic_volume.analysis_epoch>epoch,epoch);
     await page.evaluate(async()=>{
       window.analysisMedia=[state.hostPlaybackSession.video,state.hostPlaybackSession.audio];
       Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});
@@ -297,12 +283,10 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} long native anal
     await page.locator('[data-android-page="my"]').tap();
     await page.locator('[data-android-page="my"]').focus();
     try {
-      const response=await verifiedResponse;
-      assert.equal(response.status(),200,'actual scanner verification must succeed before UI recovery is assessed');
-      const verified=await response.json();
-      assert.equal(verified.data.automatic_volume.enabled,true);
-      assert.equal(verified.data.automatic_volume.scanner_verifying,false);
-      await page.waitForFunction(()=>state.data.automatic_volume.enabled&&!document.querySelector('[data-auto-switch]').disabled,null,{timeout:45000});
+      // The scan owns a 120-second budget; CPU competition is not a recovery failure.
+      const measured=await waitFor(async()=>{const now=(await host.api('/api/state')).automatic_volume;return now.reference_reason!=='analyzing'&&now;},'whole track',125000);
+      assert.equal(measured.can_reference,true,'the actual scan must succeed before UI recovery is assessed');
+      await page.waitForFunction(()=>state.data.automatic_volume.can_reference&&!document.querySelector('[data-auto-switch]').disabled,null,{timeout:45000});
     } catch(error) {
       const evidence=process.env.BILIKARA_SHARED_PLAYBACK_EVIDENCE||process.env.BILIKARA_IOS_UI_EVIDENCE;
       if(evidence) {

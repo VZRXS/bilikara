@@ -25,8 +25,10 @@ static float pcm_sample(const AVFrame *f, int sample, int channel) {
     }
 }
 
+/* `decoded` counts every sample behind the priming, also the ones that the declared
+ * length cuts off and `r->frames` leaves out. */
 static int visit_frame(const AVStream *stream, Call *call, const BmPcmRequest *q,
-                       BmPcmResult *r, const AVFrame *frame) {
+                       BmPcmResult *r, const AVFrame *frame, int64_t *decoded) {
     if (frame->sample_rate != (int)r->sample_rate || frame->ch_layout.nb_channels != (int)r->channels ||
         frame->nb_samples <= 0 || frame->nb_samples > 1048576 || frame->decode_error_flags ||
         frame->pts == AV_NOPTS_VALUE) return BM_INVALID_MEDIA;
@@ -37,15 +39,9 @@ static int visit_frame(const AVStream *stream, Call *call, const BmPcmRequest *q
     int64_t length = av_rescale_q(stream->duration, stream->time_base, samples);
     int64_t position = av_rescale_q(frame->pts, stream->time_base, samples) - start;
     int begin = position < 0 ? (int)FFMIN((int64_t)frame->nb_samples, -position) : 0;
+    *decoded += frame->nb_samples - begin;
     int end = (int)FFMAX(0, FFMIN((int64_t)frame->nb_samples, length - position));
     if (end <= begin) return BM_OK;
-    // Container PTS may be quantized to milliseconds even when the remuxed
-    // time base is one sample (e.g. 48kHz AAC alternates +/-16 samples).
-    // Compare against the total decoded sample clock, not the previous PTS,
-    // so rounding cannot accumulate into an accepted gap or concealment.
-    int64_t difference = position + begin - (int64_t)r->frames;
-    int64_t tolerance = av_rescale_q_rnd(1, (AVRational){1, 1000}, samples, AV_ROUND_UP);
-    if (difference < -tolerance || difference > tolerance) return BM_INVALID_MEDIA;
     // Clip only the declared presentation tail, using decoded sample position.
     // Using a rounded packet PTS here can over/under-count the final frame.
     end = begin + (int)FFMIN((int64_t)frame->nb_samples - begin, length - (int64_t)r->frames);
@@ -67,14 +63,14 @@ static int visit_frame(const AVStream *stream, Call *call, const BmPcmRequest *q
 }
 
 static int receive_pcm(AVCodecContext *decoder, AVFrame *frame, const AVStream *stream,
-                       Call *call, const BmPcmRequest *q, BmPcmResult *r, int *terminal) {
+                       Call *call, const BmPcmRequest *q, BmPcmResult *r, int64_t *decoded, int *terminal) {
     for (;;) {
         if (interrupted(call)) return BM_CANCELLED;
         int ret = avcodec_receive_frame(decoder, frame);
         if (ret == AVERROR(EAGAIN)) return BM_OK;
         if (ret == AVERROR_EOF) { *terminal = 1; return BM_OK; }
         if (ret < 0) return (int)error_status(ret);
-        int status = visit_frame(stream, call, q, r, frame);
+        int status = visit_frame(stream, call, q, r, frame, decoded);
         av_frame_unref(frame);
         if (status != BM_OK) return status;
     }
@@ -85,6 +81,7 @@ static void decode_audio(AVFormatContext *s, Call *call, const BmPcmRequest *q, 
     AVPacket *packet = NULL;
     AVFrame *frame = NULL;
     int terminal = 0, ret;
+    int64_t decoded = 0;
     r->status = BM_UNSUPPORTED_LAYOUT;
     if (s->nb_streams != 1) goto done;
     AVStream *stream = s->streams[0];
@@ -120,18 +117,21 @@ static void decode_audio(AVFormatContext *s, Call *call, const BmPcmRequest *q, 
         ret = avcodec_send_packet(decoder, packet);
         av_packet_unref(packet);
         if (ret < 0) { r->status = error_status(ret); goto done; }
-        r->status = (uint32_t)receive_pcm(decoder, frame, stream, call, q, r, &terminal);
+        r->status = (uint32_t)receive_pcm(decoder, frame, stream, call, q, r, &decoded, &terminal);
         if (r->status != BM_OK || terminal) goto done;
     }
     if (s->pb && s->pb->error < 0 && s->pb->error != AVERROR_EOF) { r->status = BM_IO; goto done; }
     ret = avcodec_send_packet(decoder, NULL);
     if (ret < 0) { r->status = error_status(ret); goto done; }
-    r->status = (uint32_t)receive_pcm(decoder, frame, stream, call, q, r, &terminal);
+    r->status = (uint32_t)receive_pcm(decoder, frame, stream, call, q, r, &decoded, &terminal);
     int64_t expected = av_rescale_q(stream->duration, stream->time_base, (AVRational){1, (int)r->sample_rate});
-    // A demux EOF alone does not certify a complete artifact: also drain the
-    // decoder and check its full presentation sample count (2-frame rounding).
+    // A demux EOF alone does not certify a complete artifact: also drain the decoder
+    // and compare its samples with the length the container declares. Loudness needs
+    // no times, so nothing else is compared. Real AAC tracks differ a little, by
+    // rounding or by a short jump; a track that lacks a hundredth is not whole.
+    int64_t tolerance = FFMAX(expected / 100, (int64_t)r->sample_rate / 2);
     if (r->status == BM_OK && terminal && r->frames > 0 &&
-        expected - (int64_t)r->frames >= -2 && expected - (int64_t)r->frames <= 2 && !call->denied_open && !interrupted(call)) r->complete = 1;
+        FFABS(expected - decoded) <= tolerance && !call->denied_open && !interrupted(call)) r->complete = 1;
     else if (r->status == BM_OK) r->status = BM_INVALID_MEDIA;
 done:
     av_packet_free(&packet); av_frame_free(&frame); avcodec_free_context(&decoder);

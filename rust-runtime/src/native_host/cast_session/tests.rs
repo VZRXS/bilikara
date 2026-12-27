@@ -5492,12 +5492,9 @@ fn remote_mode_admission_is_rechecked_under_the_output_mutation_lock() {
     .unwrap_err();
     assert_eq!(error.code, "host_remote_mode");
     let automatic_volume = host.snapshot()["automatic_volume"].clone();
-    let error = super::super::automatic_volume::command(
-        &host.context,
-        &host.identity,
-        &json!({"action":"resume"}),
-    )
-    .unwrap_err();
+    let error =
+        super::super::automatic_volume::command(&host.identity, &json!({"action":"resume"}))
+            .unwrap_err();
     assert_eq!(error.code, "host_remote_mode");
     assert_eq!(host.snapshot()["automatic_volume"], automatic_volume);
     with_app(|app| {

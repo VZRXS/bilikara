@@ -32,6 +32,8 @@
   }
   const songResetHandlers = new WeakMap();
   const inlineStepRenderers = new WeakMap();
+  const analysisReasons = new Set(['missing_artifact', 'unsupported_container', 'unsupported_codec_profile',
+    'duration_mismatch', 'decoder_failure', 'analysis_timeout', 'silent_signal', 'cancelled']);
   const automaticRenderers = new WeakMap();
   const availabilityRenderers = new WeakMap();
   const automaticEvents = [];
@@ -565,12 +567,11 @@
       const host = automatic.host_controls === true && typeof onAutomatic === 'function';
       setText(dialog.querySelector('[data-auto-label]'), t('automaticVolume.title'));
       autoInfo.setAttribute('aria-label', t('automaticVolume.helpLabel'));
-      const helpKey = isRemote ? ({off:'automaticVolume.remoteHelpOff', waiting_baseline:'automaticVolume.remoteHelpWaiting', unavailable:'automaticVolume.remoteHelpUnavailable'}[automatic.status] || 'automaticVolume.remoteHelp') : (!automatic.scanner_available ? (automatic.scanner_probe_available ? 'automaticVolume.hostHelpVerify' : 'automaticVolume.hostHelpUnavailable') : 'automaticVolume.hostHelp');
+      const helpKey = isRemote ? ({off:'automaticVolume.remoteHelpOff', waiting_baseline:'automaticVolume.remoteHelpWaiting', unavailable:'automaticVolume.remoteHelpUnavailable'}[automatic.status] || 'automaticVolume.remoteHelp') : (automatic.scanner_available ? 'automaticVolume.hostHelp' : 'automaticVolume.hostHelpUnavailable');
       setText(autoHelp, t(helpKey));
       autoToggle.hidden = !host;
       autoSwitch.checked = automatic.enabled === true;
-      autoSwitch.disabled = unavailable || busy || autoBusy || automatic.scanner_verifying === true
-        || (!automatic.scanner_available && !(automatic.scanner_probe_available && automatic.context) && !automatic.enabled);
+      autoSwitch.disabled = unavailable || busy || autoBusy || (!automatic.scanner_available && !automatic.enabled);
       autoSwitch.setAttribute('aria-label', t('automaticVolume.title'));
       const status = automatic.status || 'off';
       autoStatus.dataset.status = status;
@@ -579,7 +580,8 @@
       const draft = dialog.open && draftDirty && input.value !== String(bounded(getValue()));
       reference.disabled = unavailable || busy || autoBusy || !automatic.can_reference || draft;
       const reason = draft ? "draft" : automatic.reference_reason;
-      const explanation = reason ? t(reasonKeys[reason] || reasonKeys.unavailable) : '';
+      const explanation = !reason ? '' : reason === 'unavailable' && analysisReasons.has(automatic.analysis_reason)
+        ? t(`automaticVolume.analysis.${automatic.analysis_reason}`) : t(reasonKeys[reason] || reasonKeys.unavailable);
       const labels = isRemote ? compactStatusKeys : statusKeys;
       const statusText = t(labels[status] || labels.off);
       reference.title = explanation || t(automatic.calibrated ? 'automaticVolume.updateHint' : 'automaticVolume.referenceHint');
@@ -596,7 +598,7 @@
       resume.hidden = !host || !automatic.enabled || !automatic.manual_override || !automatic.calibrated;
       setText(resume, t('automaticVolume.resume'));
       resume.disabled = unavailable || busy || autoBusy || !automatic.can_resume;
-      cancelAnalysis.hidden = !host || !(automatic.scanner_verifying || (automatic.enabled && status === 'analyzing'));
+      cancelAnalysis.hidden = !host || !automatic.enabled || !(status === 'analyzing' || automatic.reference_reason === 'analyzing');
       setText(cancelAnalysis, t('common.cancel'));
       cancelAnalysis.disabled = unavailable || busy || cancelBusy || !automatic.context;
       if (!busy && !autoBusy) reset.disabled = manualResetDisabled(bounded(getValue()));
@@ -670,12 +672,8 @@
         if (action === 'enable') recordAutomatic('success');
       } catch (error) {
         if (action === 'enable') recordAutomatic('failure');
-        const reason = error?.payload?.analysis_reason;
-        const diagnostic = ['missing_artifact', 'unsupported_container', 'unsupported_codec_profile',
-          'packet_timeline', 'duration_mismatch', 'decoder_failure', 'analysis_timeout', 'silent_signal', 'cancelled'].includes(reason)
-          ? t(`automaticVolume.analysis.${reason}`) : '';
         if (dialog.open && !closing && lease === uiLease && epoch === songEpoch) {
-          errorMessage.textContent = diagnostic || failureText(error);
+          errorMessage.textContent = failureText(error);
           errorMessage.hidden = false;
         }
       } finally {

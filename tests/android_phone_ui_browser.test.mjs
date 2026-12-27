@@ -3419,7 +3419,7 @@ test('Every automatic volume action keeps its label on one line inside its own b
   const context={item_incarnation_id:'a',artifact_set_id:'b',selected_audio_variant_id:'c',intent_revision:1,calibration_revision:1};
   const show=(language,patch)=>page.evaluate(async([language,patch,context])=>{
     setLanguage(language);
-    state.data.automatic_volume={enabled:true,calibrated:true,scanner_available:true,scanner_probe_available:false,scanner_verifying:false,analysis_epoch:1,
+    state.data.automatic_volume={enabled:true,calibrated:true,scanner_available:true,analysis_reason:null,analysis_epoch:1,
       manual_override:false,reference_reason:'',can_reference:false,can_resume:false,host_controls:true,context,...patch};
     BilikaraVolumeControl.refreshAutomatic(document.getElementById('volume-slider'));
     if(!document.querySelector('.volume-adjust-popover[open]'))document.getElementById('volume-value').click();
@@ -3431,7 +3431,8 @@ test('Every automatic volume action keeps its label on one line inside its own b
   },[language,patch,context]);
   for(const language of ['zh','en','ja'])for(const [patch,count] of [
     [{status:'analyzing',reference_reason:'analyzing'},2],[{status:'manual',manual_override:true,can_reference:true,can_resume:true},2],
-    [{enabled:false,calibrated:false,status:'analyzing',scanner_verifying:true,reference_reason:'off'},1]]){
+    // The very first song can be cancelled as well, before there is a reference.
+    [{calibrated:false,status:'waiting_baseline',reference_reason:'analyzing'},2]]){
     const {status,buttons}=await show(language,patch);
     assert.equal(buttons.length,count,JSON.stringify({language,patch,buttons}));
     for(const b of buttons)assert.deepEqual({lines:b.lines,inside:b.inside,full:b.full},{lines:1,inside:true,full:true},JSON.stringify({language,b}));

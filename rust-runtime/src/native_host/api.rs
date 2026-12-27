@@ -225,7 +225,7 @@ pub(super) fn dispatch(
         return admin::route(context, identity, path, &body);
     }
     if path == "/api/player/automatic-volume" {
-        return automatic_volume::command(context, identity, &body);
+        return automatic_volume::command(identity, &body);
     }
     if path == "/api/session/startup-choice" {
         return with_app(|app| {

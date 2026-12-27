@@ -17,10 +17,10 @@
 | --- | --- | --- |
 | 关闭 | 无 | 功能未开启。 |
 | 待设基准 | 等待设定音量基准 | 尚未自动调整。播放已缓存歌曲，等分析完成，再由 Host 设为基准。 |
-| 分析中 | 请等待全曲分析完成，再设定基准。 | 播放继续，音量暂时保持原值。Host 可点击「取消」停止分析，关闭再开启可重试。 |
+| 分析中 | 请等待全曲分析完成，再设定基准。 | 播放继续，音量暂时保持原值。Host 可点击「取消」停止本曲的分析，开关保持开启；关闭再开启可重试。 |
 | 自动 | 无 | 已使用保存的基准和当前音轨的测量值。 |
 | 本曲手动 | 本曲已手动调节 | 本次播放由手动设置优先，基准没有改变。 |
-| 不可用 | 此音轨无法完成分析，可换一首作为基准。 | 保留音量，可继续手动播放和调节。 |
+| 不可用 | 具体原因，例如音轨解码失败、没有可测量的声音。 | 只影响这一首：保留音量，可继续手动调节，下一首照常分析。 |
 
 自动调整最高为 **100%**。特别轻的音轨即使达到 100%，仍可能低于基准。手动放大至 500% 的操作继续可用。自动输出为整数百分比，最小非零值为 1%，不会把微小的正值变成静音。100% 上限不保证所有音源的峰值不失真。电视自己控制音量时，弹窗不显示自动音量。
 
@@ -51,16 +51,18 @@ Host 按顺序提交音量、静音、音调和音画延迟，连续滑动只保
 
 ## 支持范围
 
-- **桌面（Linux、Windows、macOS）和 Android**：使用随包 companion 的进程内 libav 与 ebur128。允许 MOV/MP4/M4A 或 FLAC 中的一条单声道／标准双声道音频，8～192 kHz、约 0.4 秒至 6 小时；解码器是否存在由随包的库决定，AAC、FLAC 和 MP4 中的 Opus 可用。时间戳允许约 1 毫秒的量化误差，分析按实际解码的采样数推进，不插入静音或重复采样，并检查尾部采样数。companion 缺失或不兼容时报告不可用。
-- **iOS**：使用静态链接的 Rust `portable-loudness`（Symphonia + 同一 EBU R128 算法），支持缓存的 AAC-LC（MP4/M4A）和 FLAC 单／双声道音轨。它只解码分析文件，不替换 WebKit 播放器。开启时须先完整分析当前缓存音轨，成功后才启用；旧分析结果和保存的偏好不能代替新进程的验证，因此重启 App 后须再次开启。验证期间切歌、切轨或手动调音量会取消开启，失败也保留手动音量。单次扫描上限 120 秒。真机耗电、发热、后台和长时间播放未验收。
+- **桌面（Linux、Windows、macOS）和 Android**：使用随包 companion 的进程内 libav 与 ebur128。允许 MOV/MP4/M4A 或 FLAC 中的一条单声道／标准双声道音频，8～192 kHz、约 0.4 秒至 6 小时；解码器是否存在由随包的库决定，AAC、FLAC 和 MP4 中的 Opus 可用。companion 缺失或不兼容时报告不可用。
+- **iOS**：使用静态链接的 Rust `portable-loudness`（Symphonia + 同一 EBU R128 算法），支持缓存的 AAC-LC（MP4/M4A）和 FLAC 单／双声道音轨。它只解码分析文件，不替换 WebKit 播放器。它是程序的一部分，不需要先验证：没有歌曲时也能开启，重启 App 后保持上次的选择。单次扫描最多工作 120 秒，App 被系统挂起的时间不计。真机耗电、发热、后台和长时间播放未验收。
 - **Python 源码 Host** 没有扫描能力，可正常手动调节。
 
-多声道、时间线缺口或重叠、静音、损坏或截断的文件报告为不可用。对 MP4 声明缩短的最后一个 AAC 包，只量测其有效采样；包时长、时间轴和总时长检查仍保留，不能以容错为由忽略坏流。分析不调用外部 FFmpeg/ffprobe。
+多声道、静音、损坏或截断的文件报告为不可用。对 MP4 声明缩短的最后一个 AAC 包，只量测其有效采样。
+
+响度只由解码出的全部采样计算，不需要时间戳，也不插入静音或重复采样。最后只用总时长确认音轨完整：解码出的长度与容器标明的长度最多相差 1%，至少 0.5 秒。B 站的 AAC 音轨常有很小的差别，来自时基换算的舍入或个别几十毫秒的跳变，不影响结果；差得更多说明音轨缺了一段，报告为不可用。分析不调用外部 FFmpeg/ffprobe。
 
 只在开启时分析当前音频和队首最多两首已缓存歌曲，由一个后台线程逐块处理，结果随缓存文件复用和淘汰，不扫描整个曲库。完整解码需要时间，不阻塞播放，分析失败也不会把歌曲标成缓存失败。关闭时不解码、不定时扫描。校准的是数字音轨的整体响度，不能代替房间声压测量或现场听音。
 
 ## 诊断
 
-`automatic-volume-analysis-failed` 事件记录阶段 `phase`（`verification` 或 `analysis`）和原因 `reason`：`missing_artifact`、`unsupported_container`、`unsupported_codec_profile`、`packet_timeline`、`duration_mismatch`、`decoder_failure`、`analysis_timeout`、`silent_signal`、`cancelled` 或 `scanner_unavailable`。静音信号与解码损坏分开记录。companion 不可用时另记 `automatic-volume-unavailable`。iOS 扫描还保留编解码、包、音轨数和时长的数值；诊断不含媒体路径、来源地址、解析器原文或媒体内容。首次开启失败的响应带 `analysis_phase` 和 `analysis_reason`，弹窗显示对应的简短说明。验证持有 AppState 的工件租约，只解码当前文件。
+`automatic-volume-analysis-failed` 事件记录阶段 `phase`（`analysis`）和原因 `reason`：`missing_artifact`、`unsupported_container`、`unsupported_codec_profile`、`duration_mismatch`、`decoder_failure`、`analysis_timeout`、`silent_signal`、`cancelled` 或 `scanner_unavailable`。静音信号与解码损坏分开记录。companion 不可用时另记 `automatic-volume-unavailable`。iOS 扫描还保留编解码、包、音轨数和时长的数值；诊断不含媒体路径、来源地址、解析器原文或媒体内容。快照的 `automatic_volume.analysis_reason` 给出当前音轨的原因，弹窗显示对应的简短说明。分析持有 AppState 的工件租约。
 
 比较某个压缩文件与独立的 LUFS 参考值时，运行被忽略的 Rust 测试 `portable_external_artifact_reference`，并设置 `BILIKARA_TEST_LOUDNESS_ARTIFACT` 和 `BILIKARA_TEST_LOUDNESS_REFERENCE`。样本和结果不提交到 Git；软件参考一致不代表 iPhone 的输出、扬声器或耗电表现。

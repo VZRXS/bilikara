@@ -8,7 +8,6 @@ pub enum Error {
     MissingArtifact,
     UnsupportedContainer,
     UnsupportedCodecProfile,
-    PacketTimeline,
     DurationMismatch,
     DecoderFailure,
     AnalysisTimeout,
@@ -21,7 +20,6 @@ impl Error {
             Self::MissingArtifact => "missing_artifact",
             Self::UnsupportedContainer => "unsupported_container",
             Self::UnsupportedCodecProfile => "unsupported_codec_profile",
-            Self::PacketTimeline => "packet_timeline",
             Self::DurationMismatch => "duration_mismatch",
             Self::DecoderFailure => "decoder_failure",
             Self::AnalysisTimeout => "analysis_timeout",
@@ -34,7 +32,7 @@ use std::{
     io::{Read, Seek, SeekFrom},
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use symphonia::core::{
     codecs::audio::{
@@ -80,6 +78,29 @@ impl MediaSource for LegacyAacSource {
     }
 }
 
+/// Working time. A step that lasted longer than a second is an app that the system
+/// had suspended, not a track that takes too long.
+struct Budget {
+    last: Instant,
+    spent: Duration,
+}
+impl Budget {
+    const TOTAL: Duration = Duration::from_secs(120);
+    fn new(now: Instant) -> Self {
+        Self {
+            last: now,
+            spent: Duration::ZERO,
+        }
+    }
+    fn exhausted(&mut self, now: Instant) -> bool {
+        self.spent += now
+            .saturating_duration_since(self.last)
+            .min(Duration::from_secs(1));
+        self.last = now;
+        self.spent >= Self::TOTAL
+    }
+}
+
 fn failure() -> Error {
     // No path, parser payload or provider metadata crosses the API boundary.
     Error::DecoderFailure
@@ -97,9 +118,6 @@ pub struct ScanDiagnostics {
     pub declared_seconds: f64,
     pub decoded_seconds: f64,
     pub packet_index: u64,
-    pub packet_seconds: f64,
-    pub packet_duration: f64,
-    pub gap_seconds: f64,
 }
 
 /// Decode the complete immutable local audio artifact into a histogram meter.
@@ -114,10 +132,11 @@ pub fn analyze_diagnosed(
     diagnostic: &mut ScanDiagnostics,
 ) -> Result<LoudnessMeasurement, Error> {
     let started = Instant::now();
-    let check = || {
+    let mut budget = Budget::new(started);
+    let mut check = || {
         if cancelled.load(Ordering::Acquire) {
             Err(Error::Cancelled)
-        } else if started.elapsed().as_secs() >= 120 {
+        } else if budget.exhausted(Instant::now()) {
             Err(Error::AnalysisTimeout)
         } else {
             Ok(())
@@ -164,7 +183,7 @@ pub fn analyze_diagnosed(
     diagnostic.codec = Some(codec);
     diagnostic.profile = parameters.profile.map(|profile| profile.get());
     let id = track.id;
-    let time_base = track.time_base.ok_or(Error::PacketTimeline)?;
+    let time_base = track.time_base.ok_or(Error::DurationMismatch)?;
     let declared = track
         .duration
         .and_then(|duration| time_base.calc_duration(duration))
@@ -179,19 +198,31 @@ pub fn analyze_diagnosed(
         .map_err(|_| Error::UnsupportedCodecProfile)?;
     let mut meter: Option<ebur128::EbuR128> = None;
     let mut frames = 0u64;
-    let mut previous_end: Option<f64> = None;
-    let mut duration_error: Option<f64> = None;
-    let mut last_block_seconds = 0.0;
+    // The block of the last packet, measured once it is known whether another follows,
+    // and how many of its samples the packet declares.
     let mut samples = Vec::<f32>::new();
+    let mut declared_frames = 0;
     loop {
         check()?;
-        let Some(packet) = format.next_packet().map_err(|_| failure())? else {
+        let packet = format.next_packet().map_err(|_| failure())?;
+        if let Some(meter) = meter.as_mut() {
+            let channels = meter.channels() as usize;
+            if packet.is_none() {
+                samples.truncate(declared_frames * channels);
+            }
+            meter.add_frames_f32(&samples).map_err(|_| failure())?;
+            frames = frames
+                .checked_add((samples.len() / channels) as u64)
+                .ok_or_else(failure)?;
+            diagnostic.decoded_seconds = frames as f64 / f64::from(meter.rate());
+            if diagnostic.decoded_seconds > 21600.0 {
+                return Err(failure());
+            }
+        }
+        let Some(packet) = packet else {
             break;
         };
         diagnostic.packet_index += 1;
-        if duration_error.is_some_and(|error| error.abs() > 0.002) {
-            return Err(Error::DurationMismatch);
-        }
         // Discard metadata as it arrives; no duration-sized metadata queue.
         while !format.metadata().is_latest() {
             format.metadata().pop();
@@ -199,23 +230,10 @@ pub fn analyze_diagnosed(
         if packet.track_id != id || packet.data.len() > 1024 * 1024 {
             return Err(failure());
         }
-        let pts = time_base
-            .calc_time(packet.pts)
-            .map(|time| time.as_secs_f64())
-            .ok_or(Error::PacketTimeline)?;
         let duration = time_base
             .calc_duration(packet.dur)
             .map(|time| time.as_secs_f64())
-            .ok_or(Error::PacketTimeline)?;
-        diagnostic.packet_seconds = pts;
-        diagnostic.packet_duration = duration;
-        diagnostic.gap_seconds = previous_end.map_or(0.0, |end| pts - end);
-        // Accept millisecond timestamp quantization, never gaps/overlaps that
-        // would make concatenated decoded samples misrepresent the track.
-        if previous_end.is_some_and(|end| (pts - end).abs() > 0.002) {
-            return Err(Error::PacketTimeline);
-        }
-        previous_end = Some(pts + duration);
+            .ok_or(Error::DurationMismatch)?;
         let decoded = decoder.decode(&packet).map_err(|_| failure())?;
         let rate = decoded.spec().rate();
         let channels = decoded.spec().channels().count() as u32;
@@ -233,59 +251,36 @@ pub fn analyze_diagnosed(
                     .map_err(|_| failure())?,
             );
         }
-        let meter = meter.as_mut().unwrap();
-        if meter.rate() != rate || meter.channels() != channels {
+        if meter
+            .as_ref()
+            .is_some_and(|meter| meter.rate() != rate || meter.channels() != channels)
+        {
             return Err(failure());
         }
-        last_block_seconds = decoded.frames() as f64 / f64::from(rate);
-        duration_error = Some(last_block_seconds - duration);
         decoded.copy_to_vec_interleaved(&mut samples);
         if samples.iter().any(|value| !value.is_finite()) {
             return Err(failure());
         }
-        // A shortened final AAC packet expresses end padding in ISO MP4.
-        // Measure only its declared valid samples, not the decoder's padded
-        // block. The next-iteration check still rejects this anywhere inside
-        // the stream; do not trim ordinary timestamp quantization (<=2ms).
-        let measured_frames = if codec == "aac" && last_block_seconds - duration > 0.002 {
-            let valid = (duration * f64::from(rate)).round() as usize;
-            if valid > decoded.frames() {
-                return Err(Error::DurationMismatch);
-            }
-            samples.truncate(valid * channels as usize);
-            valid
+        // A shortened final AAC packet expresses end padding in ISO MP4. Measure only
+        // its declared valid samples, not the decoder's padded block; do not trim
+        // ordinary timestamp quantization (<=2ms).
+        let block_seconds = decoded.frames() as f64 / f64::from(rate);
+        declared_frames = if codec == "aac" && block_seconds - duration > 0.002 {
+            (duration * f64::from(rate)).round() as usize
         } else {
             decoded.frames()
         };
-        meter.add_frames_f32(&samples).map_err(|_| failure())?;
-        frames = frames
-            .checked_add(measured_frames as u64)
-            .ok_or_else(failure)?;
-        diagnostic.decoded_seconds = frames as f64 / f64::from(rate);
-        if diagnostic.decoded_seconds > 21600.0 {
-            return Err(failure());
-        }
     }
     check()?;
     if decoder.finalize().verify_ok == Some(false) {
         return Err(Error::DecoderFailure);
     }
     let meter = meter.ok_or_else(failure)?;
-    // ISO MP4 may shorten only the final AAC packet to express encoder
-    // padding. Internal packet duration mismatches are rejected above.
-    if duration_error.is_some_and(|error| {
-        error < -0.002
-            || error
-                > if codec == "aac" {
-                    last_block_seconds + 0.002
-                } else {
-                    0.002
-                }
-    }) {
-        return Err(Error::DurationMismatch);
-    }
     let duration = frames as f64 / f64::from(meter.rate());
-    if (duration - declared).abs() > 0.05 {
+    // Loudness needs no times; the length only tells whether the track is whole. Real AAC
+    // tracks differ a little, by rounding or by a short jump. A track that lacks a
+    // hundredth is not whole; media-libav/pcm.c has the same rule.
+    if (duration - declared).abs() > (declared / 100.0).max(0.5) {
         return Err(Error::DurationMismatch);
     }
     let integrated_lufs = meter.loudness_global().map_err(|_| failure())?;
@@ -310,6 +305,20 @@ pub fn analyze_diagnosed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_that_was_suspended_does_not_run_out_of_time() {
+        let start = Instant::now();
+        let mut budget = Budget::new(start);
+        assert!(!budget.exhausted(start + Duration::from_secs(3600)));
+        let resumed = start + Duration::from_secs(3600);
+        assert!(
+            !(1..=1180).any(|step| budget.exhausted(resumed + Duration::from_millis(step * 100)))
+        );
+        assert!(
+            (1181..=1200).any(|step| budget.exhausted(resumed + Duration::from_millis(step * 100)))
+        );
+    }
 
     #[test]
     #[ignore = "requires an explicitly supplied compressed artifact and independent reference"]
@@ -374,14 +383,15 @@ mod tests {
             "aac-24000.mp4",
             "flac-96000.flac",
             "aac-quantized.m4a",
+            "aac-drift.m4a",
+            "aac-jump.m4a",
             "aac-provider.m4a",
         ] {
             let fact = analyze(&root.join(name), &AtomicBool::new(false))
                 .unwrap_or_else(|error| panic!("{name}: {error:?}"));
-            let key = if name == "aac-quantized.m4a" {
-                "aac-48000.m4a"
-            } else {
-                name
+            let key = match name {
+                "aac-quantized.m4a" | "aac-drift.m4a" | "aac-jump.m4a" => "aac-48000.m4a",
+                name => name,
             };
             let expected = oracle[key].as_f64().unwrap();
             assert!(

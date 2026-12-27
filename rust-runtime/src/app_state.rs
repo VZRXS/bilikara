@@ -1256,8 +1256,6 @@ pub struct AppState {
     queue_actor: QueueActor,
     #[cfg(feature = "native-host")]
     analysis_signal: Option<automatic_volume::AnalysisSignal>,
-    #[cfg(feature = "native-host")]
-    analysis_verification: Option<automatic_volume::VerificationSignal>,
     data: Option<AppStateData>,
     // Declared before native_storage: dropping AppState drains the session
     // ends writer before the data directory lock is released.
@@ -1329,8 +1327,6 @@ impl Default for AppState {
             data: None,
             #[cfg(feature = "native-host")]
             analysis_signal: None,
-            #[cfg(feature = "native-host")]
-            analysis_verification: None,
             native_storage: None,
             cast_storage: None,
             cast_pacing_storage: None,
@@ -6477,9 +6473,7 @@ impl AppState {
                     #[cfg(feature = "native-host")]
                     let previous_generation = current.playback_generation;
                     #[cfg(feature = "native-host")]
-                    let cancel_analysis = clears_controls
-                        || (current.automatic_playback.scanner_verifying
-                            && current.automatic_context() != next.automatic_context());
+                    let cancel_analysis = clears_controls;
                     let previous_user_ids = current.session_user_ids.clone();
                     let session_changed = current.session_generation != next.session_generation;
                     if let Err(error) = self.persist_native(&next) {

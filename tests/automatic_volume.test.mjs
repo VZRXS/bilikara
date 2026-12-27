@@ -20,8 +20,10 @@ async function timingFixtures(folder) {
   // An independent oracle remains the original 12s/48kHz sine corpus.
   for (const [name, expression] of [
     ['aac-quantized.m4a','round(PTS*TB*1000)/(TB*1000)'],
-    ['aac-gap.m4a','PTS+not(not(floor(N/4)))*0.01/TB'],
-    ['aac-overlap.m4a','PTS-not(not(floor(N/4)))*0.01/TB'],
+    // What real tracks carry: times rounded in another time base, which add up, and one short jump.
+    ['aac-drift.m4a', 'PTS+floor(N/40)+8*not(not(N))'], ['aac-jump.m4a', 'PTS+not(not(floor(N/4)))*0.036/TB'],
+    // Not a whole track: two seconds missing, or times that run a tenth too fast.
+    ['aac-gap.m4a', 'PTS+not(not(floor(N/4)))*2/TB'], ['aac-overlap.m4a', 'floor(PTS*0.9)'],
   ]) {
     const filter=`setts=pts=${expression}:dts=${expression.replaceAll('PTS','DTS')}`;
     const result=await runNative('ffmpeg',['-hide_banner','-loglevel','error','-y','-i',path.join(folder,'aac-48000.m4a'),
@@ -320,7 +322,7 @@ test('actual desktop Host calibration, local/public authorization and rendered s
     const helpText={
       en:'Once the song is cached, adjust the volume to a comfortable level (50–75% is suggested). Select “Set reference” to use the current song and volume as the reference for automatic adjustments to later songs, up to 100%.\nWith auto volume enabled, manual adjustments affect only this song. Selecting “Update reference” affects later songs.',
       ja:'曲のキャッシュが完了したら、音量を快適な大きさに調整してください（目安は 50～75% です）。「基準を設定」を押すと、現在の曲と音量を基準に、以降の曲の音量を自動で調整します。自動調整は最大 100% です。\n自動音量が有効な間、手動調整はこの曲だけに適用されます。「基準を更新」を押すと、以降の曲にも適用されます。',
-      zh:'歌曲缓存完成后，将音量调到合适水平（建议 50～75%）。点击「设为基准」后，软件将以当前歌曲和音量建立基准，自动调节后续曲目的音量；自动调整最高为 100%。\n开启自动音量后，手动调节只影响本曲，点击“更新基准”会影响后续歌曲。',
+      zh:'歌曲缓存完成后，将音量调到合适水平（建议 50～75%）。点击「设为基准」后，软件将以当前歌曲和音量建立基准，自动调节后续曲目的音量；自动调整最高为 100%。\n开启自动音量后，手动调节只影响本曲，点击「更新基准」会影响后续歌曲。',
     };
     assert.equal(await reference.getAttribute('title'),hints[language]);
     assert.ok((await reference.getAttribute('aria-label')).includes(hints[language]));
@@ -518,7 +520,7 @@ test('actual desktop Host calibration, local/public authorization and rendered s
         const labelCss=getComputedStyle(label),peer=getComputedStyle(document.querySelector(node.classList.contains('is-remote-volume')?'#remote-volume-panel .panel-tag':'#volume-panel .section-tag'));
         const textStyle=css=>({size:css.fontSize,weight:css.fontWeight,color:css.color,spacing:css.letterSpacing,transform:css.textTransform});
         const status=getComputedStyle(node.querySelector('[data-auto-status]'));
-        const accent=css.getPropertyValue('--accent').trim();
+        const accent=css.getPropertyValue('--accent-text').trim();
         const rgb=/^#[\da-f]{6}$/i.test(accent)?`rgb(${accent.slice(1).match(/../g).map(pair=>Number.parseInt(pair,16)).join(', ')})`:accent;
         return {width:box.width,insets,buttons,overflow:node.scrollWidth>node.clientWidth,centers,
           trailingSpace:form.bottom-lastRow.bottom,labelStyle:textStyle(labelCss),peerStyle:textStyle(peer),accentStatus:status.color===rgb};
@@ -529,7 +531,7 @@ test('actual desktop Host calibration, local/public authorization and rendered s
       assert.ok(panel.buttons.every(button=>button.height===44 && button.textInside),'translated action text fits ordinary 44px controls');
       assert.deepEqual(panel.labelStyle,panel.peerStyle,'automatic volume and playback setting headings share the same typography');
       assert.equal(panel.labelStyle.size,'12px');assert.equal(panel.labelStyle.weight,'400');
-      assert.equal(panel.accentStatus,true,'active automatic status uses the selected theme accent');
+      assert.equal(panel.accentStatus,true,'active automatic status uses the accent of the theme for text');
       if(role==='remote') {
         assert.ok(Math.abs(panel.trailingSpace)<=1,'no extra space after the last row');
         assert.ok(Math.max(...panel.centers)-Math.min(...panel.centers)<=1,JSON.stringify({language,panel}));

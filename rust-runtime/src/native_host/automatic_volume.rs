@@ -1,7 +1,7 @@
 //! One supervised worker, asleep on a bounded command channel while OFF.
 //! No decoder/file work occurs under AppState's serialized lock.
 use super::*;
-use crate::app_state::automatic_volume::{AnalysisSignal, AutomaticVolumeCommand};
+use crate::app_state::automatic_volume::AnalysisSignal;
 use crate::experimental_libav::{LibavMetadataProbe, LoudnessMeasurement, ProbeError};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -46,8 +46,7 @@ impl Scanner {
                 *details = json!({"codec":diagnostic.codec,"profile":diagnostic.profile,"tracks":diagnostic.tracks,"legacy_aac_sl_config":diagnostic.legacy_aac_sl_config,
                     "sample_rate":diagnostic.sample_rate,"channels":diagnostic.channels,
                     "declared_seconds":diagnostic.declared_seconds,"decoded_seconds":diagnostic.decoded_seconds,
-                    "packet_index":diagnostic.packet_index,"packet_seconds":diagnostic.packet_seconds,
-                    "packet_duration":diagnostic.packet_duration,"gap_seconds":diagnostic.gap_seconds});
+                    "packet_index":diagnostic.packet_index});
                 result.map_err(|error| match error {
                     crate::portable_loudness::Error::Cancelled => ProbeError::Cancelled,
                     error => ProbeError::BackendFailure(error.diagnostic_code().into()),
@@ -89,7 +88,6 @@ fn failure_stage(error: &ProbeError) -> &'static str {
             "missing_artifact" => "missing_artifact",
             "unsupported_container" => "unsupported_container",
             "unsupported_codec_profile" => "unsupported_codec_profile",
-            "packet_timeline" => "packet_timeline",
             "duration_mismatch" => "duration_mismatch",
             "analysis_timeout" => "analysis_timeout",
             "silent_signal" => "silent_signal",
@@ -105,14 +103,13 @@ fn analyze(
     path: &Path,
     cancelled: &AtomicBool,
 ) -> Result<(LoudnessMeasurement, bool), ProbeError> {
-    analyze_with_reuse(probe, path, cancelled, true, &mut Value::Null)
+    analyze_reporting(probe, path, cancelled, &mut Value::Null)
 }
 
-fn analyze_with_reuse(
+fn analyze_reporting(
     probe: &Scanner,
     path: &Path,
     cancelled: &AtomicBool,
-    reuse: bool,
     details: &mut Value,
 ) -> Result<(LoudnessMeasurement, bool), ProbeError> {
     let before =
@@ -121,8 +118,7 @@ fn analyze_with_reuse(
         "{}.loudness.json",
         path.extension().and_then(|s| s.to_str()).unwrap_or("audio")
     ));
-    if reuse
-        && fs::metadata(&metadata).is_ok_and(|m| m.len() <= 4096)
+    if fs::metadata(&metadata).is_ok_and(|m| m.len() <= 4096)
         && let Ok(bytes) = fs::read(&metadata)
         && let Ok(saved) = serde_json::from_slice::<CachedFact>(&bytes)
         && saved.schema == 1
@@ -153,52 +149,11 @@ fn analyze_with_reuse(
     Ok((fact, false))
 }
 
-pub(super) fn command(
-    context: &HostContext,
-    identity: &Identity,
-    body: &Value,
-) -> Result<Value, ApiError> {
-    match with_app(|app| {
+pub(super) fn command(identity: &Identity, body: &Value) -> Result<Value, ApiError> {
+    with_app(|app| {
         app.native_remote_mode_guard()?;
-        app.begin_automatic_volume(identity, body)
-    })? {
-        AutomaticVolumeCommand::Complete(snapshot) => Ok(snapshot),
-        AutomaticVolumeCommand::Verify(job, cancelled) => {
-            // This HTTP operation already runs on the bounded blocking pool.
-            // AppState owns admission, context and the cache read lease; no
-            // decoder/file work is performed under its serialized lock.
-            let mut details = Value::Null;
-            let result = Scanner::load()
-                .ok_or_else(|| ProbeError::Unavailable("scanner unavailable".into()))
-                .and_then(|scanner| {
-                    analyze_with_reuse(
-                        &scanner,
-                        &context.cache_root.join(&job.relative),
-                        &cancelled,
-                        false,
-                        &mut details,
-                    )
-                });
-            let stopped = cancelled.load(Ordering::Acquire) || context.stop.load(Ordering::Acquire);
-            with_app(|app| {
-                if let Err(error) = &result {
-                    app.native_diagnostic(&json!({"event":"automatic-volume-analysis-failed","phase":"verification","reason":failure_stage(error),"scan":details,"analysis_epoch":job.epoch}), now());
-                }
-                let reason = result.as_ref().err().map(failure_stage);
-                let finished = app.finish_scanner_verification(
-                    &job,
-                    result.ok().map(|(fact, _)| fact),
-                    stopped,
-                );
-                finished.map_err(|mut error| {
-                    if error.code == "scanner_unavailable" {
-                        error.extra = json!({"analysis_reason":reason.unwrap_or("scanner_unavailable"),"analysis_phase":"verification"});
-                    }
-                    error
-                })
-            })
-        }
-    }
+        app.native_automatic_volume(identity, body)
+    })
 }
 
 #[cfg(test)]
@@ -255,7 +210,7 @@ pub(super) fn start(context: Arc<HostContext>) -> Result<(), ApiError> {
                 let job = with_app(|app| Ok(app.take_analysis_job())).ok().flatten();
                 let Some(job) = job else { break; };
                 let mut details = Value::Null;
-                let result = analyze_with_reuse(probe, &context.cache_root.join(&job.relative), &cancelled, true, &mut details);
+                let result = analyze_reporting(probe, &context.cache_root.join(&job.relative), &cancelled, &mut details);
                 let stopped = cancelled.load(Ordering::Acquire) || context.stop.load(Ordering::Acquire) || matches!(result, Err(ProbeError::Cancelled));
                 let _ = with_app(|app| {
                     if let Ok((fact, reused)) = &result {
@@ -264,7 +219,7 @@ pub(super) fn start(context: Arc<HostContext>) -> Result<(), ApiError> {
                     if let Err(error) = &result {
                         app.native_diagnostic(&json!({"event":"automatic-volume-analysis-failed","phase":"analysis","reason":failure_stage(error),"scan":details,"analysis_epoch":job.epoch}), now());
                     }
-                    app.finish_analysis(&job, result.ok().map(|(fact, _)| fact), stopped)
+                    app.finish_analysis(&job, result.map(|(fact, _)| fact).map_err(|error| failure_stage(&error)), stopped)
                 });
             }
         }
@@ -275,8 +230,9 @@ pub(super) fn configure_capability() {
     // Do not load a library at startup. These are trusted backend provisioning
     // facts; Android has already negotiated its optional APK companion. Other
     // platforms still negotiate symbols/build on the first explicit enable.
-    let available = !cfg!(feature = "portable-loudness")
-        && crate::media_routing::loudness_companion().is_some();
+    // The portable scanner is part of the program and needs no negotiation.
+    let available =
+        cfg!(feature = "portable-loudness") || crate::media_routing::loudness_companion().is_some();
     #[cfg(any(target_os = "android", test))]
     let available = super::android_media::capability().map_or(available, |c| c.loudness);
     let _ = with_app(|app| {
@@ -290,7 +246,6 @@ pub(super) fn configure_capability() {
             }
         }
         app.set_scanner_available(available);
-        app.set_scanner_probe_available(cfg!(feature = "portable-loudness"));
         Ok(())
     });
 }
@@ -318,8 +273,8 @@ mod tests {
     fn scanner_failures_expose_only_bounded_stage_codes() {
         assert_eq!(failure_stage(&ProbeError::Cancelled), "cancelled");
         assert_eq!(
-            failure_stage(&ProbeError::BackendFailure("packet_timeline".into())),
-            "packet_timeline"
+            failure_stage(&ProbeError::BackendFailure("duration_mismatch".into())),
+            "duration_mismatch"
         );
         assert_eq!(
             failure_stage(&ProbeError::BackendFailure(

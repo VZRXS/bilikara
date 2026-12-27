@@ -4,7 +4,7 @@ This project, **bilikara**, may use, invoke, download, bundle, or interact with 
 
 This file is intended to document known third-party components and legal notices. It is not a complete legal analysis. Redistributors and binary packagers must verify the exact components, versions, build options, and licenses included in their own distribution.
 
-## Experimental automatic volume
+## Automatic volume
 
 The shared Rust runtime uses [ebur128 0.1.10](https://github.com/sdroege/ebur128)
 (MIT) to measure integrated loudness from in-process decoded PCM.

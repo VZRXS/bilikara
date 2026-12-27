@@ -88,10 +88,12 @@ fn fact(lufs: f64) -> LoudnessMeasurement {
     }
 }
 
+/// A phone used to ask for a complete scan at every start before it took the saved
+/// choice for on, and called each song "analysis unavailable" until then.
 #[test]
-fn scanner_qualification_requires_real_current_audio_and_preserves_manual_intent() {
+fn a_saved_choice_is_on_again_after_a_restart_and_a_failure_says_why() {
     let (mut app, host) = app();
-    let root = unique_directory("qualification");
+    let root = unique_directory("restart");
     app.execute(AppStateRequest::RemoveItem {
         reset_av_delay: false,
         expected_queue_version: None,
@@ -100,108 +102,75 @@ fn scanner_qualification_requires_real_current_audio_and_preserves_manual_intent
         now: 9.0,
     });
     let owner = app.open_artifact_lifetime(&root).unwrap();
-    add_owned(&mut app, "qualified", Some(&root));
-    app.set_scanner_available(false);
-    app.set_scanner_probe_available(true);
     manual(&mut app, 61);
-    let (sender, _receiver) = std::sync::mpsc::sync_channel(1);
-    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    app.install_analysis(AnalysisSignal {
-        wake: sender,
-        cancelled: cancelled.clone(),
-    });
-    let body = json!({"action":"enable","enabled":true});
-    let mut remote = host.clone();
-    remote.loopback = false;
-    assert!(app.begin_automatic_volume(&remote, &body).is_err());
-    assert!(
-        app.begin_automatic_volume(
-            &host,
-            &json!({"action":"enable","enabled":true,"unexpected":1})
-        )
-        .is_err()
-    );
-    let AutomaticVolumeCommand::Verify(job, flag) =
-        app.begin_automatic_volume(&host, &body).unwrap()
-    else {
-        panic!("must verify first")
-    };
-    assert_eq!(app.artifact_reader_count(), 1);
+    // Nothing plays yet: the choice does not wait for a song.
+    enable(&mut app, &host, true);
     let snapshot = app.data.as_ref().unwrap().automatic_snapshot();
-    assert!(!snapshot.enabled && !snapshot.scanner_available && snapshot.scanner_verifying);
     assert_eq!(
-        app.begin_automatic_volume(&host, &body).err().unwrap().code,
-        "scanner_busy"
+        (snapshot.enabled, snapshot.reference_reason),
+        (true, "no_audio")
     );
-    let cancel = json!({"action":"cancel","context":snapshot.context,"analysis_epoch":snapshot.analysis_epoch});
-    let preference = app.data.as_ref().unwrap().automatic_volume.clone();
-    app.begin_automatic_volume(&host, &cancel).unwrap();
-    assert!(flag.load(std::sync::atomic::Ordering::Acquire));
-    assert_eq!(app.data.as_ref().unwrap().automatic_volume, preference);
-    assert!(
-        app.finish_scanner_verification(&job, Some(fact(-12.0)), false)
-            .is_err()
-    );
-    assert_eq!(app.artifact_reader_count(), 0);
-    let AutomaticVolumeCommand::Verify(job, flag) =
-        app.begin_automatic_volume(&host, &body).unwrap()
-    else {
-        panic!()
-    };
-    // A later manual intent cancels the enabling transaction, even if the
-    // decoder returns a numerically valid reusable measurement.
+    add_owned(&mut app, "song", Some(&root));
+    let job = app
+        .take_analysis_job()
+        .expect("a song that just arrived is measured");
+    // A louder or quieter hand in the meantime does not end the measurement.
     manual(&mut app, 62);
-    assert!(
-        flag.load(std::sync::atomic::Ordering::Acquire),
-        "manual intent cooperatively cancels qualification"
-    );
-    assert!(
-        app.finish_scanner_verification(&job, Some(fact(-12.0)), false)
-            .is_err()
-    );
-    assert_eq!(app.artifact_reader_count(), 0);
-    assert!(!app.data.as_ref().unwrap().automatic_snapshot().enabled);
-    let AutomaticVolumeCommand::Verify(job, _) = app.begin_automatic_volume(&host, &body).unwrap()
-    else {
-        panic!()
-    };
-    assert!(app.finish_scanner_verification(&job, None, false).is_err());
-    assert!(
-        !app.data
-            .as_ref()
-            .unwrap()
-            .automatic_snapshot()
-            .scanner_available
-    );
-    assert_eq!(
-        app.data.as_ref().unwrap().player_settings.volume_percent,
-        62
-    );
-    let AutomaticVolumeCommand::Verify(job, _) = app.begin_automatic_volume(&host, &body).unwrap()
-    else {
-        panic!()
-    };
-    app.finish_scanner_verification(&job, Some(fact(-12.0)), false)
-        .unwrap();
+    app.finish_analysis(&job, Ok(fact(-12.0)), false).unwrap();
     let snapshot = app.data.as_ref().unwrap().automatic_snapshot();
-    assert!(snapshot.enabled && snapshot.scanner_available && !snapshot.scanner_verifying);
-    assert!(!snapshot.calibrated);
     assert_eq!(
-        app.data.as_ref().unwrap().player_settings.volume_percent,
-        62
+        (snapshot.status, snapshot.can_reference, percent(&app)),
+        ("waiting_baseline", true, 62)
     );
-    assert!(
-        app.take_analysis_job().is_none(),
-        "the verified current fact is reused"
-    );
-    assert_eq!(app.artifact_reader_count(), 0);
+    action(&mut app, &host, "reference").unwrap();
     let seed = app.data.as_ref().unwrap().native_checkpoint();
     let mut reopened = AppState::default();
     assert!(reopened.initialize_once(seed).error().is_none());
-    reopened.set_scanner_probe_available(true);
+    reopened.set_scanner_available(true);
+    let snapshot = reopened.data.as_ref().unwrap().automatic_snapshot();
+    assert_eq!(
+        (
+            snapshot.enabled,
+            snapshot.calibrated,
+            snapshot.status,
+            snapshot.reference_reason
+        ),
+        // The song that was restored keeps the volume it had; its files are not there yet.
+        (true, true, "manual", "no_audio"),
+        "the saved choice needs no second consent"
+    );
+
+    // What the scan found wrong reaches the page, and only for this track.
+    add_owned(&mut app, "broken", Some(&root));
+    let job = app.take_analysis_job().unwrap();
+    app.finish_analysis(&job, Err("duration_mismatch"), false)
+        .unwrap();
+    assert_eq!(
+        app.data
+            .as_ref()
+            .unwrap()
+            .automatic_snapshot()
+            .analysis_reason,
+        None,
+        "the song that plays has its measurement"
+    );
+    app.execute(AppStateRequest::RemoveItem {
+        reset_av_delay: false,
+        expected_queue_version: None,
+        schema_version: 1,
+        item_id: "song".into(),
+        now: 10.0,
+    });
+    let snapshot = app.data.as_ref().unwrap().automatic_snapshot();
+    assert_eq!(
+        (snapshot.status, snapshot.analysis_reason),
+        ("unavailable", Some("duration_mismatch"))
+    );
+    assert!(app.take_analysis_job().is_none(), "it is not tried forever");
+    enable(&mut app, &host, true);
     assert!(
-        !reopened.data.as_ref().unwrap().automatic_snapshot().enabled,
-        "saved enable preference is not evidence of this process's scanner"
+        app.take_analysis_job().is_some(),
+        "but once more on request"
     );
     assert!(app.close_artifact_lifetime(&owner));
     std::fs::remove_dir_all(root).unwrap();
@@ -246,7 +215,7 @@ fn first_enable_measurement_and_manual_edits_never_establish_reference() {
         epoch: app.data.as_ref().unwrap().automatic_playback.analysis_epoch,
         expected: app.data.as_ref().unwrap().automatic_context(),
     };
-    app.finish_analysis(&job, Some(fact(-12.0)), false).unwrap();
+    app.finish_analysis(&job, Ok(fact(-12.0)), false).unwrap();
     assert_eq!(percent(&app), 50);
     assert_eq!(
         app.data.as_ref().unwrap().automatic_volume.target_lufs,
@@ -409,17 +378,17 @@ fn late_scan_disable_and_newer_intent_never_overwrite_manual() {
         expected: data.automatic_context(),
     };
     manual(&mut app, 0);
-    app.finish_analysis(&job, Some(fact(-8.0)), false).unwrap();
+    app.finish_analysis(&job, Ok(fact(-8.0)), false).unwrap();
     assert_eq!(percent(&app), 0);
     manual(&mut app, 500);
-    app.finish_analysis(&job, Some(fact(-16.0)), false).unwrap();
+    app.finish_analysis(&job, Ok(fact(-16.0)), false).unwrap();
     assert_eq!(percent(&app), 500);
     enable(&mut app, &host, false);
-    app.finish_analysis(&job, Some(fact(-24.0)), false).unwrap();
+    app.finish_analysis(&job, Ok(fact(-24.0)), false).unwrap();
     assert_eq!(percent(&app), 500);
     let prior = app.data.as_ref().unwrap().automatic_volume.clone();
     app.execute(AppStateRequest::Shutdown { schema_version: 1 });
-    app.finish_analysis(&job, Some(fact(-12.0)), false).unwrap();
+    app.finish_analysis(&job, Ok(fact(-12.0)), false).unwrap();
     assert!(app.data.is_none());
     assert!(prior.target_lufs.is_some());
 }
@@ -739,7 +708,7 @@ fn analysis_leases_release_after_disable_eviction_and_shutdown() {
     cancelled.store(false, std::sync::atomic::Ordering::Release);
     enable(&mut app, &host, false);
     assert!(cancelled.load(std::sync::atomic::Ordering::Acquire));
-    app.finish_analysis(&job, Some(fact(-12.0)), true).unwrap();
+    app.finish_analysis(&job, Ok(fact(-12.0)), true).unwrap();
     assert_eq!(app.artifact_reader_count(), 0);
     enable(&mut app, &host, true);
     let job = app.take_analysis_job().unwrap();
@@ -754,7 +723,7 @@ fn analysis_leases_release_after_disable_eviction_and_shutdown() {
         app.prepare_artifact_collection().is_empty(),
         "reader prevents eviction while scanning"
     );
-    app.finish_analysis(&job, Some(fact(-8.0)), false).unwrap();
+    app.finish_analysis(&job, Ok(fact(-8.0)), false).unwrap();
     assert_eq!(app.artifact_reader_count(), 0);
     assert!(
         app.data
@@ -771,7 +740,7 @@ fn analysis_leases_release_after_disable_eviction_and_shutdown() {
     add_owned(&mut app, "shutdown", Some(&root));
     let job = app.take_analysis_job().unwrap();
     app.execute(AppStateRequest::Shutdown { schema_version: 1 });
-    app.finish_analysis(&job, Some(fact(-12.0)), false).unwrap();
+    app.finish_analysis(&job, Ok(fact(-12.0)), false).unwrap();
     assert_eq!(app.artifact_reader_count(), 0);
     for collection in app.prepare_artifact_collection() {
         assert!(collection.delete().is_ok());
@@ -815,7 +784,7 @@ fn explicit_cancel_preserves_preference_and_rejects_stale_epochs() {
     assert!(flag.load(std::sync::atomic::Ordering::Acquire));
     assert_eq!(app.data.as_ref().unwrap().automatic_volume, saved);
     assert_eq!(percent(&app), 61);
-    app.finish_analysis(&job, Some(fact(-8.0)), false).unwrap();
+    app.finish_analysis(&job, Ok(fact(-8.0)), false).unwrap();
     assert!(app.data.as_ref().unwrap().current_measurement().is_none());
     assert_eq!(
         app.native_automatic_volume(&host, &cancel)

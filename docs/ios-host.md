@@ -385,10 +385,11 @@ only authority for queue and settings.
 ## Cached audio and loudness
 
 `portable-loudness` decodes AAC-LC in MP4/M4A and FLAC with a statically linked Symphonia for
-[automatic volume](automatic-volume.md). Turning the feature on for the first time in a process must
-decode the current song completely before it counts as available; saved settings and old analysis
-files do not replace that. The scan holds the song's read lease and runs outside the AppState lock.
-Late results are dropped. Licenses and source links are under `static/vendor/symphonia/`.
+[automatic volume](automatic-volume.md). It is part of the program, so the feature turns on at once and
+stays on after a restart, as on the other platforms; a song that cannot be measured says why and
+affects no other. The scan holds the song's read lease and runs outside the AppState lock. Late
+results are dropped. Time in which the system had suspended the App does not count against its limit.
+Licenses and source links are under `static/vendor/symphonia/`.
 
 Older caches contain AAC files whose `SLConfigDescriptor` was written as `06 00 00`, which Symphonia
 rejects. The scanner corrects exactly that pattern while reading and never rewrites a cached file. A

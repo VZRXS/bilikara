@@ -319,6 +319,8 @@ mod tests {
             "aac-44100.m4a",
             "aac-48000.m4a",
             "aac-quantized.m4a",
+            "aac-drift.m4a",
+            "aac-jump.m4a",
             "flac-96000.flac",
             "opus-48000.mp4",
         ] {
@@ -326,10 +328,9 @@ mod tests {
             let fact = probe
                 .integrated_loudness(&fixtures.join(name), &flag)
                 .unwrap();
-            let expected = oracle[if name == "aac-quantized.m4a" {
-                "aac-48000.m4a"
-            } else {
-                name
+            let expected = oracle[match name {
+                "aac-quantized.m4a" | "aac-drift.m4a" | "aac-jump.m4a" => "aac-48000.m4a",
+                name => name,
             }]
             .as_f64()
             .unwrap();

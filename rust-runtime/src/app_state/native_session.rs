@@ -2748,9 +2748,6 @@ impl AppState {
                 "declared_seconds",
                 "decoded_seconds",
                 "packet_index",
-                "packet_seconds",
-                "packet_duration",
-                "gap_seconds",
             ] {
                 if let Some(number) = scan
                     .get(key)
