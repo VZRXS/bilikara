@@ -112,8 +112,15 @@ build in every Bundle, like the other packages.
 
 Release accepts tags `vMAJOR.MINOR.PATCH` and `vMAJOR.MINOR.PATCH-preview.N`. It requires exactly
 the six packages and the source kit from the same run and commit, verifies them, adds
-`SHA256SUMS` and uploads them to a draft. It reads the draft and the R2 mirror back and compares the
-bytes before the release is published. A published release is never rewritten.
+`SHA256SUMS` and uploads them to a draft, reads the draft and the R2 mirror back and compares the bytes.
+**It never publishes.** A person reads the draft under Releases and publishes it there; this starts the
+workflow again, which checks the published files against `SHA256SUMS` and the mirror and only then updates
+the release index that the apps ask. Before that no app offers the version.
+
+Notes may be written before the tag exists: create a draft with the tag's name, the exact commit as its
+target and the prerelease mark of a preview. The tag then fills this draft and leaves its text alone. Do
+not publish it without packages: GitHub would make the tag itself, and a published release is never
+rewritten.
 
 ## Construction rules
 

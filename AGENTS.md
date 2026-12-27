@@ -1258,7 +1258,7 @@ assumptions apart from product defects.
   when Gate has accepted every job of the matrix; a cancelled or missing job is no success.
 - Bundle builds and verifies the six packages: Windows x64/ARM64, macOS ARM64/Intel, Android ARM64 and
   unsigned iOS ARM64. A manual Bundle publishes nothing. Release keeps its Full CI, six-package,
-  Android-source and GitHub/R2 gates.
+  Android-source and GitHub/R2 gates and ends with a filled draft, which a person reads and publishes.
 - iOS check, unsigned IPA, Ad Hoc signing, installation and playback on a device are separate results.
   The unsigned IPA is always built. Never replace distribution credentials by ad-hoc code signing, call
   a simulator build installable, or change entitlements to silence a missing capability.

@@ -234,6 +234,10 @@ runs:
     - name: Compile Android playback service tests
       if: inputs.platform == 'Android'
       working-directory: src-tauri/gen/android
+      env:
+        # These tests need no key. On a tag the path of the release key is set for the whole
+        # job, and Gradle would ask for its passwords, which only the build of the APK gets.
+        ANDROID_KEYSTORE_PATH: ''
       shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}
       run: |
         ./gradlew :app:compileArm64DebugAndroidTestKotlin :app:testArm64DebugUnitTest \

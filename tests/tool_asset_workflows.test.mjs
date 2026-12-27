@@ -248,11 +248,17 @@ test('native matrices and assembly preserve prerequisites, extracted gates and t
     ['Expand-Archive -Path $env:BUNDLE_ARCHIVE', "uses: actions/upload-artifact@v7"],
   ]) assert.ok(position(before) < position(after), `${before} before ${after}`);
   includes(job, ['BILIKARA_REQUIRE_TAURI_SMOKE=1', 'node --test tests/macos_tauri_smoke.test.mjs']);
-  assert.ok((bundle + android + pipeline).includes("if: startsWith(github.ref, 'refs/tags/v')"));
+  assert.ok(pipeline.includes("if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')"));
   includes(pipeline, ['needs: [checks, packages]', 'uses: ./.github/workflows/bundle.yml']);
   excludes(android, ['action-gh-release', 'Upload signed APK to GitHub Release']);
   excludes(bundle, ['action-gh-release', 'Upload bundle to GitHub Release']);
-  includes(pipeline, ['collectRelease', 'prepareDraft', 'publishDraft', 'skip-decompress: true', 'digest-mismatch: error']);
+  includes(pipeline, ['collectRelease', 'prepareDraft', 'readPublished', 'skip-decompress: true', 'digest-mismatch: error']);
+  // The index that the apps ask for updates changes only after a person published the draft.
+  const [draft, mirror] = pipeline.split('\n  mirror:\n');
+  includes(pipeline, ['release:\n    types: [published]']);
+  excludes(draft, ['releases/releases.json', 'releases/latest.json']);
+  includes(mirror, ["if: github.event_name == 'release'", 'releases/releases.json', 'verify_release_mirror.mjs']);
+  excludes(mirror, ['contents: write', 'needs:']);
 });
 
 test('only a manual branch build can contain Skia, from the pinned archive alone', () => {
@@ -446,6 +452,17 @@ test('iOS mobile lane builds the device IPA without entering Android signing or 
 });
 
 // Ported from R2 A7 (bilikara 98329496, fa199fc2) onto next's composite actions.
+test('after the release key is prepared, a Gradle step has its passwords or does not see the key', () => {
+  // The path of the key is set for the whole job, on tags only: no branch build would show this.
+  const later = mobilePackages.slice(mobilePackages.indexOf('- name: Resolve APK and prepare signing'));
+  const gradle = later.split('      - name: ').slice(1).filter(text => /gradlew :|tauri android build/u.test(text));
+  assert.deepEqual(gradle.map(text => text.split('\n')[0]), ['Build APK', 'Compile Android playback service tests']);
+  for (const text of gradle) {
+    if (/^ +ANDROID_KEYSTORE_PATH: ''$/mu.test(text)) { excludes(text, ['android_key_password']); continue; }
+    includes(text, ['ANDROID_KEYSTORE_PASSWORD: ${{', 'ANDROID_KEY_ALIAS: ${{', 'ANDROID_KEY_PASSWORD: ${{']);
+  }
+});
+
 test('Android media checker, APK gates and separate source kit run before signature inspection', () => {
   const kitName = 'sources/bilikara-third-party-sources.zip';
   const readelf = 'toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf';

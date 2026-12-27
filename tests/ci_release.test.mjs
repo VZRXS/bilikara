@@ -8,7 +8,7 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {SOURCE_KIT, collectRelease, prepareDraft, publishDraft, verifyPublishedAssets, mirrorReleaseMetadata} from '../scripts/ci_release.mjs';
+import {SOURCE_KIT, collectRelease, prepareDraft, readPublished, verifyPublishedAssets, mirrorReleaseMetadata} from '../scripts/ci_release.mjs';
 import {verifyReleaseBytes} from '../scripts/ci_release_verify.mjs';
 import {releaseDryRun} from '../scripts/ci_release_dry_run.mjs';
 
@@ -88,7 +88,6 @@ test('dry-run source labels never authorize publication or change release produc
   const manifest = await collectRelease({...input, dryRun: true, sourceNames: names, applicationVersion: '0.9.0'});
   const github = {rest: {repos: new Proxy({}, {get() {throw Error('Publication API must not be called');}})}};
   await assert.rejects(prepareDraft({github, manifest}), /dry-run/);
-  await assert.rejects(publishDraft({github, manifest}), /dry-run/);
   await assert.rejects(collectRelease({...input, destination: input.destination + '-other', sourceNames: names}), /overrides/);
 });
 
@@ -183,21 +182,42 @@ test('real draft preparation refuses moved tags, published or foreign drafts; up
   verifyPublishedAssets(assets, manifest);
 });
 
-test('final publication rechecks tag, draft identity and every digest before publishing', async () => {
-  const assets = [{name: 'one.zip', size: 5, digest: 'sha256:' + 'a'.repeat(64)}];
-  const manifest = {dry_run: false, tag, sha, assets};
-  let commit = sha, draft = {draft: true, target_commitish: sha}, actual = structuredClone(assets);
-  const mutations = [];
-  const api = {getCommit: async () => ({data: {sha: commit}}), getRelease: async () => ({data: draft}),
-    listReleaseAssets: async () => actual, updateRelease: async input => {mutations.push(input); return {data: {draft: false}};}};
-  const github = {rest: {repos: api}, paginate: method => method()};
-  const invoke = () => publishDraft({github, repo: {owner: 'fixture', repo: 'private'}, manifest, releaseId: 8, sha});
-  commit = 'a'.repeat(40); await assert.rejects(invoke());
-  commit = sha; draft.draft = false; await assert.rejects(invoke());
-  draft.draft = true; draft.target_commitish = 'other'; await assert.rejects(invoke());
-  draft.target_commitish = sha; actual[0].digest = 'sha256:' + 'b'.repeat(64); await assert.rejects(invoke());
-  assert.equal(mutations.length, 0);
-  actual = structuredClone(assets); assert.equal((await invoke()).draft, false);
-  assert.equal(mutations.length, 1);
-  assert.equal(mutations[0].make_latest, 'false', 'preview must not replace stable latest');
+test('a draft with notes written beforehand is filled only if it is a prerelease exactly for a preview', async t => {
+  const input = await fixture(t); const manifest = await collectRelease(input);
+  let prerelease = false; const uploaded = [];
+  const api = {getCommit: async () => ({data: {sha}}),
+    listReleases: async () => [{id: 9, tag_name: tag, draft: true, target_commitish: sha, prerelease, body: 'Notes'}],
+    listReleaseAssets: async () => uploaded, createRelease: async () => {throw new Error('the draft exists');},
+    updateRelease: async () => {throw new Error('the notes belong to their author');},
+    uploadReleaseAsset: async value => {uploaded.push({id: uploaded.length + 1, name: value.name, size: value.data.length,
+      digest: 'sha256:' + createHash('sha256').update(value.data).digest('hex')});}};
+  const invoke = () => prepareDraft({github: {rest: {repos: api}, paginate: method => method()}, repo: {owner: 'fixture', repo: 'private'},
+    manifest, directory: input.destination});
+  await assert.rejects(invoke(), /prerelease mark/); assert.equal(uploaded.length, 0);
+  prerelease = true; assert.equal(await invoke(), 9);
+  verifyPublishedAssets(uploaded, manifest);
+});
+
+test('the mirror accepts only the published release that this pipeline verified, and changes nothing in it', async t => {
+  const input = await fixture(t); const manifest = await collectRelease(input);
+  const assets = () => manifest.assets.map(({name, digest, size}) => ({name, digest, size}));
+  let commit = sha, release = {tag_name: tag, draft: false, prerelease: true, body: 'Notes'}, actual = assets();
+  const mutations = [], refuse = name => async () => {mutations.push(name);};
+  const api = {getCommit: async () => ({data: {sha: commit}}), getRelease: async () => ({data: release}), listReleaseAssets: async () => actual,
+    updateRelease: refuse('update'), uploadReleaseAsset: refuse('upload'), deleteReleaseAsset: refuse('delete')};
+  const invoke = (releaseId = 8) => readPublished({github: {rest: {repos: api}, paginate: method => method()},
+    repo: {owner: 'fixture', repo: 'private'}, releaseId, sha, directory: input.destination});
+  const read = await invoke();
+  assert.equal(read.body, 'Notes'); assert.equal(read.assets.length, 8);
+  await assert.rejects(invoke(0), /Missing published/);
+  release = {...release, draft: true}; await assert.rejects(invoke(), /still a draft/);
+  release = {...release, draft: false, prerelease: false}; await assert.rejects(invoke(), /prerelease/);
+  release = {...release, prerelease: true}; commit = 'a'.repeat(40); await assert.rejects(invoke(), /tag moved/);
+  commit = sha; actual = assets().slice(1); await assert.rejects(invoke(), /missing release assets/);
+  actual = assets(); actual[0].digest = 'sha256:' + 'b'.repeat(64); await assert.rejects(invoke(), /Release digest/);
+  actual = assets(); const file = path.join(input.destination, actual[0].name), bytes = await fs.readFile(file);
+  await fs.writeFile(file, Buffer.concat([bytes, Buffer.from('!')])); await assert.rejects(invoke(), /Checksum/);
+  await fs.writeFile(file, bytes); await fs.appendFile(path.join(input.destination, 'SHA256SUMS'), `${'c'.repeat(64)}  other.zip\n`);
+  await assert.rejects(invoke(), /Checksums of other files/);
+  assert.deepEqual(mutations, []);
 });

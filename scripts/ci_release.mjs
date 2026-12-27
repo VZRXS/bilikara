@@ -159,8 +159,10 @@ export async function prepareDraft({github, repo, manifest, directory}) {
   assert.ok(matches.length <= 1, 'Ambiguous release tag');
   let release = matches[0];
   if (release) {
+    // The notes may have been written before the packages were built.
     assert.equal(release.draft, true, 'Refusing to rewrite a published release');
     assert.equal(release.target_commitish, manifest.sha, 'Draft commit mismatch');
+    assert.equal(release.prerelease, manifest.tag.includes('-preview.'), 'Draft prerelease mark mismatch');
   } else {
     release = (await github.rest.repos.createRelease({...repo, tag_name: manifest.tag,
       target_commitish: manifest.sha, name: manifest.tag, draft: true,
@@ -182,19 +184,27 @@ export async function prepareDraft({github, repo, manifest, directory}) {
   return release.id;
 }
 
-export async function publishDraft({github, repo, manifest, releaseId, sha}) {
-  assert.equal(manifest.dry_run, false, 'A dry-run must never publish');
-  assert.ok(Number.isSafeInteger(releaseId) && releaseId > 0, 'Missing verified draft');
-  const commit = await github.rest.repos.getCommit({...repo, ref: manifest.tag});
+// A person published the draft. Nothing here changes it: the mirror is told of a release only
+// if it still is what this pipeline verified, down to every byte.
+export async function readPublished({github, repo, releaseId, sha, directory}) {
+  assert.ok(Number.isSafeInteger(releaseId) && releaseId > 0, 'Missing published release');
+  const release = (await github.rest.repos.getRelease({...repo, release_id: releaseId})).data;
+  const tag = release.tag_name;
+  assert.equal(release.draft, false, 'The release is still a draft');
+  assert.equal(release.prerelease, tag.includes('-preview.'), 'A preview is a prerelease, and nothing else is one');
+  const commit = await github.rest.repos.getCommit({...repo, ref: tag});
   assert.equal(commit.data.sha, sha, 'Release tag moved');
-  assert.equal(manifest.sha, sha, 'Release manifest commit changed');
-  const draft = (await github.rest.repos.getRelease({...repo, release_id: releaseId})).data;
-  assert.ok(draft.draft && draft.target_commitish === sha, 'Draft identity changed');
+  const names = releaseTargets(tag, sha).map(row => row.asset ?? row.name);
+  const sums = new Map((await fs.readFile(path.join(directory, 'SHA256SUMS'), 'utf8')).trimEnd().split('\n')
+    .map(line => {assert.match(line, /^[a-f0-9]{64} {2}[\w.-]+$/, 'Invalid checksum line'); return [line.slice(66), `sha256:${line.slice(0, 64)}`];}));
+  assert.deepEqual([...sums.keys()].sort(), [...names].sort(), 'Checksums of other files');
+  const expected = [];
+  for (const name of [...names, 'SHA256SUMS']) {
+    const file = path.join(directory, name), actual = await digest(file);
+    if (sums.has(name)) assert.equal(actual, sums.get(name), `Checksum: ${name}`);
+    expected.push({name, digest: actual, size: (await fs.stat(file)).size});
+  }
   const assets = await github.paginate(github.rest.repos.listReleaseAssets, {...repo, release_id: releaseId, per_page: 100});
-  verifyPublishedAssets(assets, manifest);
-  const notice = 'The iOS ARM64 IPA is unsigned and normally requires signing before device installation. It is not App Store, TestFlight, or Ad Hoc signed.';
-  const published = await github.rest.repos.updateRelease({...repo, release_id: releaseId,
-    draft: false, make_latest: manifest.tag.includes('-preview.') ? 'false' : 'true',
-    body: (draft.body ?? '').includes(notice) ? draft.body : `${draft.body ?? ''}\n\n${notice}`.trim()});
-  return {...published.data, assets};
+  verifyPublishedAssets(assets, {assets: expected});
+  return {...release, assets};
 }

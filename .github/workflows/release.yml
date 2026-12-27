@@ -1,8 +1,12 @@
 name: Release
 
+# A tag builds, verifies and fills a draft. A person reads that draft and publishes it on
+# GitHub; only then the mirror, which the apps ask for updates, learns of the release.
 on:
   push:
     tags: ["v*"]
+  release:
+    types: [published]
 
 permissions:
   contents: read
@@ -13,6 +17,7 @@ env:
 jobs:
   checks:
     name: CI
+    if: github.event_name == 'push'
     permissions:
       contents: read
       pull-requests: read
@@ -36,14 +41,14 @@ jobs:
       ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
       ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
 
-  mirror-release-r2:
-    name: Verify and publish
+  draft:
+    name: Verify and fill the draft
     timeout-minutes: 30
     permissions:
       contents: write
       actions: read
     needs: [checks, packages]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     env:
       R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
@@ -75,7 +80,6 @@ jobs:
           digest-mismatch: error
 
       - name: Verify six targets and upload only distributable assets to a draft
-        id: draft
         uses: actions/github-script@v8
         with:
           script: |
@@ -88,8 +92,7 @@ jobs:
               runId: context.runId, artifacts, directory: 'release-artifacts', destination: 'release-assets'});
             await fs.mkdir('release-metadata');
             await fs.writeFile('release-metadata/verified-inputs.json', JSON.stringify(manifest), 'utf8');
-            const id = await prepareDraft({github, repo: context.repo, manifest, directory: 'release-assets'});
-            core.setOutput('release_id', String(id));
+            await prepareDraft({github, repo: context.repo, manifest, directory: 'release-assets'});
 
       - name: Read back draft assets and verify exact bytes
         env:
@@ -107,19 +110,51 @@ jobs:
             --recursive --endpoint-url "$endpoint" --only-show-errors
           node scripts/ci_release_verify.mjs release-metadata/verified-inputs.json r2-asset-roundtrip
 
-      - name: Publish verified draft and read release metadata
-        uses: actions/github-script@v8
+      - name: Say what is left to do
+        run: echo "::notice::The draft of $GITHUB_REF_NAME holds all packages. Read it under Releases and publish it there."
+
+  mirror:
+    name: Mirror the published release
+    timeout-minutes: 30
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    env:
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: auto
+      R2_BUCKET: ${{ vars.R2_BUCKET || 'bilikara-releases' }}
+      RELEASE_DOWNLOAD_BASE_URL: ${{ vars.RELEASE_DOWNLOAD_BASE_URL || 'https://api.kevinx96.icu/bilikara/releases/download' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install AWS CLI
+        run: python -m pip install --upgrade awscli
+
+      - name: Require release publication configuration
+        run: |
+          test -n "$R2_ACCOUNT_ID"
+          test -n "$AWS_ACCESS_KEY_ID"
+          test -n "$AWS_SECRET_ACCESS_KEY"
+
+      - name: Download the published assets
         env:
-          VERIFIED_RELEASE_ID: ${{ steps.draft.outputs.release_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "$GITHUB_REF_NAME" --dir release-assets
+
+      - name: Check that the release is the draft that was verified
+        uses: actions/github-script@v8
         with:
           script: |
             const {pathToFileURL} = require('node:url');
             const {join} = require('node:path');
             const fs = require('node:fs/promises');
-            const {publishDraft} = await import(pathToFileURL(join(process.env.GITHUB_WORKSPACE, 'scripts/ci_release.mjs')).href);
-            const manifest = JSON.parse(await fs.readFile('release-metadata/verified-inputs.json', 'utf8'));
-            const release_id = Number(process.env.VERIFIED_RELEASE_ID);
-            const published = await publishDraft({github, repo: context.repo, manifest, releaseId: release_id, sha: context.sha});
+            const {readPublished} = await import(pathToFileURL(join(process.env.GITHUB_WORKSPACE, 'scripts/ci_release.mjs')).href);
+            const published = await readPublished({github, repo: context.repo, releaseId: context.payload.release.id,
+              sha: context.sha, directory: 'release-assets'});
+            await fs.mkdir('release-metadata');
             await fs.writeFile('release-metadata/current-github.json', JSON.stringify(published), 'utf8');
             const releases = await github.paginate(github.rest.repos.listReleases, {...context.repo, per_page: 100});
             await fs.writeFile('release-metadata/releases-github.json', JSON.stringify(releases), 'utf8');

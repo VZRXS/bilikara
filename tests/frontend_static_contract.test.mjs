@@ -128,7 +128,9 @@ test('Linux/macOS caption controls and shared palette stay native', () => {
 test('manual bundle labels do not authorize publication/mirroring', () => {
   const workflow = read('.github/workflows/release.yml') + read('.github/workflows/bundle.yml'); includes(workflow, ['workflow_dispatch:', 'default: All', 'BILIKARA_EXPECT_RELEASE_VERSION:']); assert.ok(!workflow.includes('bundle_version'));
   const release = read('.github/workflows/release.yml');
-  includes(release, ['needs: [checks, packages]', 'collectRelease', 'prepareDraft', 'publishDraft', "if: startsWith(github.ref, 'refs/tags/v')"]);
+  includes(release, ['needs: [checks, packages]', 'collectRelease', 'prepareDraft', 'readPublished', "if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')"]);
+  // The pipeline never publishes: a person does, and the mirror follows.
+  assert.ok(!/draft: false|publishDraft/.test(release + read('scripts/ci_release.mjs')));
   assert.ok(!desktopWorkflow.includes('action-gh-release'));
   assert.ok(!mobileWorkflow.includes('action-gh-release'));
 });

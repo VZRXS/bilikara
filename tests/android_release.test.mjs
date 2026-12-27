@@ -103,7 +103,7 @@ test("Android SDK bootstrap excludes the unavailable legacy tools package", () =
   assert.deepEqual(packages.trim().split(/\s+/), ["platform-tools"]);
   assert.match(workflow, /sdkmanager "platforms;android-36" "build-tools;36\.0\.0" "ndk;27\.0\.12077973"/);
 });
-test("mirror waits for APK and publishes the release index; tag build fails closed without signing", () => {
+test("the draft waits for the APK and the mirror gets the release index; tag build fails closed without signing", () => {
   const workflow = readSourceText(new URL("../.github/workflows/release.yml", import.meta.url));
   assert.match(workflow, /needs: \[checks, packages\]/);
   assert.match(workflow, /aws s3 cp release-metadata\/releases.json/);
