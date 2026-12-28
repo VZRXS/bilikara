@@ -6,10 +6,15 @@
 use super::*;
 use crate::shared_catalog::{CatalogOperation, CatalogRequest, execute_catalog};
 
-pub(super) fn delete_invalid(bvid: &str) {
+pub(super) fn delete_invalid(bvid: &str, permit: &AtomicBool) {
     // Only an upstream -404 may remove a shared entry. Network/authentication
     // failures must never trigger deletion, and deletion cannot mask add errors.
     let admitted = with_app(|app| {
+        // The original request owns this permit. A later opt-in cannot
+        // revive it or spend an entry in the deduplication window.
+        if !permit.load(Ordering::Acquire) {
+            return Ok(false);
+        }
         let recent = &mut app.native().invalid_catalog_deletions;
         Ok(admit_invalid_deletion(
             recent,
@@ -21,13 +26,16 @@ pub(super) fn delete_invalid(bvid: &str) {
     if !admitted {
         return;
     }
-    let _ = execute_catalog(&CatalogRequest {
-        operation: CatalogOperation::Mutate {
-            action: crate::shared_catalog::CatalogAction::DeleteInvalid,
-            params: json!({"bvid": bvid}),
+    let _ = crate::shared_catalog::execute_with(
+        &CatalogRequest {
+            operation: CatalogOperation::Mutate {
+                action: crate::shared_catalog::CatalogAction::DeleteInvalid,
+                params: json!({"bvid": bvid}),
+            },
+            ..CatalogRequest::for_host()
         },
-        ..CatalogRequest::for_host()
-    });
+        &|request| crate::cloudflare_service::execute_guarded(request, None, Some(permit)),
+    );
 }
 
 fn admit_invalid_deletion(

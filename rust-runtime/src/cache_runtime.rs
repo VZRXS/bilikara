@@ -6,7 +6,7 @@ use crate::app_state::{
     CacheAttemptReservation, authorize_cache_publication_for_runtime,
     begin_cache_attempt_for_runtime,
 };
-use crate::bilibili_service::{BilibiliDashRequest, BilibiliStream, fetch_dash_playurl};
+use crate::bilibili_service::{BilibiliDashRequest, BilibiliStream};
 use crate::http_downloader::{
     DownloadCandidate, DownloadError, DownloadErrorKind, DownloadRequest, HttpHeader,
     download_to_path, download_to_path_cancellable,
@@ -76,7 +76,7 @@ const MAX_EVENTS: usize = 4096;
 const MAX_DRAIN_EVENTS: usize = 512;
 const MAX_PARALLEL_TRACK_DOWNLOADS: usize = 4;
 const TRACK_ATTEMPTS: u32 = 10;
-const TRACK_RETRY_DELAY: Duration = Duration::from_secs(3);
+pub(crate) const TRACK_RETRY_DELAY: Duration = Duration::from_secs(3);
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(30);
 // Cancellation reason recorded for window preemption (see preempt_locked).
 const CANCEL_PREEMPTED: &str = "preempted for a waiting item";
@@ -352,6 +352,7 @@ struct TrackSpec {
 }
 
 struct TrackResult {
+    declared_duration: Option<Duration>,
     spec: TrackSpec,
     temporary_path: PathBuf,
     final_name: String,
@@ -411,6 +412,7 @@ pub(crate) mod download_hook {
     pub(crate) enum Outcome {
         /// Publish one video and one audio track for page 1.
         Ready,
+        Rejected(&'static str),
         Failed(&'static str),
         Cancelled,
     }
@@ -469,6 +471,7 @@ pub(crate) mod download_hook {
         };
         Some(match hook(&download) {
             Outcome::Cancelled => JobOutcome::Cancelled,
+            Outcome::Rejected(code) => JobOutcome::Failed(CacheRuntimeError::new(code, code)),
             Outcome::Failed(message) => {
                 JobOutcome::Failed(CacheRuntimeError::new("selection", message))
             }
@@ -1833,6 +1836,13 @@ fn run_job(shared: &Arc<SharedRuntime>, job: &QueuedJob, cancel: &Arc<AtomicBool
     };
     let mut results = Vec::new();
     let mut failures = Vec::new();
+    #[cfg(test)]
+    let track_specs = if tests::STAGED_FIXTURE.take() {
+        results = tests::publication_tracks(&job.spec, &job.reservation);
+        Vec::new()
+    } else {
+        track_specs
+    };
     for batch in track_specs.chunks(MAX_PARALLEL_TRACK_DOWNLOADS) {
         let mut handles = Vec::with_capacity(batch.len());
         for track in batch.iter().cloned() {
@@ -1879,7 +1889,11 @@ fn run_job(shared: &Arc<SharedRuntime>, job: &QueuedJob, cancel: &Arc<AtomicBool
     }
     if !failures.is_empty() {
         let _ = fs::remove_dir_all(&staging_dir);
-        let error = failures.remove(0);
+        let index = failures
+            .iter()
+            .position(|e| bilikara_rust::content_gate::Block::from_code(&e.kind).is_some())
+            .unwrap_or(0);
+        let error = failures.remove(index);
         append_log(
             &job.spec.log_file,
             &format!("cache failed: {}", error.message),
@@ -1900,6 +1914,11 @@ fn run_job(shared: &Arc<SharedRuntime>, job: &QueuedJob, cancel: &Arc<AtomicBool
         );
         return JobOutcome::Cancelled;
     }
+    if job.spec.media_source.is_bilibili()
+        && let Err(reason) = verify_part_lengths(&results, &staging_dir)
+    {
+        return JobOutcome::Failed(CacheRuntimeError::new(reason.code(), reason.code()));
+    }
     match publish_tracks_for_attempt(&job.spec, &job.reservation, results) {
         Ok(result) => {
             append_log(&job.spec.log_file, "cache ready");
@@ -1914,6 +1933,38 @@ fn run_job(shared: &Arc<SharedRuntime>, job: &QueuedJob, cancel: &Arc<AtomicBool
             JobOutcome::Failed(error)
         }
     }
+}
+
+fn verify_part_lengths(
+    tracks: &[TrackResult],
+    staging: &Path,
+) -> Result<(), bilikara_rust::content_gate::Block> {
+    for track in tracks
+        .iter()
+        .filter(|track| track.spec.kind == ExpectedMediaKind::Audio)
+    {
+        let paired = tracks.iter().any(|other| {
+            other.spec.kind == ExpectedMediaKind::Video
+                && other.spec.page.cid == track.spec.page.cid
+        });
+        let expected = if paired {
+            track.spec.page.duration_seconds
+        } else {
+            track.declared_duration.map(|d| d.as_secs_f64())
+        };
+        let durations = tracks
+            .iter()
+            .filter(|other| other.spec.page.cid == track.spec.page.cid)
+            .filter_map(|other| match &other.probe {
+                TrackValidation::Normalized(p) => Some(p.duration_seconds),
+                TrackValidation::Inspected(m) => m.duration_seconds,
+            });
+        if let Err(reason) = bilikara_rust::content_gate::playback(true, expected, durations) {
+            let _ = fs::remove_dir_all(staging);
+            return Err(reason);
+        }
+    }
+    Ok(())
 }
 
 fn reuse_track(
@@ -2034,6 +2085,7 @@ fn reuse_track(
     let size = probe.file_bytes();
     emit_track_progress(shared, job, track, "ready", 1, (size, size));
     Ok(TrackResult {
+        declared_duration: None,
         spec: track.clone(),
         temporary_path: destination,
         final_name,
@@ -2073,6 +2125,15 @@ fn run_track(
         return Err(CacheRuntimeError::new("authentication", message));
     }
     run_download_track(shared, job, track, cancel, None)
+}
+
+fn track_declared_duration(stream: &BilibiliStream, extracted: bool) -> Option<Duration> {
+    // A durl length describes the entire presentation, not an extracted stream.
+    if extracted {
+        None
+    } else {
+        stream.declared_duration
+    }
 }
 
 fn run_download_track(
@@ -2211,6 +2272,7 @@ fn run_download_track(
             continue;
         }
         emit_track_progress(shared, job, track, "validating", attempt, (0, 0));
+        let declared_duration = track_declared_duration(&stream, extraction.is_some());
         let normalized = if let Some(companion) = extraction {
             durl::extract_and_normalize(
                 &companion,
@@ -2240,6 +2302,7 @@ fn run_download_track(
                 let size = probe.file_bytes();
                 emit_track_progress(shared, job, track, "ready", attempt, (size, size));
                 return Ok(TrackResult {
+                    declared_duration,
                     spec: track.clone(),
                     temporary_path: normalized_path,
                     final_name,
@@ -2381,7 +2444,10 @@ fn media_error_kind(kind: crate::MediaErrorKind) -> &'static str {
 }
 
 fn is_terminal_track_error(error: &CacheRuntimeError) -> bool {
-    if error.kind.starts_with("youtube_") || error.kind.starts_with("durl_") {
+    if bilikara_rust::content_gate::Block::from_code(&error.kind).is_some()
+        || error.kind.starts_with("youtube_")
+        || error.kind.starts_with("durl_")
+    {
         return true;
     }
     if matches!(
@@ -2458,6 +2524,7 @@ fn resolve_track_stream_controlled(
             .map_err(|e| CacheRuntimeError::new(e.code, e.message))?;
         let video = track.kind == ExpectedMediaKind::Video;
         return Ok(ResolvedTrack::direct(BilibiliStream {
+            declared_duration: None,
             // Existing transport descriptor only; source routing above never
             // invokes the Bilibili API or derives a BV/CID for this stream.
             url: if video {
@@ -2498,15 +2565,21 @@ fn resolve_track_stream_controlled(
         referer: job.referer.clone(),
         timeout_ms: job.timeout_ms,
     };
-    let dash = fetch_dash_playurl(&request).map_err(|error| CacheRuntimeError {
-        kind: error.kind,
-        message: error.message,
-        status_code: error.status_code,
-        api_code: error.api_code,
-    })?;
+    // The playurl covers the full page even for a standalone accompaniment.
+    // After transfer the selected audio may legitimately be shorter.
+    let expected = track.page.duration_seconds;
+    let dash =
+        crate::bilibili_service::fetch_page_playurl(&request, expected).map_err(|error| {
+            CacheRuntimeError {
+                kind: error.kind,
+                message: error.message,
+                status_code: error.status_code,
+                api_code: error.api_code,
+            }
+        })?;
     resolve_bilibili(job, track, dash, cancel, || {
         request.fnval = 0;
-        match fetch_dash_playurl(&request) {
+        match crate::bilibili_service::fetch_page_playurl(&request, expected) {
             Ok(response) => Ok(response.durl),
             Err(error) if error.kind == "unsupported" => Ok(None),
             Err(error) => Err(CacheRuntimeError {
@@ -2526,6 +2599,10 @@ fn resolve_bilibili(
     cancel: &AtomicBool,
     alternative: impl FnOnce() -> Result<Option<crate::bilibili_service::Durl>, CacheRuntimeError>,
 ) -> Result<ResolvedTrack, CacheRuntimeError> {
+    if track.kind == ExpectedMediaKind::Video && dash.video.is_empty() && dash.durl.is_none() {
+        let code = bilikara_rust::content_gate::Block::NoMedia.code();
+        return Err(CacheRuntimeError::new(code, code));
+    }
     if durl::needs_extraction(&dash, track.kind) {
         return durl::resolve(track, dash.durl, cancel, alternative);
     }
@@ -2876,10 +2953,12 @@ fn validate_job_fields(job: &CacheJobSpec) -> Result<(), CacheRuntimeError> {
             "cache item incarnation ID is missing",
         ));
     }
-    if !job.media_source.is_valid()
-        || (job.media_source.is_bilibili()
-            && (!job.bvid.starts_with("BV") || job.bvid.len() < 10 || job.bvid.len() > 32))
-    {
+    let valid_video = if job.bvid.is_empty() {
+        job.aid > 0
+    } else {
+        job.bvid.starts_with("BV") && (10..=32).contains(&job.bvid.len())
+    };
+    if !job.media_source.is_valid() || (job.media_source.is_bilibili() && !valid_video) {
         return Err(CacheRuntimeError::new(
             "invalid_request",
             "cache job BVID is invalid",
@@ -3455,6 +3534,7 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
         };
         ACQUIRED_STREAM.with(|s| {
             *s.borrow_mut() = Some(BilibiliStream {
+                declared_duration: None,
                 url: "https://example.test/video".into(),
                 backup_urls: vec![],
                 codec_id: Some(7),
@@ -3550,6 +3630,7 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
             });
             ACQUIRED_STREAM.with(|s| {
                 *s.borrow_mut() = Some(BilibiliStream {
+                    declared_duration: None,
                     url,
                     backup_urls: vec![],
                     codec_id: None,
@@ -4004,7 +4085,262 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
         fs::remove_dir_all(root).unwrap();
     }
 
-    fn publication_tracks(
+    thread_local! {
+        pub(super) static STAGED_FIXTURE:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
+    }
+    #[test]
+    fn content_gate_review_run_job_rejects_short_files_before_publication() {
+        let root = publication_root("short-job");
+        fs::create_dir_all(&root).unwrap();
+        let runtime =
+            CacheRuntime::new_without_workers(Arc::new(|_, _| panic!("already reserved")));
+        let job = QueuedJob {
+            generation: 1,
+            cache_attempt_token: 1,
+            reservation: reservation(1),
+            spec: job(&root),
+        };
+        STAGED_FIXTURE.set(true);
+        let outcome = run_job(&runtime.shared, &job, &Arc::new(AtomicBool::new(false)));
+        let published = root
+            .join(&job.reservation.artifact_relative_directory)
+            .exists();
+        fs::remove_dir_all(root).unwrap();
+        assert!(!published);
+        assert!(
+            matches!(outcome,JobOutcome::Failed(error) if error.kind=="content_duration_mismatch")
+        );
+    }
+
+    #[test]
+    fn content_gate_review_av_only_legacy_job() {
+        let mut spec = job(&publication_root("av-only"));
+        spec.bvid.clear();
+        spec.aid = 42;
+        validate_job_fields(&spec).unwrap();
+        spec.aid = 0;
+        assert!(validate_job_fields(&spec).is_err());
+        spec.aid = 42;
+        spec.bvid = "invalid".into();
+        assert!(validate_job_fields(&spec).is_err());
+    }
+
+    fn accompaniment_stream(
+        spec: &CacheJobSpec,
+        seconds: u64,
+    ) -> Result<ResolvedTrack, CacheRuntimeError> {
+        let track = track_specs(spec)
+            .unwrap()
+            .into_iter()
+            .find(|t| t.page.page == 2)
+            .unwrap();
+        crate::bilibili_service::PAGE_FIXTURE.set(Some(json!({
+            "code":0,"data":{"timelength":seconds*1000,"dash":{
+                "duration":seconds,
+                "video":[{"id":80,"baseUrl":"https://example.invalid/v","codecid":7}],
+                "audio":[{"id":30280,"baseUrl":"https://example.invalid/a"}]
+            }}
+        })));
+        resolve_track_stream_controlled(spec, &track, &Arc::new(AtomicBool::new(false)))
+    }
+
+    fn accompaniment_job(root: &Path) -> CacheJobSpec {
+        let mut spec = job(root);
+        spec.pages.push(CachePageSpec {
+            page: 2,
+            cid: 3,
+            duration_seconds: Some(180.),
+            label: "Off Vocal".into(),
+        });
+        spec.selected_audio_variant_id = "p2_off_vocal".into();
+        spec
+    }
+
+    #[test]
+    fn content_gate_recheck_short_playurl_is_rejected_even_for_accompaniment() {
+        let spec = accompaniment_job(&publication_root("short-playurl"));
+        let error = accompaniment_stream(&spec, 30)
+            .err()
+            .expect("short P2 was allowed");
+        assert_eq!(error.kind, "content_duration_mismatch");
+    }
+
+    #[test]
+    fn content_gate_recheck_real_dash_shape_publishes_shorter_accompaniment() {
+        let root = publication_root("shorter-accompaniment");
+        let spec = accompaniment_job(&root);
+        let stream = accompaniment_stream(&spec, 180).unwrap().stream;
+        let r = reservation(1);
+        let mut tracks = publication_tracks(&spec, &r);
+        for track in &mut tracks {
+            if track.spec.page.page == 2 {
+                let source = root.join("accompaniment.m4a");
+                // Silent stereo AAC-LC frames, 1024 samples per frame at 48 kHz.
+                crate::media_backend::tests::write_audio_fixture(
+                    &source,
+                    &vec![vec![0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c]; 8063],
+                );
+                fs::remove_file(&track.temporary_path).unwrap();
+                let probe = normalize_track(
+                    &spec,
+                    &track.spec,
+                    &source,
+                    &track.temporary_path,
+                    &AtomicBool::new(false),
+                )
+                .unwrap();
+                assert!((probe.duration_seconds - 172.).abs() < 0.02);
+                track.probe = TrackValidation::Normalized(probe);
+                track.declared_duration = stream.declared_duration;
+            } else if let TrackValidation::Normalized(probe) = &mut track.probe {
+                probe.duration_seconds = 180.;
+            }
+        }
+        let staging = root
+            .join(".staging")
+            .join(&r.item_incarnation_id)
+            .join(&r.artifact_set_id);
+        let verified = verify_part_lengths(&tracks, &staging);
+        if verified.is_err() {
+            fs::remove_dir_all(&root).unwrap();
+        }
+        verified.unwrap();
+        let ready = publish_tracks_with_authorizer(&spec, &r, tracks, |_, _| Ok(())).unwrap();
+        assert!(completed_artifacts_ready(&root, &ready));
+        assert_eq!(ready.selected_audio_variant_id, "p2_off_vocal");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn content_gate_extracted_accompaniment_uses_no_container_duration() {
+        let root = publication_root("extracted-accompaniment");
+        let spec = accompaniment_job(&root);
+        let track = track_specs(&spec)
+            .unwrap()
+            .into_iter()
+            .find(|t| t.page.page == 2)
+            .unwrap();
+        let payload = |ms: u64| {
+            json!({"code":0,"data":{
+                "timelength":ms,"durl":[{"order":1,"length":ms,"size":1000,"url":"https://example.invalid/p2.mp4"}]
+            }})
+        };
+        crate::bilibili_service::PAGE_FIXTURE.set(Some(payload(30000)));
+        let short =
+            resolve_track_stream_controlled(&spec, &track, &Arc::new(AtomicBool::new(false)))
+                .err()
+                .expect("short durl was allowed");
+        assert_eq!(short.kind, "content_duration_mismatch");
+        let streams = crate::bilibili_service::parse_playurl_payload(&payload(180000)).unwrap();
+        assert!(durl::needs_extraction(&streams, track.kind));
+        let Some(crate::bilibili_service::Durl::Single { stream, .. }) = streams.durl else {
+            panic!("single durl required")
+        };
+        assert_eq!(stream.declared_duration, Some(Duration::from_secs(180)));
+        let r = reservation(1);
+        let mut tracks = publication_tracks(&spec, &r);
+        for result in &mut tracks {
+            let second = result.spec.page.page == 2;
+            if let TrackValidation::Normalized(probe) = &mut result.probe {
+                probe.duration_seconds = if second { 172. } else { 180. };
+            }
+            if second {
+                result.declared_duration = track_declared_duration(&stream, true);
+            }
+        }
+        let staging = root
+            .join(".staging")
+            .join(&r.item_incarnation_id)
+            .join(&r.artifact_set_id);
+        let verified = verify_part_lengths(&tracks, &staging);
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(verified, Ok(()));
+        assert_eq!(track_declared_duration(&stream, true), None);
+        assert_eq!(
+            track_declared_duration(&stream, false),
+            stream.declared_duration
+        );
+    }
+
+    #[test]
+    fn content_gate_review_unpaired_audio_does_not_imply_preview() {
+        let root = publication_root("unpaired");
+        let mut spec = job(&root);
+        spec.pages.push(CachePageSpec {
+            page: 2,
+            cid: 3,
+            duration_seconds: Some(180.),
+            label: "伴奏".into(),
+        });
+        let r = reservation(1);
+        let mut tracks = publication_tracks(&spec, &r);
+        for track in &mut tracks {
+            if let TrackValidation::Normalized(p) = &mut track.probe {
+                p.duration_seconds = if track.spec.page.page == 2 {
+                    172.
+                } else {
+                    180.
+                };
+            }
+        }
+        let staging = root
+            .join(".staging")
+            .join(&r.item_incarnation_id)
+            .join(&r.artifact_set_id);
+        assert_eq!(verify_part_lengths(&tracks, &staging), Ok(()));
+        tracks[2].declared_duration = Some(Duration::from_secs(172));
+        assert_eq!(verify_part_lengths(&tracks, &staging), Ok(()));
+        tracks[2].declared_duration = Some(Duration::from_secs(180));
+        let result = verify_part_lengths(&tracks, &staging);
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(
+            result,
+            Err(bilikara_rust::content_gate::Block::DurationMismatch)
+        );
+    }
+
+    #[test]
+    fn content_gate_rejects_short_group_and_terminal_refusals() {
+        let root = publication_root("content");
+        let spec = job(&root);
+        let r = reservation(1);
+        let tracks = publication_tracks(&spec, &r);
+        let staging = spec
+            .cache_root
+            .join(".staging")
+            .join(&r.item_incarnation_id)
+            .join(&r.artifact_set_id);
+        assert!(staging.is_dir());
+        assert_eq!(
+            verify_part_lengths(&tracks, &staging),
+            Err(bilikara_rust::content_gate::Block::DurationMismatch)
+        );
+        assert!(!staging.exists());
+        let mut tracks = publication_tracks(&spec, &r);
+        if let TrackValidation::Normalized(p) = &mut tracks[1].probe {
+            p.duration_seconds = 180.;
+        }
+        assert!(verify_part_lengths(&tracks, &staging).is_ok());
+        assert!(staging.is_dir());
+        assert!(!is_terminal_track_error(&CacheRuntimeError::new(
+            "invalid_response",
+            "missing playback data"
+        )));
+        for kind in [
+            "content_preview",
+            "content_duration_mismatch",
+            "content_no_media",
+            "content_paid",
+            "content_youtube_restricted",
+        ] {
+            assert!(is_terminal_track_error(&CacheRuntimeError::new(
+                kind, "fixture"
+            )));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    pub(super) fn publication_tracks(
         job: &CacheJobSpec,
         reservation: &CacheAttemptReservation,
     ) -> Vec<TrackResult> {
@@ -4030,6 +4366,7 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
                 fs::write(&temporary_path, format!("fixture-{final_name}")).expect("track fixture");
                 let file_bytes = temporary_path.metadata().expect("metadata").len();
                 TrackResult {
+                    declared_duration: None,
                     spec,
                     probe: TrackValidation::Normalized(MediaProbe {
                         path: temporary_path.clone(),
@@ -4346,6 +4683,7 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
         let runtime = CacheRuntime::new_without_workers(Arc::new(|_, _| panic!("reserved")));
         ACQUIRED_STREAM.with(|s| {
             *s.borrow_mut() = Some(BilibiliStream {
+                declared_duration: None,
                 url,
                 backup_urls: vec![],
                 codec_id: None,
@@ -5698,6 +6036,7 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
         let root = std::env::temp_dir().join("bilikara-cache-runtime-guest-headers");
         let guest_job = job(&root);
         let stream = BilibiliStream {
+            declared_duration: None,
             url: "https://media.example/video.m4s".to_owned(),
             backup_urls: vec!["https://backup.example/video.m4s".to_owned()],
             codec_id: Some(7),
@@ -5727,6 +6066,7 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
         let mut native_job = job(&root);
         native_job.user_agent = crate::native_video::USER_AGENT.to_owned();
         let stream = BilibiliStream {
+            declared_duration: None,
             url: "https://media.example/audio.m4s".into(),
             backup_urls: vec!["https://backup.example/audio.m4s".into()],
             codec_id: None,
@@ -5769,6 +6109,7 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
         let mut guest_job = job(&root);
         guest_job.video_quality = "1080P 高清".to_owned();
         let stream = |quality_id, bandwidth| BilibiliStream {
+            declared_duration: None,
             url: format!("https://media.example/{quality_id}.m4s"),
             backup_urls: Vec::new(),
             codec_id: Some(7),
@@ -6503,6 +6844,7 @@ mod youtube_tests {
         spec.cookie = "SESSDATA=must-not-leak".into();
         assert!(validate_job_fields(&spec).is_err());
         let stream = BilibiliStream {
+            declared_duration: None,
             url: "https://rr1.googlevideo.com/videoplayback".into(),
             backup_urls: vec![],
             codec_id: None,

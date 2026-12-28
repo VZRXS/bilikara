@@ -226,3 +226,40 @@ fn full_manual_refresh_and_legacy_conversion_do_not_gain_parallel_admission() {
         .unwrap();
     });
 }
+
+#[test]
+fn content_gate_draw_reuses_only_recent_successful_metadata() {
+    isolated(|| {
+        use crate::app_state::ContentCheck;
+        use crate::native_host::content::{candidate_check_with, remember};
+        use std::time::{Duration, Instant};
+
+        let now = Instant::now();
+        let calls = std::cell::Cell::new(0);
+        let draw = |at, available: bool| {
+            candidate_check_with("BV1xx411c7mD", at, |_| {
+                calls.set(calls.get() + 1);
+                available.then(|| ContentCheck {
+                    checked: true,
+                    ..Default::default()
+                })
+            })
+        };
+        assert_eq!(draw(now, false), None);
+        assert_eq!(draw(now, true), None);
+        assert_eq!(draw(now + Duration::from_secs(59), true), None);
+        assert_eq!(calls.get(), 2);
+        assert_eq!(draw(now + Duration::from_secs(60), true), None);
+        assert_eq!(calls.get(), 3);
+        with_app(|app| {
+            remember(app, "BV1xx411c7mD", "content_paid");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            draw(now + Duration::from_secs(61), true).as_deref(),
+            Some("content_paid")
+        );
+        assert_eq!(calls.get(), 3);
+    });
+}

@@ -273,6 +273,7 @@ pub(super) fn execute(
         CatalogOperation::EnqueueAppend { entries } => fetch(&cloud_request(
             request,
             CloudflareOperation::EnqueueAppend {
+                permit: None,
                 authorization: Default::default(),
                 entries: entries.clone(),
             },

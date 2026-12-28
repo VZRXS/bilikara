@@ -497,6 +497,7 @@ mod tests {
     use super::*;
     fn stream(url: &str) -> BilibiliStream {
         BilibiliStream {
+            declared_duration: None,
             url: url.into(),
             backup_urls: vec![],
             codec_id: None,

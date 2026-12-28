@@ -86,6 +86,9 @@ pub struct BilibiliStream {
     pub bandwidth: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub order: Option<i64>,
+    // Only this stream's own duration. timelength describes the whole page.
+    #[serde(skip)]
+    pub(crate) declared_duration: Option<std::time::Duration>,
 }
 
 /// Entries in a durl array are consecutive pieces, never format alternatives.
@@ -392,7 +395,24 @@ impl BilibiliHttpClient {
 pub fn fetch_dash_playurl(
     request: &BilibiliDashRequest,
 ) -> Result<BilibiliDashResult, BilibiliServiceError> {
-    fetch_dash_playurl_with(request, |client, params| {
+    fetch_page_playurl(request, None)
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PAGE_FIXTURE: std::cell::RefCell<Option<Value>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn fetch_page_playurl(
+    request: &BilibiliDashRequest,
+    expected: Option<f64>,
+) -> Result<BilibiliDashResult, BilibiliServiceError> {
+    fetch_dash_playurl_with(request, expected, |client, params| {
+        #[cfg(test)]
+        if let Some(payload) = PAGE_FIXTURE.take() {
+            return Ok(payload);
+        }
         client.get_wbi_json(PLAYURL_URL, params, "获取播放地址失败")
     })
 }
@@ -400,6 +420,7 @@ pub fn fetch_dash_playurl(
 // Keep simulated responses private to unit tests; no endpoint override in the ABI.
 fn fetch_dash_playurl_with(
     request: &BilibiliDashRequest,
+    expected: Option<f64>,
     fetch: impl FnOnce(
         &BilibiliHttpClient,
         BTreeMap<String, String>,
@@ -426,7 +447,39 @@ fn fetch_dash_playurl_with(
         params.insert("bvid".to_owned(), request.bvid.trim().to_owned());
     }
     let payload = fetch(&client, params).map_err(playurl_error)?;
-    parse_playurl_payload(&payload)
+    let streams = parse_playurl_payload(&payload)?;
+    check_duration(&payload, expected)?;
+    Ok(streams)
+}
+
+fn blocked(reason: bilikara_rust::content_gate::Block) -> BilibiliServiceError {
+    service_error(reason.code(), reason.code(), None)
+}
+
+fn check_duration(payload: &Value, expected: Option<f64>) -> Result<(), BilibiliServiceError> {
+    let data = &payload["data"];
+    let dash = &data["dash"];
+    let millis = |v: &Value| v.as_f64().map(|ms| ms / 1000.);
+    let tracks = ["audio", "video"]
+        .into_iter()
+        .flat_map(|key| dash[key].as_array().into_iter().flatten())
+        .filter_map(|track| track["duration"].as_f64());
+    let durl = data["durl"].as_array().and_then(|parts| {
+        parts
+            .iter()
+            .map(|p| millis(&p["length"]))
+            .sum::<Option<f64>>()
+    });
+    bilikara_rust::content_gate::playback(
+        true,
+        expected,
+        tracks.chain(
+            [millis(&data["timelength"]), dash["duration"].as_f64(), durl]
+                .into_iter()
+                .flatten(),
+        ),
+    )
+    .map_err(blocked)
 }
 
 pub fn resolve_redirect(
@@ -652,6 +705,10 @@ pub(crate) fn parse_playurl_payload(
         .get("data")
         .and_then(Value::as_object)
         .ok_or_else(|| service_error("invalid_response", "播放地址响应格式异常", None))?;
+    crate::native_video::restriction(&payload["data"]).map_err(blocked)?;
+    if data.contains_key("v_voucher") {
+        return Err(service_error("risk_control", "请求被风控拦截", None));
+    }
     let durl = data
         .get("durl")
         .and_then(Value::as_array)
@@ -686,11 +743,7 @@ pub(crate) fn parse_playurl_payload(
             .map(|items| items.iter().filter_map(parse_durl_stream).collect())
             .unwrap_or_default();
         if video.is_empty() {
-            return Err(service_error(
-                "unsupported",
-                "video has neither DASH nor fallback URLs",
-                None,
-            ));
+            return Err(blocked(bilikara_rust::content_gate::Block::NoMedia));
         }
         return Ok(BilibiliDashResult {
             durl,
@@ -700,12 +753,12 @@ pub(crate) fn parse_playurl_payload(
             dolby: None,
         });
     };
-    let video = dash
+    let video: Vec<BilibiliStream> = dash
         .get("video")
         .and_then(Value::as_array)
         .map(|items| items.iter().filter_map(parse_video_stream).collect())
         .unwrap_or_default();
-    let audio = dash
+    let audio: Vec<BilibiliStream> = dash
         .get("audio")
         .and_then(Value::as_array)
         .map(|items| items.iter().filter_map(parse_audio_stream).collect())
@@ -725,6 +778,16 @@ pub(crate) fn parse_playurl_payload(
                 .iter()
                 .find_map(|value| parse_special_audio(value, 30250, "ec-3", "audio/mp4", "eac3"))
         });
+    bilikara_rust::content_gate::playback(
+        !video.is_empty()
+            || !audio.is_empty()
+            || flac.is_some()
+            || dolby.is_some()
+            || durl.is_some(),
+        None,
+        [],
+    )
+    .map_err(blocked)?;
     Ok(BilibiliDashResult {
         durl,
         video,
@@ -747,6 +810,10 @@ fn parse_durl_stream(value: &Value) -> Option<BilibiliStream> {
         height: None,
         quality_id: None,
         bandwidth: None,
+        declared_duration: value["length"]
+            .as_u64()
+            .filter(|ms| *ms > 0)
+            .map(std::time::Duration::from_millis),
         order: Some(integer(object, &["order"]).unwrap_or(0)),
     })
 }
@@ -771,8 +838,15 @@ fn parse_video_stream(value: &Value) -> Option<BilibiliStream> {
         height: Some(unsigned(object, &["height"]).unwrap_or(0)),
         quality_id: Some(integer(object, &["id"]).unwrap_or(0)),
         bandwidth: Some(unsigned(object, &["bandwidth"]).unwrap_or(0)),
+        declared_duration: None,
         order: None,
     })
+}
+
+fn declared_audio_duration(value: &Value) -> Option<std::time::Duration> {
+    std::time::Duration::try_from_secs_f64(value["duration"].as_f64()?)
+        .ok()
+        .filter(|d| !d.is_zero())
 }
 
 fn parse_audio_stream(value: &Value) -> Option<BilibiliStream> {
@@ -788,6 +862,7 @@ fn parse_audio_stream(value: &Value) -> Option<BilibiliStream> {
         height: None,
         quality_id: Some(integer(object, &["id"]).unwrap_or(0)),
         bandwidth: Some(unsigned(object, &["bandwidth"]).unwrap_or(0)),
+        declared_duration: declared_audio_duration(value),
         order: None,
     })
 }
@@ -813,6 +888,7 @@ fn parse_special_audio(
         height: None,
         quality_id: Some(integer(object, &["id"]).unwrap_or(default_quality)),
         bandwidth: Some(unsigned(object, &["bandwidth"]).unwrap_or(0)),
+        declared_duration: declared_audio_duration(value),
         order: None,
     })
 }
@@ -1058,6 +1134,39 @@ mod tests {
     }
 
     #[test]
+    fn content_gate_review_fetch_checks_declared_length() {
+        let request:BilibiliDashRequest=serde_json::from_value(json!({
+            "bvid":"BVfixture","cid":456,"avid":123,"qn":80,"fnval":16,"cookie":"",
+            "user_agent":"fixture-agent","referer":"https://www.bilibili.com/video/BVfixture","timeout_ms":15000
+        })).unwrap();
+        let error=fetch_dash_playurl_with(&request,Some(180.),|_,_| Ok(json!({"code":0,"data":{"timelength":30000,"durl":[{"url":"https://example.invalid/clip.mp4"}]}}))).unwrap_err();
+        assert_eq!(error.kind, "content_duration_mismatch");
+        let preview = fetch_dash_playurl_with(&request, Some(180.), |_, _| {
+            Ok(json!({"code":0,"data":{"is_preview":1,"timelength":30000}}))
+        })
+        .unwrap_err();
+        assert_eq!(preview.kind, "content_preview");
+        let streams = fetch_dash_playurl_with(&request, Some(180.), |_, _| {
+            Ok(json!({
+                "code":0,"data":{"timelength":180000,"dash":{"duration":180,
+                    "video":[{"id":80,"baseUrl":"https://example.invalid/v","codecid":7}],
+                    "audio":[{"id":30280,"baseUrl":"https://example.invalid/a"}]
+                }}
+            }))
+        })
+        .unwrap();
+        assert_eq!(streams.audio[0].declared_duration, None);
+        let combined = parse_playurl_payload(&json!({"code":0,"data":{
+            "timelength":180000,"durl":[{"url":"https://example.invalid/full.mp4","length":172000}]
+        }}))
+        .unwrap();
+        assert_eq!(
+            combined.video[0].declared_duration,
+            Some(std::time::Duration::from_secs(172))
+        );
+    }
+
+    #[test]
     fn dash_service_private_transport_seam_preserves_options_and_errors() {
         let request: BilibiliDashRequest = serde_json::from_value(json!({
             "bvid": "BVfixture", "cid": 456, "avid": 123, "qn": 80, "fnval": 16,
@@ -1069,7 +1178,7 @@ mod tests {
         assert_eq!(headers[COOKIE], "SESSDATA=fixture");
         assert_eq!(headers[USER_AGENT], "fixture-agent");
         assert_eq!(headers[REFERER], request.referer);
-        let parsed = fetch_dash_playurl_with(&request, |_client, params| {
+        let parsed = fetch_dash_playurl_with(&request, None, |_client, params| {
             assert_eq!(
                 params,
                 BTreeMap::from([
@@ -1082,10 +1191,11 @@ mod tests {
                     ("platform".into(), "web".into())
                 ])
             );
-            Ok(json!({"data": {"dash": {"video": [], "audio": []}}}))
+            Ok(json!({"data":{"dash":{"video":[{"baseUrl":"https://example.invalid/video"}],"audio":[{"baseUrl":"https://example.invalid/audio"}]}}}))
         })
         .unwrap();
-        assert!(parsed.video.is_empty());
+        assert_eq!(parsed.video.len(), 1);
+        assert_eq!(parsed.audio.len(), 1);
         for (code, kind) in [
             (-101, "authentication"),
             (-403, "forbidden"),
@@ -1096,15 +1206,15 @@ mod tests {
             (-400, "invalid_request"),
             (-500, "api"),
         ] {
-            let error =
-                fetch_dash_playurl_with(&request, |_, _| Ok(json!({"code": code}))).unwrap_err();
+            let error = fetch_dash_playurl_with(&request, None, |_, _| Ok(json!({"code": code})))
+                .unwrap_err();
             assert_eq!(error.kind, kind);
             assert_eq!(error.api_code, Some(code));
         }
         for status in [401, 402, 403, 412, 429, 500, 503] {
             let expected = http_status_error(status);
             let error =
-                fetch_dash_playurl_with(&request, |_, _| Err(expected.clone())).unwrap_err();
+                fetch_dash_playurl_with(&request, None, |_, _| Err(expected.clone())).unwrap_err();
             assert_eq!(error, expected);
             assert_eq!(error.status_code, Some(status));
         }
@@ -1254,4 +1364,42 @@ mod tests {
             Some("SESSDATA=test")
         );
     }
+}
+
+#[test]
+fn content_gate_playurl() {
+    // Synthetic preview flag, not a captured paid-video response.
+    let payload = serde_json::json!({"code":0,"data":{"is_preview":1,"durl":[{"url":"https://example.invalid/preview.mp4"}]}});
+    assert_eq!(
+        parse_playurl_payload(&payload).unwrap_err().kind,
+        "content_preview"
+    );
+}
+
+#[test]
+fn content_gate_lengths() {
+    use serde_json::json;
+    let payload = json!({"code":0,"data":{"timelength":30000,"dash":{"duration":30,"video":[{"id":80,"baseUrl":"https://example.invalid/v"}],"audio":[{"id":30280,"baseUrl":"https://example.invalid/a"}]}}});
+    assert!(check_duration(&payload, Some(30.)).is_ok());
+    assert_eq!(
+        check_duration(&payload, Some(60.)).unwrap_err().kind,
+        "content_duration_mismatch"
+    );
+    assert_eq!(
+        parse_playurl_payload(&json!({"code":0,"data":{"dash":{}}}))
+            .unwrap_err()
+            .kind,
+        "content_no_media"
+    );
+    for response in [
+        json!({"code":0}),
+        json!({"code":0,"data":null}),
+        json!({"code":0,"data":[]}),
+    ] {
+        assert_eq!(
+            parse_playurl_payload(&response).unwrap_err().kind,
+            "invalid_response"
+        );
+    }
+    assert!(check_duration(&json!({"data":{"timelength":"unknown"}}), Some(60.)).is_ok());
 }

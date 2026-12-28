@@ -612,14 +612,23 @@ fn public_history_identity(key: &str) -> (String, u32) {
     (identity.to_owned(), page)
 }
 
-fn public_cache_failure(item: &PlaylistItem) -> String {
-    if item.cache_status != "failed" {
+fn public_cache_failure(status: &str, message: &str) -> String {
+    if let Some(failure) = crate::app_state::VideoLookupFailure::from_code(message) {
+        return if status == failure.status() {
+            failure.code().into()
+        } else {
+            String::new()
+        };
+    }
+    // Only legacy durl messages may contain extra text. Never reinterpret
+    // a malformed lookup code as a durl error.
+    if status != "failed" || message.starts_with("video_") {
         return String::new();
     }
     static CODE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     CODE.get_or_init(|| regex::Regex::new(
         r"P[1-9][0-9]{0,9} \[durl_(?:unavailable|segmented|missing|stream|format|codec|timing|io|invalid|normalize|download)\]"
-    ).expect("cache failure code")).find(&item.cache_message)
+    ).expect("cache failure code")).find(message)
         .map_or_else(String::new, |m| m.as_str().to_owned())
 }
 
@@ -651,7 +660,7 @@ fn project_item(item: &PlaylistItem) -> bilikara_rust::RemotePlaylistItemV1 {
         requester_name: item.requester_name.clone(),
         requester_user_id: item.requester_user_id.clone(),
         cache_status: cache_status(&item.cache_status),
-        cache_message: public_cache_failure(item),
+        cache_message: public_cache_failure(&item.cache_status, &item.cache_message),
         cache_progress: item.cache_progress.clamp(0.0, 100.0) as f32,
         cache_activity_at: item.cache_activity_at,
         cache_download_current_bytes: item.cache_download_current_bytes,
@@ -1030,6 +1039,7 @@ mod tests {
     #[test]
     fn projection_preserves_public_part_and_audio_variant_metadata() {
         let item = PlaylistItem {
+            content: None,
             media_source: Default::default(),
             id: "song-a".to_owned(),
             original_url: "https://www.bilibili.com/video/BV1ab411c7mD".to_owned(),
@@ -1094,6 +1104,50 @@ mod tests {
         assert_eq!(project_item(&failed).cache_message, "P2 [durl_codec]");
         failed.cache_message = "P2 [durl_private] secret".into();
         assert!(project_item(&failed).cache_message.is_empty());
+        for (status, code) in [
+            ("failed", "video_unavailable"),
+            ("pending", "video_check_deferred"),
+        ] {
+            failed.cache_status = status.into();
+            failed.cache_message = code.into();
+            assert_eq!(project_item(&failed).cache_message, code);
+            for bad in [
+                format!("{code} /private/path"),
+                format!("{code}\n"),
+                format!(" {code}"),
+                format!("{code} P2 [durl_codec] secret"),
+                format!("{code}x"),
+                format!("缓存失败: {code}"),
+                format!("{code} "),
+                format!("\n{code}"),
+                code.to_uppercase(),
+            ] {
+                failed.cache_message = bad;
+                assert!(project_item(&failed).cache_message.is_empty());
+            }
+            for other in ["pending", "failed", "ready", "downloading"]
+                .into_iter()
+                .filter(|s| *s != status)
+            {
+                failed.cache_status = other.into();
+                failed.cache_message = code.into();
+                assert!(project_item(&failed).cache_message.is_empty());
+            }
+        }
+        failed.cache_status = "failed".into();
+        for bad in [
+            "content_unknown",
+            "video_hidden",
+            "network",
+            "private/path",
+            "content_paid",
+            "content_no_media",
+            "缓存失败: content_paid",
+            "content_paid private/path?token=x",
+        ] {
+            failed.cache_message = bad.into();
+            assert!(project_item(&failed).cache_message.is_empty());
+        }
         assert_eq!(projected.cache_download_current_bytes, 120);
         assert_eq!(projected.cache_download_total_bytes, 200);
         assert_eq!(projected.cache_download_tracks[0].key, "audio-p2");

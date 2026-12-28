@@ -461,6 +461,7 @@ pub(super) fn run_track(
         (probe.file_bytes(), probe.file_bytes()),
     );
     Ok(TrackResult {
+        declared_duration: resolved.stream.declared_duration,
         spec: track.clone(),
         temporary_path: destination,
         final_name,

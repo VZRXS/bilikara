@@ -130,7 +130,7 @@ fn parse_watch(id: &str, html: &str) -> Result<Watch, Error> {
     .ok_or_else(invalid)?;
     if player["playabilityStatus"]["status"] != "OK" {
         return Err(error(
-            "youtube_unavailable",
+            "content_youtube_restricted",
             "This YouTube video is private, restricted, unavailable or requires login",
         ));
     }
@@ -237,7 +237,7 @@ fn player_response(
         serde_json::from_str(&read_text(response, cancel)?).map_err(|_| invalid())?;
     if value["playabilityStatus"]["status"] != "OK" {
         return Err(error(
-            "youtube_unavailable",
+            "content_youtube_restricted",
             "YouTube requires sign-in or blocked this network; public anonymous playback is unavailable",
         ));
     }
@@ -601,6 +601,21 @@ mod tests {
     fn html_json_parsing_and_video_identity_are_checked() {
         let html = r#"<script>var ytInitialPlayerResponse = {"playabilityStatus":{"status":"OK"},"videoDetails":{"videoId":"YE7VzlLtp-4","lengthSeconds":"123","title":"A }; escaped \\\" title","author":"Test"}}; var x=1;</script>"#;
         let watch = parse_watch("YE7VzlLtp-4", html).unwrap();
+        for status in [
+            "LOGIN_REQUIRED",
+            "UNPLAYABLE",
+            "AGE_CHECK_REQUIRED",
+            "CONTENT_CHECK_REQUIRED",
+            "ERROR",
+        ] {
+            assert_eq!(
+                parse_watch("YE7VzlLtp-4", &html.replace("OK", status))
+                    .err()
+                    .unwrap()
+                    .code,
+                "content_youtube_restricted"
+            );
+        }
         assert_eq!(watch.metadata.duration, 123);
         assert_eq!(watch.metadata.author, "Test");
         assert!(parse_watch("abcdefghijk", html).is_err());

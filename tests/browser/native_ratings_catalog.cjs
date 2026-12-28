@@ -97,22 +97,41 @@ async function until(fn, label, timeout=5000) {const deadline=performance.now()+
   await okay("/api/bbdown/login/start",{},hostCookie);
   await until(async()=>JSON.stringify((await okay("/api/state",undefined,hostCookie)).bbdown).includes('"logged_in":true'),"synthetic login");
   assert.equal((await stats()).calls.length,beforeLogin,"login must not upload libraries");
-  const appendCount=async()=>(await stats()).calls.filter(c=>c.path==="/batch-add").length;
-  const first=await add({title:"untrusted client title",cookie:"synthetic-client-secret",video_media_url:"private/media.mp4"});assert.equal(first.status,200,JSON.stringify(first));
-  const current=first.body.data.current_item;assert.equal(current.requester_name,"Alice");
-  await until(async()=>await appendCount()===1,"accepted add contributes");
-  const record=(await stats()).calls.at(-1).body.records[0];
-  assert.deepEqual(Object.keys(record).sort(),["mid","bvid","title","url","owner_name","owner_url","cover_url"].sort());
-  assert.equal(record.bvid,current.bvid);assert.equal(record.title,current.title);assert.equal(record.mid,"42");
+  const appends=async()=>(await stats()).calls.filter(c=>c.path==="/batch-add").map(c=>c.body);
+  const appendCount=async()=>(await appends()).length;
+  // One request carries one whole record, with these values and nothing else.
+  const contribution=id=>({records:[{mid:"42",bvid:id,title:`Catalog fixture ${id.at(-1)}`,url:`https://www.bilibili.com/video/${id}?p=1`,
+    owner_name:"Fixture UP",owner_url:"https://space.bilibili.com/42",cover_url:`https://i0.hdslb.com/bfs/fixture/${id}.jpg`}]});
+  const playlistState=()=>okay("/api/state",undefined,hostCookie);
+  await okay("/api/cache-policy",{max_cache_items:5},hostCookie);
+  // A song whose media fails the check is accepted but never contributes. It
+  // stays current, leaving four slots in the download window.
+  await fixture("control?duration_mode=too_long");
+  const refused=await add();assert.equal(refused.status,200,JSON.stringify(refused));
+  await until(async()=>(await playlistState()).current_item.cache_status==="failed","short media fails its check");
+  assert.equal((await playlistState()).current_item.cache_message,"content_duration_mismatch");
+  assert.equal(await appendCount(),0,"a failed check never contributes");
+  // Accepted and downloading, but not checked yet: nothing is contributed.
+  await fixture("control?duration_mode=success&media=hold");const downloads=(await stats()).counts.media;
+  const first=await add({title:"untrusted client title",cookie:"synthetic-client-secret",video_media_url:"private/media.mp4",allow_repeat:true});assert.equal(first.status,200,JSON.stringify(first));
+  const accepted=first.body.data.playlist.at(-1);assert.equal(accepted.requester_name,"Alice");
+  await until(async()=>(await stats()).counts.media>downloads,"accepted song downloads");
+  assert.notEqual((await playlistState()).playlist[0].cache_status,"ready");
+  assert.equal(await appendCount(),0,"an unchecked song does not contribute");
+  await fixture("control?media=release");
+  await until(async()=>await appendCount()===1,"checked song contributes");
+  assert.deepEqual([accepted.bvid,accepted.title],[bvid,"Catalog fixture D"]);
+  assert.deepEqual(await appends(),[contribution(bvid)]);
   assert.notEqual((await add()).status,200);assert.notEqual((await add({position:"bad",allow_repeat:true})).status,200);assert.equal(await appendCount(),1);
   await fixture("control?append_mode=http_failure");assert.equal((await add({allow_repeat:true},remoteCookie)).status,200);
   await until(async()=>await appendCount()===2,"Remote accepted add contributes despite refusal");
-  assert.equal((await okay("/api/state",undefined,hostCookie)).playlist.at(-1).requester_name,"Renamed");
+  assert.equal((await playlistState()).playlist.filter(item=>item.requester_name==="Renamed").length,1);
   await fixture("control?append_mode=success");
   let revision=(await okay("/api/internet-remote/state",undefined,hostCookie)).revision;
   const internetAdd=()=>send("playlist.add",{catalog_item_id:"BV1xx411c7mE_p1",position:"tail",allow_repeat:true,expected_revision:revision});
   const added=await internetAdd();assert.equal(added.body.data.accepted,true,JSON.stringify(added));
   await until(async()=>await appendCount()===3,"typed accepted add contributes");
+  assert.deepEqual(await appends(),[bvid,bvid,"BV1xx411c7mE"].map(contribution));
   await fixture("control?metadata=hold");let metadata=(await stats()).counts.metadata;
   const late=internetAdd();await until(async()=>(await stats()).counts.metadata>metadata,"pending peer add");
   await okay("/api/internet-remote/peer/close",{peer_id:peer},hostCookie);
@@ -190,21 +209,26 @@ async function until(fn, label, timeout=5000) {const deadline=performance.now()+
   }
   assert.deepEqual(errors,[]);
   await fs.writeFile(path.join(evidence,"browser-summary.json"),JSON.stringify({passed:true,summaries,pageErrors:errors,consoleEvidence,playbackEvidence:false},null,2));
-  // Saturate the existing bounded queue. No accepted local request rolls back.
+  // With the fourth waiting song checked the five-slot cache window is full.
+  // The native queue test holds the same first request and submits ready records
+  // directly, so its 64-slot bound is independent of download and playback speed.
   const beforeQueue=await appendCount();await fixture("control?append=hold");
   assert.equal((await add({allow_repeat:true})).status,200);
   await until(async()=>await appendCount()===beforeQueue+1,"held append starts");
-  // Stay below the Host HTTP concurrency bound while filling the append queue
-  // before its first upstream request reaches the unchanged 10-second deadline.
-  const saturationStarted=performance.now();
+  const batchStarted=performance.now();
   for(let offset=0;offset<69;offset+=8)for(const result of await Promise.all(Array.from({length:Math.min(8,69-offset)},()=>add({allow_repeat:true}))))assert.equal(result.status,200);
-  assert.ok(stderr.includes("native catalog append could not be scheduled"),"full queue reported independently");
-  assert.equal((await okay("/api/state",undefined,hostCookie)).playlist.length,72);
-  assert.equal(await appendCount(),beforeQueue+1,`the first held append must remain pending throughout saturation (${Math.round(performance.now()-saturationStarted)}ms)`);
-  await fixture("control?append=release");await until(async()=>await appendCount()===beforeQueue+65,"bounded queue drain",15000);
-  console.log("Rendered Host/Remote desktop + phone controls and bounded append queue: PASS");
+  const windowState=await playlistState();
+  assert.equal(windowState.playlist.length,73);
+  assert.ok(windowState.playlist.slice(0,4).every(item=>item.cache_status==="ready"));
+  assert.ok(windowState.playlist.slice(4).every(item=>item.cache_status!=="ready"));
+  assert.equal(await appendCount(),beforeQueue+1,`the first held append must remain pending throughout the burst (${Math.round(performance.now()-batchStarted)}ms)`);
+  assert.equal((await stats()).calls.at(-1).accepted,false);
+  await fixture("control?append=release");
+  await until(async()=>(await stats()).calls.at(-1).accepted,"held append completes");
+  assert.deepEqual((await appends()).slice(beforeQueue),[contribution(bvid)]);
+  console.log("Rendered Host/Remote desktop + phone controls and checked catalog contributions: PASS");
   const stableAppends=await appendCount();
-  // Cache progress continues independently after the saturated append queue.
+  // Cache progress continues independently after the request burst.
   // Compare every request field/order, excluding only its seven live progress fields.
   const cacheProgressFields=new Set(["cache_status","cache_progress","cache_activity_at","cache_download_current_bytes","cache_download_total_bytes","cache_download_tracks","cache_message"]);
   const requestSnapshot=playlist=>playlist.map(item=>Object.fromEntries(Object.entries(item).filter(([key])=>!cacheProgressFields.has(key))));

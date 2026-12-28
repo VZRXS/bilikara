@@ -173,6 +173,24 @@ fn tick(
         .iter()
         .chain(snapshot.playlist.iter())
         .collect();
+    content::schedule(
+        context,
+        &items,
+        &cookie,
+        policy.max_cache_items,
+        snapshot
+            .current_item
+            .as_ref()
+            .filter(|_| snapshot.current_item_started)
+            .map(|i| i.id.as_str()),
+    )?;
+    catalog_append::flush(&context.directory)?;
+    let eligible = |item: &PlaylistItem| {
+        !content::unchecked(item)
+            && item
+                .content_block()
+                .is_none_or(|reason| item.cache_status == "ready" && !reason.confirms_restriction())
+    };
     // Do not resubmit on every progress/status observation. Failure stays failed
     // until explicit retry, avoiding an unbounded Bilibili request loop.
     let fingerprint = format!(
@@ -182,8 +200,11 @@ fn tick(
             .iter()
             .map(|item| {
                 format!(
-                    "{}:{}:{}",
-                    item.id, item.item_incarnation_id, item.cache_status
+                    "{}:{}:{}:{}",
+                    item.id,
+                    item.item_incarnation_id,
+                    item.cache_status,
+                    eligible(item)
                 )
             })
             .collect::<Vec<_>>()
@@ -194,7 +215,10 @@ fn tick(
     }
     if usable || youtube_usable {
         let mut invalidated = false;
-        for item in items.iter().filter(|item| usable_for(item)) {
+        for item in items
+            .iter()
+            .filter(|item| eligible(item) && usable_for(item))
+        {
             let effective = effective_for(item);
             let ready = if item.cache_status == "ready" {
                 match job(context, item, &cookie, &policy, effective) {
@@ -256,7 +280,8 @@ fn tick(
     // downloader or decoder; both keep their window and retention slots but
     // are blocked, so nothing makes room for them. Items
     // resubmitted below (compatibility replacement) are unblocked again.
-    let blocked = |item: &PlaylistItem| item.cache_status == "failed" || !usable_for(item);
+    let blocked =
+        |item: &PlaylistItem| !eligible(item) || item.cache_status == "failed" || !usable_for(item);
     let plan_for = |unblocked: &[String]| {
         plan_cache_window(CachePlanRequest {
             items: items
@@ -303,10 +328,9 @@ fn tick(
     // reserved for re-entry, executor changes and decoder compatibility changes.
     let mut replaced = Vec::new();
     if context.desktop {
-        for item in items
-            .iter()
-            .filter(|item| usable_for(item) && plan.desired_ids.contains(&item.id))
-        {
+        for item in items.iter().filter(|item| {
+            eligible(item) && usable_for(item) && plan.desired_ids.contains(&item.id)
+        }) {
             let effective = effective_for(item);
             let replace = selections
                 .get(&item.id)
@@ -337,7 +361,8 @@ fn tick(
     let jobs = items
         .iter()
         .filter(|item| {
-            usable_for(item)
+            eligible(item)
+                && usable_for(item)
                 && (plan.desired_ids.contains(&item.id) || running.contains(&item.id))
                 && (item.cache_status != "failed" || replaced.contains(&item.id))
         })
@@ -375,7 +400,7 @@ fn tick(
         for item in items
             .iter()
             .take(policy.max_cache_items)
-            .filter(|item| !usable_for(item) && item.cache_status != "ready")
+            .filter(|item| eligible(item) && !usable_for(item) && item.cache_status != "ready")
         {
             if item.cache_status != "failed" || item.cache_message != message {
                 project_problem(item, &message, true)?;
@@ -592,6 +617,7 @@ pub(super) fn supplement(
     cookie: &str,
     page: u32,
 ) -> Result<(), ApiError> {
+    content::manual(context, item, cookie)?;
     let (policy, player, cast_avc) = with_app(|app| {
         Ok((
             app.native().cache_policy.clone(),
@@ -621,6 +647,7 @@ pub(super) fn retry(
     cookie: &str,
     force: bool,
 ) -> Result<(), ApiError> {
+    content::manual(context, item, cookie)?;
     let (policy, player, cast_avc) = with_app(|app| {
         let snapshot = app.native_core_snapshot()?;
         let policy = app.native().cache_policy.clone();
@@ -774,7 +801,7 @@ mod log_tests {
             app.open_artifact_lifetime(&context.cache_root).map_err(fixture_error)?;
             for index in 0..count {
                 let id = format!("song{index}");
-                let item = serde_json::from_value(json!({"id":id,"original_url":"https://example.test/song","resolved_url":"https://example.test/song","bvid":"BV1xx411c7mD","aid":1,"cid":index+1,"title":"Song","part_title":"P1","display_title":"Song","cover_url":"","embed_url":"","selected_pages":[1],"selected_cids":[index+1],"selected_durations":[120],"selected_parts":["P1"],"available_pages":[1],"available_cids":[index+1],"available_durations":[120],"available_parts":["P1"]})).map_err(fixture_error)?;
+                let item = serde_json::from_value(json!({"content":{"checked":true,"interactive":false,"code":null,"official_url":""},"id":id,"original_url":"https://example.test/song","resolved_url":"https://example.test/song","bvid":"BV1xx411c7mD","aid":1,"cid":index+1,"title":"Song","part_title":"P1","display_title":"Song","cover_url":"","embed_url":"","selected_pages":[1],"selected_cids":[index+1],"selected_durations":[120],"selected_parts":["P1"],"available_pages":[1],"available_cids":[index+1],"available_durations":[120],"available_parts":["P1"]})).map_err(fixture_error)?;
                 app.native_execute(AppStateRequest::AddItem { requester_user_id: None,
 schema_version:1,item,position:"tail".into(),requester_name:"Alice".into(),reset_av_delay:false,allow_repeat:true,now:2.0})?;
                 let item = app.native_core_snapshot()?.current_item.into_iter().chain(app.native_core_snapshot()?.playlist).find(|i| i.id == id).ok_or_else(|| fixture_error(&id))?;
@@ -790,6 +817,91 @@ schema_version:1,item,position:"tail".into(),requester_name:"Alice".into(),reset
             Ok(())
         }).unwrap();
         context
+    }
+
+    #[test]
+    fn content_gate_legacy_artifacts_and_history() {
+        use crate::app_state::{AppStateRequest, ContentCheck};
+        let _guard = crate::app_state::native_session::GLOBAL_APP_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let context = ready_fixture(4);
+        let before = with_app(|app| app.native_core_snapshot()).unwrap();
+        let all: Vec<_> = before.current_item.iter().chain(&before.playlist).collect();
+        with_app(|app| {
+            app.native_execute(AppStateRequest::MarkCurrentItemStarted {
+                schema_version: 1,
+                item_id: all[0].id.clone(),
+                now: 5.,
+            })?;
+            for (index, item) in all.iter().enumerate() {
+                let check = match index {
+                    0 | 1 => ContentCheck {
+                        checked: true,
+                        code: Some("content_paid".into()),
+                        ..Default::default()
+                    },
+                    2 => ContentCheck::default(),
+                    _ => ContentCheck {
+                        checked: true,
+                        ..Default::default()
+                    },
+                };
+                content::apply_check(app, item, check)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        maintenance::collect(&context.cache_root, false).unwrap();
+        let after = with_app(|app| app.native_core_snapshot()).unwrap();
+        assert_eq!(after.playlist.len(), 3);
+        assert_eq!(after.playlist[0].cache_status, "failed");
+        let rejected = &after.playlist[0];
+        assert_eq!(
+            retry(&context, rejected, "", true).unwrap_err().code,
+            "content_paid"
+        );
+        assert_eq!(
+            supplement(&context, rejected, "", 2).unwrap_err().code,
+            "content_paid"
+        );
+        assert_eq!(after.history, before.history);
+        for (index, item) in all.iter().enumerate() {
+            assert_eq!(
+                context.cache_root.join(&item.video_relative_path).exists(),
+                index != 1
+            );
+        }
+        with_app(|app| {
+            app.native_execute(AppStateRequest::RemoveItem {
+                schema_version: 1,
+                item_id: all[0].id.clone(),
+                expected_queue_version: None,
+                reset_av_delay: false,
+                now: 8.,
+            })?;
+            Ok(())
+        })
+        .unwrap();
+        maintenance::collect(&context.cache_root, false).unwrap();
+        assert!(
+            !context
+                .cache_root
+                .join(&all[0].video_relative_path)
+                .exists()
+        );
+        with_app(|app| {
+            app.native_retire_cache();
+            Ok(())
+        })
+        .unwrap();
+        maintenance::collect(&context.cache_root, false).unwrap();
+        with_app(|app| {
+            app.execute(AppStateRequest::Shutdown { schema_version: 1 });
+            Ok(())
+        })
+        .unwrap();
+        std::fs::remove_dir_all(context.directory).unwrap();
     }
 
     #[test]
@@ -860,7 +972,7 @@ schema_version:1,item,position:"tail".into(),requester_name:"Alice".into(),reset
     // again only after that cleanup.
     fn host_scenario(
         hook: impl Fn(&download_hook::Download<'_>) -> download_hook::Outcome + Send + Sync + 'static,
-        body: impl FnOnce(&HostContext),
+        body: impl FnOnce(&mut HostContext),
     ) {
         use crate::app_state::AppStateRequest;
         use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -870,8 +982,8 @@ schema_version:1,item,position:"tail".into(),requester_name:"Alice".into(),reset
         let global = crate::app_state::native_session::GLOBAL_APP_TEST_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let context = catch_unwind(|| ready_fixture(0));
-        let outcome = match &context {
+        let mut context = catch_unwind(|| ready_fixture(0));
+        let outcome = match &mut context {
             Ok(context) => {
                 let installed = download_hook::install(context.cache_root.clone(), hook);
                 let outcome = catch_unwind(AssertUnwindSafe(|| body(context)));
@@ -937,10 +1049,17 @@ schema_version:1,item,position:"tail".into(),requester_name:"Alice".into(),reset
     }
 
     fn add_host_items(items: &[(&str, u64)]) -> Result<(), ApiError> {
+        add_fixture_items(items, true)
+    }
+    fn add_fixture_items(items: &[(&str, u64)], checked: bool) -> Result<(), ApiError> {
         use crate::app_state::AppStateRequest;
         with_app(|app| {
             for (id, cid) in items {
-                let item = serde_json::from_value(json!({"id":id,"original_url":"https://example.test/song","resolved_url":"https://example.test/song","bvid":"BV1xx411c7mD","aid":1,"cid":cid,"title":"Song","part_title":"P1","display_title":"Song","cover_url":"","embed_url":"","selected_pages":[1],"selected_cids":[cid],"selected_durations":[120],"selected_parts":["P1"],"available_pages":[1],"available_cids":[cid],"available_durations":[120],"available_parts":["P1"]})).map_err(fixture_error)?;
+                let item = serde_json::from_value(json!({"content":{"checked":true,"interactive":false,"code":null,"official_url":""},"id":id,"original_url":"https://example.test/song","resolved_url":"https://example.test/song","bvid":"BV1xx411c7mD","aid":1,"cid":cid,"title":"Song","part_title":"P1","display_title":"Song","cover_url":"","embed_url":"","selected_pages":[1],"selected_cids":[cid],"selected_durations":[120],"selected_parts":["P1"],"available_pages":[1],"available_cids":[cid],"available_durations":[120],"available_parts":["P1"]})).map_err(fixture_error)?;
+                let mut item: PlaylistItem = item;
+                if !checked {
+                    item.content = None;
+                }
                 app.native_execute(AppStateRequest::AddItem {
                     requester_user_id: None,
                     schema_version: 1,
@@ -970,6 +1089,677 @@ schema_version:1,item,position:"tail".into(),requester_name:"Alice".into(),reset
 
     fn fixture_error(error: impl std::fmt::Debug) -> ApiError {
         ApiError::new(500, "fixture", format!("{error:?}"))
+    }
+
+    fn pump_until(
+        context: &HostContext,
+        id: &str,
+        done: impl Fn(&PlaylistItem) -> bool,
+    ) -> PlaylistItem {
+        let mut selections = HashMap::new();
+        let mut fingerprint = String::new();
+        for _ in 0..200 {
+            tick(context, &mut fingerprint, &mut selections).unwrap();
+            let item = host_item(id).unwrap();
+            if done(&item) {
+                return item;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let item = host_item(id).unwrap();
+        panic!("{}: {}", item.cache_status, item.cache_message);
+    }
+
+    #[test]
+    fn content_gate_review_force_failure_can_really_download_again() {
+        use download_hook::Outcome;
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        host_scenario(
+            move |download| match calls.fetch_add(1, Ordering::Relaxed) {
+                0 => Outcome::Ready,
+                1 => Outcome::Rejected("content_youtube_restricted"),
+                _ => {
+                    std::thread::sleep(Duration::from_millis(50));
+                    if download.cancel.load(Ordering::Acquire) {
+                        Outcome::Cancelled
+                    } else {
+                        Outcome::Ready
+                    }
+                }
+            },
+            |context| {
+                add_host_items(&[("force", 11)]).unwrap();
+                execute_cache_runtime(CacheRuntimeCommand::Start {}).unwrap();
+                let ready = pump_until(context, "force", |item| item.cache_status == "ready");
+                retry(context, &ready, "", true).unwrap();
+                assert!(host_item("force").unwrap().artifact_set_id.is_empty());
+                let failed = pump_until(context, "force", |item| item.cache_status == "failed");
+                assert_eq!(
+                    failed.content_block().unwrap().code(),
+                    "content_youtube_restricted"
+                );
+                retry(context, &failed, "", false).unwrap();
+                let recovered = pump_until(context, "force", |item| item.cache_status == "ready");
+                assert_ne!(ready.artifact_set_id, recovered.artifact_set_id);
+                assert!(recovered.content_block().is_none());
+            },
+        );
+    }
+
+    #[test]
+    fn content_gate_review_cached_song_survives_transient_failures_and_restarts() {
+        use crate::app_state::AppStateRequest;
+        use download_hook::Outcome;
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        host_scenario(
+            move |_| match calls.fetch_add(1, Ordering::Relaxed) {
+                1 => Outcome::Rejected("network"),
+                2 => Outcome::Rejected("risk_control"),
+                4 => Outcome::Rejected("content_no_media"),
+                5 => Outcome::Rejected("network"),
+                3 => Outcome::Rejected(
+                    bilikara_rust::content_gate::playback(true, Some(180.), [30.])
+                        .unwrap_err()
+                        .code(),
+                ),
+                _ => Outcome::Ready,
+            },
+            |context| {
+                context.desktop = true;
+                add_host_items(&[("song", 11)]).unwrap();
+                execute_cache_runtime(CacheRuntimeCommand::Start {}).unwrap();
+                let ready = pump_until(context, "song", |item| item.cache_status == "ready");
+                let check = || {
+                    let item = host_item("song").unwrap();
+                    assert_eq!(item.cache_status, "ready", "{}", item.cache_message);
+                    assert_eq!(item.artifact_set_id, ready.artifact_set_id);
+                    assert_eq!(
+                        std::fs::read(context.cache_root.join(&item.video_relative_path)).unwrap(),
+                        b"hook video"
+                    );
+                    assert_eq!(
+                        std::fs::read(
+                            context
+                                .cache_root
+                                .join(&item.artifact_relative_directory)
+                                .join("audio-p1.m4a")
+                        )
+                        .unwrap(),
+                        b"hook audio"
+                    );
+                };
+                for reason in ["network", "risk_control", "content_duration_mismatch"] {
+                    let spec = with_app(|app| {
+                        let policy = app.native().cache_policy.clone();
+                        let selection =
+                            MediaSelection::new(&policy, &app.native().player_media, true);
+                        job(context, &ready, "", &policy, &selection)
+                    })
+                    .unwrap();
+                    execute_cache_runtime(CacheRuntimeCommand::Retry {
+                        job: spec,
+                        urgent: false,
+                    })
+                    .unwrap();
+                    pump_until(context, "song", |item| {
+                        item.cache_message.contains(reason) || item.cache_status == "failed"
+                    });
+                    check();
+                }
+                let mut selections = HashMap::new();
+                let mut fingerprint = String::new();
+                tick(context, &mut fingerprint, &mut selections).unwrap();
+                for decoder in [false, true] {
+                    with_app(|app| {
+                        if decoder {
+                            app.native().player_media.avc_quality_cap = "360P 流畅".into();
+                        } else {
+                            app.native().cache_policy.video_quality = "720P 高清".into();
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
+                    tick(context, &mut fingerprint, &mut selections).unwrap();
+                    if decoder {
+                        pump_until(context, "song", |item| {
+                            item.cache_message == "content_no_media"
+                        });
+                    }
+                    check();
+                }
+                execute_cache_runtime(CacheRuntimeCommand::Shutdown {}).unwrap();
+                let song = host_item("song").unwrap();
+                let seed = serde_json::from_value(json!({
+                    "current_item":song,"session_users":["Alice"],
+                    "session_started_at":1,"session_played_file":"test.json","updated_at":1
+                }))
+                .unwrap();
+                let seed = crate::app_state::prepare_import(seed).unwrap();
+                with_app(|app| {
+                    app.native_retire_cache();
+                    Ok(())
+                })
+                .unwrap();
+                super::super::maintenance::collect(&context.cache_root, false).unwrap();
+                with_app(|app| {
+                    app.execute(AppStateRequest::Shutdown { schema_version: 1 });
+                    app.native_execute(AppStateRequest::Initialize {
+                        schema_version: 1,
+                        state: Box::new(seed),
+                    })?;
+                    app.open_artifact_lifetime(&context.cache_root)
+                        .map_err(fixture_error)?;
+                    Ok(())
+                })
+                .unwrap();
+                let restored = host_item("song").unwrap();
+                assert_eq!(restored.selected_pages, ready.selected_pages);
+                assert_eq!(restored.cache_status, "pending");
+                assert!(
+                    restored.content_block().is_none() && restored.video_relative_path.is_empty()
+                );
+                execute_cache_runtime(CacheRuntimeCommand::Start {}).unwrap();
+                let offline = pump_until(context, "song", |item| item.cache_status == "failed");
+                assert!(offline.content_block().is_none());
+                assert!(offline.cache_message.contains("network"));
+                retry(context, &offline, "", false).unwrap();
+                let new = pump_until(context, "song", |item| item.cache_status == "ready");
+                assert_ne!(new.artifact_set_id, ready.artifact_set_id);
+                assert!(context.cache_root.join(new.video_relative_path).is_file());
+            },
+        );
+    }
+
+    #[test]
+    fn content_gate_recheck_flush_keeps_uncertain_failures_until_retry() {
+        host_scenario(
+            |_| download_hook::Outcome::Ready,
+            |context| {
+                add_host_items(&[("retry", 11), ("blocked", 12)]).unwrap();
+                execute_cache_runtime(CacheRuntimeCommand::Start {}).unwrap();
+                for (id, code) in [
+                    ("retry", "content_duration_mismatch"),
+                    ("blocked", "content_paid"),
+                ] {
+                    let item = host_item(id).unwrap();
+                    with_app(|app| {
+                        app.native().upload.permit.store(false, Ordering::Release);
+                        catalog_append::defer(app, id)?;
+                        content::apply_check(
+                            app,
+                            &item,
+                            crate::app_state::ContentCheck {
+                                checked: true,
+                                code: Some(code.into()),
+                                ..Default::default()
+                            },
+                        )
+                    })
+                    .unwrap();
+                }
+                catalog_append::flush(&context.directory).unwrap();
+                let pending = || with_app(|app| Ok(app.native().pending_appends.clone())).unwrap();
+                let item = host_item("retry").unwrap();
+                assert_eq!(
+                    pending(),
+                    [item.item_incarnation_id.clone()].into_iter().collect()
+                );
+                retry(context, &item, "", false).unwrap();
+                pump_until(context, "retry", |i| i.cache_status == "ready");
+                catalog_append::flush(&context.directory).unwrap();
+                assert!(pending().is_empty());
+            },
+        );
+    }
+
+    #[test]
+    fn content_gate_recheck_unavailable_waits_for_manual_retry() {
+        host_scenario(
+            |_| download_hook::Outcome::Ready,
+            |context| {
+                add_fixture_items(&[("gone", 11)], false).unwrap();
+                execute_cache_runtime(CacheRuntimeCommand::Start {}).unwrap();
+                with_app(|app| {
+                    app.native().lookup_fixture = Some(|| {
+                        let deleted = crate::bilibili_service::ensure_api_success(
+                            &json!({"code":-404,"message":"啥都木有","ttl":1}),
+                            "lookup",
+                        )
+                        .unwrap_err();
+                        Err(crate::native_video::network_error(deleted))
+                    });
+                    Ok(())
+                })
+                .unwrap();
+                tick_lookups(context, 2);
+                let item = host_item("gone").unwrap();
+                assert_eq!(item.cache_status, "failed");
+                assert_eq!(item.cache_message, "video_unavailable");
+                assert!(item.content_block().is_none());
+                with_app(|app| {
+                    assert!(app.native().content_retries.is_empty());
+                    app.native().lookup_fixture = Some(|| {
+                        Ok(crate::app_state::ContentCheck {
+                            checked: true,
+                            ..Default::default()
+                        })
+                    });
+                    Ok(())
+                })
+                .unwrap();
+                tick_lookups(context, 3);
+                assert!(content::unchecked(&host_item("gone").unwrap()));
+                retry(context, &item, "", false).unwrap();
+                let ready = pump_until(context, "gone", |i| i.cache_status == "ready");
+                assert_ne!(ready.cache_message, "video_unavailable");
+            },
+        );
+    }
+
+    #[test]
+    fn content_gate_recheck_unavailable_preserves_ready_artifacts() {
+        use crate::app_state::{AppStateRequest, PlaylistItemPatch};
+        host_scenario(
+            |_| download_hook::Outcome::Ready,
+            |context| {
+                add_host_items(&[("ready", 11)]).unwrap();
+                execute_cache_runtime(CacheRuntimeCommand::Start {}).unwrap();
+                let ready = pump_until(context, "ready", |i| i.cache_status == "ready");
+                with_app(|app| {
+                    app.native_execute(AppStateRequest::UpdateItem {
+                        schema_version: 1,
+                        item_id: ready.id.clone(),
+                        persist_backup: true,
+                        now: now(),
+                        changes: PlaylistItemPatch {
+                            content: Some(Default::default()),
+                            ..Default::default()
+                        },
+                    })?;
+                    app.native().lookup_fixture = Some(|| Err(offline("unavailable")));
+                    Ok(())
+                })
+                .unwrap();
+                tick_lookups(context, 2);
+                let item = host_item("ready").unwrap();
+                assert_eq!(item.cache_status, "ready");
+                assert_eq!(item.cache_message, "video_unavailable");
+                assert_eq!(item.artifact_set_id, ready.artifact_set_id);
+                assert_eq!(
+                    std::fs::read(context.cache_root.join(&item.video_relative_path)).unwrap(),
+                    b"hook video"
+                );
+                assert!(item.content_block().is_none());
+                let error = retry(context, &item, "", true).unwrap_err();
+                assert_eq!(error.status, 400);
+                assert_eq!(error.code, "video_unavailable");
+                assert_eq!(
+                    host_item("ready").unwrap().artifact_set_id,
+                    ready.artifact_set_id
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn content_gate_recheck_temporary_lookup_failure_is_visible() {
+        host_scenario(
+            |_| download_hook::Outcome::Ready,
+            |context| {
+                add_fixture_items(&[("offline", 11)], false).unwrap();
+                execute_cache_runtime(CacheRuntimeCommand::Start {}).unwrap();
+                with_app(|app| {
+                    app.native().lookup_fixture = Some(|| Err(offline("network")));
+                    Ok(())
+                })
+                .unwrap();
+                tick_lookups(context, 2);
+                let item = host_item("offline").unwrap();
+                assert_eq!(item.cache_status, "pending");
+                assert_eq!(item.cache_message, "video_check_deferred");
+                assert!(item.content_block().is_none());
+                let error = retry(context, &item, "", false).unwrap_err();
+                assert_eq!(error.status, 503);
+                assert_eq!(error.code, "video_check_deferred");
+            },
+        );
+    }
+
+    #[test]
+    fn content_gate_review_flush_waits_for_ready() {
+        host_scenario(
+            |_| download_hook::Outcome::Ready,
+            |context| {
+                add_host_items(&[("song", 11)]).unwrap();
+                with_app(|app| {
+                    catalog_append::defer(app, "song")?;
+                    // A mutated flush must not be able to reach a real transport.
+                    app.native().upload.permit.store(false, Ordering::Release);
+                    Ok(())
+                })
+                .unwrap();
+                catalog_append::flush(&context.directory).unwrap();
+                let pending = || with_app(|app| Ok(app.native().pending_appends.len())).unwrap();
+                assert_eq!(pending(), 1);
+                execute_cache_runtime(CacheRuntimeCommand::Start {}).unwrap();
+                pump_until(context, "song", |item| item.cache_status == "ready");
+                assert_eq!(pending(), 0);
+            },
+        );
+    }
+
+    fn offline(code: &str) -> crate::native_video::NativeVideoError {
+        crate::native_video::NativeVideoError {
+            code: code.into(),
+            message: "offline".into(),
+            binding: None,
+            official_url: None,
+            missing_bvid: None,
+        }
+    }
+    fn tick_lookups(context: &HostContext, rounds: usize) {
+        let mut selections = HashMap::new();
+        let mut fingerprint = String::new();
+        for _ in 0..rounds {
+            tick(context, &mut fingerprint, &mut selections).unwrap();
+            for worker in context.workers.lock().unwrap().drain(..) {
+                worker.join().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn content_gate_review_risk_stops_batch_and_unchecked_never_downloads() {
+        use std::sync::atomic::AtomicUsize;
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        let transfers = Arc::new(AtomicUsize::new(0));
+        let count = transfers.clone();
+        host_scenario(
+            move |_| {
+                count.fetch_add(1, Ordering::Relaxed);
+                download_hook::Outcome::Ready
+            },
+            |context| {
+                add_fixture_items(&[("a", 1), ("b", 2), ("c", 3)], false).unwrap();
+                with_app(|app| {
+                    app.native().lookup_fixture = Some(|| {
+                        CALLS.fetch_add(1, Ordering::Relaxed);
+                        Err(offline("risk_control"))
+                    });
+                    Ok(())
+                })
+                .unwrap();
+                execute_cache_runtime(CacheRuntimeCommand::Start {}).unwrap();
+                tick_lookups(context, 6);
+                assert_eq!(transfers.load(Ordering::Relaxed), 0);
+                assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+            },
+        );
+    }
+
+    #[test]
+    fn content_gate_review_retry_survives_host_sync() {
+        use crate::cache_runtime::download_hook::Outcome;
+        host_scenario(
+            |download| {
+                std::thread::sleep(Duration::from_millis(50));
+                if download.cancel.load(Ordering::Acquire) {
+                    Outcome::Cancelled
+                } else {
+                    Outcome::Ready
+                }
+            },
+            |context| {
+                add_host_items(&[("retry", 11)]).unwrap();
+                execute_cache_runtime(CacheRuntimeCommand::Start {}).unwrap();
+                let item = host_item("retry").unwrap();
+                with_app(|app| {
+                    content::apply_check(
+                        app,
+                        &item,
+                        crate::app_state::ContentCheck {
+                            checked: true,
+                            code: Some("content_no_media".into()),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .unwrap();
+                retry(context, &host_item("retry").unwrap(), "", false).unwrap();
+                let item = pump_until(context, "retry", |item| item.cache_status == "ready");
+                assert!(item.content_block().is_none());
+            },
+        );
+    }
+
+    #[test]
+    fn content_gate_review_season_diagnostic_is_not_a_block() {
+        host_scenario(
+            |_| download_hook::Outcome::Ready,
+            |_| {
+                let check = crate::native_video::check_metadata(
+                    &json!({"is_chargeable_season":true,"is_upower_exclusive":false,"rights":{"pay":0}}),
+                );
+                assert!(check.checked && check.code.is_none());
+                assert!(
+                    with_app(|app| Ok(app.native_diagnostics()))
+                        .unwrap()
+                        .to_string()
+                        .contains("is_chargeable_season")
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn content_gate_waiting_song_never_inherits_another_refusal() {
+        fn wait_until(ready: impl Fn() -> bool) {
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while !ready() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "lookup synchronization timed out"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        host_scenario(
+            |_| download_hook::Outcome::Ready,
+            |context| {
+                add_fixture_items(&[("paid", 1), ("normal", 2)], false).unwrap();
+                let paid = host_item("paid").unwrap();
+                let normal = host_item("normal").unwrap();
+                with_app(|app| {
+                    app.native().content_pause =
+                        Some(std::time::Instant::now() + Duration::from_secs(60));
+                    app.native().lookup_fixture = Some(|| {
+                        let id = host_item("paid").unwrap().item_incarnation_id;
+                        let paid =
+                            with_app(|app| Ok(app.native().content_checking.as_ref() == Some(&id)))
+                                .unwrap();
+                        if paid {
+                            wait_until(|| {
+                                with_app(|app| Ok(!app.native().content_waiters.is_empty()))
+                                    .unwrap()
+                            });
+                        }
+                        Ok(crate::app_state::ContentCheck {
+                            checked: true,
+                            code: paid.then(|| "content_paid".into()),
+                            ..Default::default()
+                        })
+                    });
+                    Ok(())
+                })
+                .unwrap();
+                let context: &HostContext = context;
+                std::thread::scope(|scope| {
+                    let first = scope.spawn(|| content::manual(context, &paid, ""));
+                    wait_until(|| {
+                        with_app(|app| Ok(app.native().content_checking.is_some())).unwrap()
+                    });
+                    let second = content::manual(context, &normal, "");
+                    let error = first.join().unwrap().unwrap_err();
+                    assert_eq!(error.code, "content_paid");
+                    assert!(
+                        error.extra["official_url"]
+                            .as_str()
+                            .is_some_and(|s| !s.is_empty())
+                    );
+                    second.unwrap();
+                });
+                let normal = host_item("normal").unwrap();
+                assert!(!content::unchecked(&normal));
+                assert!(normal.content_block().is_none());
+            },
+        );
+    }
+
+    #[test]
+    fn content_gate_review_manual_retry_joins_lookup() {
+        use std::sync::atomic::AtomicUsize;
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn await_join() {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while with_app(|app| Ok(app.native().content_waiters.is_empty())).unwrap() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "manual retry did not join the active check"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        host_scenario(
+            |_| download_hook::Outcome::Ready,
+            |context| {
+                add_fixture_items(&[("joining", 11)], false).unwrap();
+                execute_cache_runtime(CacheRuntimeCommand::Start {}).unwrap();
+                with_app(|app| {
+                    app.native().lookup_fixture = Some(|| {
+                        await_join();
+                        Ok(crate::app_state::ContentCheck {
+                            checked: true,
+                            ..Default::default()
+                        })
+                    });
+                    Ok(())
+                })
+                .unwrap();
+                let item = host_item("joining").unwrap();
+                tick(context, &mut String::new(), &mut HashMap::new()).unwrap();
+                let outcome = retry(context, &item, "", false);
+                for worker in context.workers.lock().unwrap().drain(..) {
+                    worker.join().unwrap();
+                }
+                outcome.unwrap();
+                pump_until(context, "joining", |item| item.cache_status == "ready");
+                assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+
+                add_fixture_items(&[("refused", 12)], false).unwrap();
+                with_app(|app| {
+                    app.native().lookup_fixture = Some(|| {
+                        await_join();
+                        Ok(crate::app_state::ContentCheck {
+                            checked: true,
+                            code: Some("content_paid".into()),
+                            ..Default::default()
+                        })
+                    });
+                    Ok(())
+                })
+                .unwrap();
+                let item = host_item("refused").unwrap();
+                tick(context, &mut String::new(), &mut HashMap::new()).unwrap();
+                let refused = retry(context, &item, "", false).unwrap_err();
+                for worker in context.workers.lock().unwrap().drain(..) {
+                    worker.join().unwrap();
+                }
+                assert_eq!(refused.code, "content_paid");
+                assert_eq!(host_item("refused").unwrap().cache_status, "failed");
+                assert_eq!(CALLS.load(Ordering::Relaxed), 2);
+            },
+        );
+    }
+
+    #[test]
+    fn content_gate_review_window_bounds_offline_lookups() {
+        use std::sync::atomic::AtomicUsize;
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        host_scenario(
+            |_| download_hook::Outcome::Ready,
+            |context| {
+                let ids: Vec<_> = (1..=20).map(|n| n.to_string()).collect();
+                add_fixture_items(
+                    &ids.iter()
+                        .map(|id| (id.as_str(), id.parse().unwrap()))
+                        .collect::<Vec<_>>(),
+                    false,
+                )
+                .unwrap();
+                with_app(|app| {
+                    app.native().cache_policy.max_cache_items = 3;
+                    app.native().lookup_fixture = Some(|| {
+                        CALLS.fetch_add(1, Ordering::Relaxed);
+                        Err(offline("network"))
+                    });
+                    Ok(())
+                })
+                .unwrap();
+                execute_cache_runtime(CacheRuntimeCommand::Start {}).unwrap();
+                tick_lookups(context, 21);
+                assert_eq!(CALLS.load(Ordering::Relaxed), 3);
+                assert!(host_item("4").unwrap().content.is_none());
+                assert_eq!(host_item("1").unwrap().cache_status, "pending");
+                with_app(|app| {
+                    for id in ["1", "2", "3"] {
+                        app.native_execute(crate::app_state::AppStateRequest::RemoveItem {
+                            schema_version: 1,
+                            item_id: id.into(),
+                            expected_queue_version: None,
+                            reset_av_delay: false,
+                            now: 8.,
+                        })?;
+                    }
+                    assert_eq!(app.native_core_snapshot()?.current_item.unwrap().id, "4");
+                    Ok(())
+                })
+                .unwrap();
+                tick_lookups(context, 4);
+                assert_eq!(CALLS.load(Ordering::Relaxed), 6);
+                assert_eq!(host_item("4").unwrap().cache_status, "pending");
+                with_app(|app| {
+                    app.native().lookup_fixture = Some(|| {
+                        Ok(crate::app_state::ContentCheck {
+                            checked: true,
+                            ..Default::default()
+                        })
+                    });
+                    Ok(())
+                })
+                .unwrap();
+                with_app(|app| {
+                    let retries = &mut app.native().content_retries;
+                    assert_eq!(retries.len(), 3);
+                    for (due, delay) in retries.values_mut() {
+                        assert_eq!(*delay, crate::cache_runtime::TRACK_RETRY_DELAY);
+                        *due = std::time::Instant::now();
+                    }
+                    Ok(())
+                })
+                .unwrap();
+                tick_lookups(context, 4);
+                pump_until(context, "4", |i| i.cache_status == "ready");
+                assert!(host_item("7").unwrap().content.is_none());
+                with_app(|app| {
+                    app.native().cache_policy.max_cache_items = 4;
+                    Ok(())
+                })
+                .unwrap();
+                tick_lookups(context, 2);
+                pump_until(context, "7", |i| i.cache_status == "ready");
+            },
+        );
     }
 
     struct Attempt {

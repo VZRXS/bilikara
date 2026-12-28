@@ -254,14 +254,24 @@ pub(super) fn read(
         "/api/gatcha/candidate" => {
             let config = saved_pool(&context.directory, &key)?;
             let scope = config["scope"].as_str().unwrap_or("pool");
-            if scope != "pool" {
-                return crate::shared_catalog::gatcha::draw(scope)
-                    .map_err(|e| ApiError::new(e.status_code, &e.kind, e.message));
-            }
-            GatchaOperation::Candidate {
-                cookie_available: with_app(|app| Ok(!app.native().cookie.is_empty()))?,
-                pool_config: Some(config),
-            }
+            let cookie_available = with_app(|app| Ok(!app.native().cookie.is_empty()))?;
+            return content::draw(
+                || {
+                    if scope != "pool" {
+                        crate::shared_catalog::gatcha::draw(scope)
+                            .map_err(|e| ApiError::new(e.status_code, &e.kind, e.message))
+                    } else {
+                        execute(
+                            &context.directory,
+                            GatchaOperation::Candidate {
+                                cookie_available,
+                                pool_config: Some(config.clone()),
+                            },
+                        )
+                    }
+                },
+                content::candidate_check,
+            );
         }
         _ => return Err(ApiError::new(404, "not_found", "未知曲库操作")),
     };
@@ -1107,6 +1117,7 @@ pub(super) fn write(
     )?;
     lease.stop = Some(context.stop.clone());
     let control = lease.control(context);
+    let permit = catalog_append::permit();
     let operation = network_operation(path, body, &cookie)?;
     let mut result = crate::gatcha_repository::execute_gatcha_controlled(
         &GatchaRepositoryRequest {
@@ -1125,6 +1136,7 @@ pub(super) fn write(
             &context.directory,
             value,
             path == "/api/gatcha/favlist",
+            permit,
             &control,
         )
     {

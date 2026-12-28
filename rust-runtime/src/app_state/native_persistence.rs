@@ -7,12 +7,23 @@ use super::*;
 use crate::native_host_storage::{Mode, NativeHostStorage, NativeStorageError};
 
 fn restart_item(item: &mut PlaylistItem) {
+    if item.content.as_ref().is_some_and(|c| !c.checked) {
+        item.content = None;
+    }
+    if let Some(check) = &mut item.content {
+        // Imported snapshots cannot choose the external site offered by the UI.
+        check.official_url = item
+            .media_source
+            .canonical_url()
+            .unwrap_or_else(|| crate::native_video::official_video(&item.bvid, item.aid));
+    }
     item.item_incarnation_id.clear();
     clear_committed_artifact(item, true);
     item.cache_status = default_cache_status();
     item.cache_progress = 0.0;
     item.cache_activity_at = 0.0;
     item.cache_message = default_cache_message();
+    item.restore_content_failure();
 }
 
 fn restart_seed(seed: &mut AppStateSeed) {
@@ -941,6 +952,40 @@ mod tests {
         assert_eq!((error.status, error.code.as_str()), (403, "forbidden"));
     }
 
+    #[cfg(feature = "native-host")]
+    #[test]
+    fn content_gate_import_and_continue_preserve_pending_checks() {
+        let directory = TestDirectory::new();
+        let mut initial = seed();
+        initial.current_item = Some(item("old"));
+        let mut denied = item("blocked");
+        denied.content = Some(ContentCheck {
+            checked: true,
+            code: Some("content_paid".into()),
+            ..Default::default()
+        });
+        initial.playlist = vec![denied];
+        let imported = prepare_import(initial).unwrap();
+        assert!(imported.current_item.as_ref().unwrap().content.is_none());
+        let mut first = AppState::default();
+        snapshot(first.initialize_native(&directory.0, imported));
+        drop(first);
+        let mut second = AppState::default();
+        snapshot(second.initialize_native(&directory.0, seed()));
+        let continued = resolve_session(&mut second, true);
+        assert!(continued.current_item.unwrap().content.is_none());
+        assert_eq!(continued.playlist[0].cache_status, "failed");
+        assert_eq!(continued.playlist[0].cache_message, "content_paid");
+        assert!(
+            continued.playlist[0]
+                .content
+                .as_ref()
+                .unwrap()
+                .official_url
+                .starts_with("https://www.bilibili.com/video/")
+        );
+    }
+
     fn resolve_session(state: &mut AppState, continue_previous: bool) -> AppSnapshot {
         snapshot(state.execute(AppStateRequest::ResolveNativeSession {
             schema_version: 1,
@@ -1273,6 +1318,34 @@ mod tests {
             }
         }
         serde_json::from_value(state).unwrap()
+    }
+
+    #[test]
+    fn content_gate_review_restart_only_preserves_explicit_refusals() {
+        for code in [
+            "content_no_media",
+            "content_youtube_restricted",
+            "content_duration_mismatch",
+            "content_preview",
+        ] {
+            let mut song = item("queued");
+            song.content = Some(ContentCheck {
+                checked: true,
+                code: Some(code.into()),
+                ..Default::default()
+            });
+            restart_item(&mut song);
+            let confirmed = code == "content_preview";
+            assert_eq!(
+                song.cache_status,
+                if confirmed { "failed" } else { "pending" },
+                "{code}"
+            );
+            assert_eq!(
+                song.content.unwrap().code.as_deref(),
+                confirmed.then_some(code)
+            );
+        }
     }
 
     #[test]

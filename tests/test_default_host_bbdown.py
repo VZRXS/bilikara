@@ -111,7 +111,8 @@ class DefaultHostBBDownTest(unittest.TestCase):
         item.selected_pages = list(pages)
         item.selected_cids = [456 + page for page in pages]
         item.selected_parts = ["off vocal" if p == 2 else "main track" for p in pages]
-        item.selected_durations = [999] * len(pages)
+        # The clips' real length: media shorter than its page is refused.
+        item.selected_durations = [2] * len(pages)
         item.available_pages = [1, 2]
         item.available_cids = [457, 458]
         item.video_page = pages[0]

@@ -5,8 +5,9 @@
 //! Shared desktop/native metadata I/O and adaptation to the canonical Rust page-binding
 //! policy. No downloader subprocess, Python rule mirror, or client-supplied
 //! arbitrary network destination is fetched. Short-link hops are allowlisted.
-use crate::app_state::PlaylistItem;
+use crate::app_state::{ContentCheck, PlaylistItem};
 use crate::bilibili_service::BilibiliHttpClient;
+use bilikara_rust::content_gate::{self, Block, VideoFacts};
 use bilikara_rust::{
     AudioBindingMode, AudioBindingRequest, AudioBindingResult, AudioPageDescriptor,
     DefaultAudioTrack, decide_audio_binding,
@@ -72,6 +73,8 @@ pub struct NativeVideoError {
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub binding: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub official_url: Option<Box<str>>,
     #[serde(skip)]
     pub missing_bvid: Option<String>,
 }
@@ -82,6 +85,7 @@ impl NativeVideoError {
             message: message.into(),
             binding: None,
             missing_bvid: None,
+            official_url: None,
         }
     }
 }
@@ -190,6 +194,155 @@ fn owner_url(mid: i64) -> String {
         String::new()
     }
 }
+pub(crate) fn flag(value: &Value) -> Option<bool> {
+    match value {
+        Value::Bool(v) => Some(*v),
+        Value::Number(n) => match n.as_i64() {
+            Some(0) => Some(false),
+            Some(1) => Some(true),
+            _ => None,
+        },
+        Value::String(s) => match s.as_str() {
+            "1" | "true" => Some(true),
+            "0" | "false" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+pub(crate) fn restriction(data: &Value) -> Result<(), Block> {
+    let rights = &data["rights"];
+    let marked = |name: &str| flag(&data[name]) == Some(true) || flag(&rights[name]) == Some(true);
+    let redirect = data["redirect_url"].as_str().unwrap_or_default();
+    // Most submissions have no redirect. Only an official destination can
+    // identify a series or a course, never a matching path on another site.
+    let url = (!redirect.is_empty())
+        .then(|| {
+            url::Url::parse("https://www.bilibili.com/")
+                .unwrap()
+                .join(redirect)
+                .ok()
+        })
+        .flatten()
+        .filter(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && matches!(
+                    url.host_str(),
+                    Some("www.bilibili.com" | "bilibili.com" | "m.bilibili.com")
+                )
+        });
+    content_gate::metadata(VideoFacts {
+        redirect_path: url.as_ref().map_or("", url::Url::path),
+        lesson: marked("is_lesson_video"),
+        supporters: marked("is_upower_exclusive") || marked("is_charging_arc"),
+        paid: ["pay", "ugc_pay", "arc_pay"].into_iter().any(marked),
+        vip: ["is_vip_only", "vip_only", "is_vip_exclusive"]
+            .into_iter()
+            .any(marked),
+        preview: ["is_preview", "isPreview", "is_trial", "isTrial"]
+            .into_iter()
+            .any(marked),
+    })
+}
+
+pub(crate) fn official_video(bvid: &str, aid: i64) -> String {
+    let id = if bvid.starts_with("BV") && bvid.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        bvid.to_owned()
+    } else {
+        format!("av{aid}")
+    };
+    format!("https://www.bilibili.com/video/{id}")
+}
+
+pub(crate) fn check_metadata(data: &Value) -> ContentCheck {
+    let code = restriction(data).err().map(|b| b.code().to_owned());
+    #[cfg(feature = "native-host")]
+    if let Some(reason) = &code {
+        let _ = crate::app_state::native_session::with_app(|app| {
+            crate::native_host::content::remember(app, &text(&data["bvid"]), reason);
+            Ok(())
+        });
+    }
+    #[cfg(feature = "native-host")]
+    if flag(&data["is_chargeable_season"]) == Some(true) {
+        let _ = crate::app_state::native_session::with_app(|app| {
+            app.native_diagnostic(
+                &json!({"event":"content-field-observed","phase":"metadata","kind":"is_chargeable_season"}),
+                crate::native_host::now(),
+            );
+            Ok(())
+        });
+    }
+    #[cfg(feature = "native-host")]
+    if flag(&data["is_upower_exclusive"]).is_none() || flag(&data["rights"]["pay"]).is_none() {
+        let _ = crate::app_state::native_session::with_app(|app| {
+            app.native_diagnostic(
+                &json!({"event":"content-fields-missing","phase":"metadata"}),
+                crate::native_host::now(),
+            );
+            Ok(())
+        });
+    }
+    ContentCheck {
+        checked: true,
+        interactive: flag(&data["rights"]["is_stein_gate"]) == Some(true),
+        code,
+        official_url: official_video(
+            &text(&data["bvid"]),
+            integer(&data["aid"]).unwrap_or_default(),
+        ),
+    }
+}
+
+#[cfg(feature = "native-host")]
+pub(crate) fn lookup_check(
+    bvid: &str,
+    aid: i64,
+    cookie: &str,
+) -> Result<ContentCheck, NativeVideoError> {
+    let client =
+        BilibiliHttpClient::for_video(cookie, USER_AGENT, "https://www.bilibili.com/", 5000)
+            .map_err(network_error)?;
+    lookup_check_with(bvid, aid, |url| {
+        client.get_video_json(url).map_err(network_error)
+    })
+}
+
+#[cfg(feature = "native-host")]
+fn lookup_check_with(
+    bvid: &str,
+    aid: i64,
+    fetch: impl FnOnce(&str) -> Result<Value, NativeVideoError>,
+) -> Result<ContentCheck, NativeVideoError> {
+    let url = if !bvid.is_empty() {
+        format!(
+            "{VIEW_ENDPOINT}?bvid={}",
+            url::form_urlencoded::byte_serialize(bvid.as_bytes()).collect::<String>()
+        )
+    } else if aid > 0 {
+        format!("{VIEW_ENDPOINT}?aid={aid}")
+    } else {
+        return Err(NativeVideoError::invalid("视频编号缺失"));
+    };
+    let payload = fetch(&url)?;
+    if payload["data"].get("v_voucher").is_some() {
+        return Err(NativeVideoError {
+            code: "risk_control".into(),
+            ..NativeVideoError::invalid("B 站暂时限制请求，请稍后重试")
+        });
+    }
+    let matches = if bvid.is_empty() {
+        integer(&payload["data"]["aid"]) == Some(aid)
+    } else {
+        payload["data"]["bvid"] == bvid
+    };
+    if payload["code"] != 0 || !matches {
+        return Err(NativeVideoError::invalid("视频信息不完整"));
+    }
+    Ok(check_metadata(&payload["data"]))
+}
+
 fn parse_view(data: &Value) -> Result<View, NativeVideoError> {
     let invalid = || NativeVideoError::invalid("B 站视频信息不完整");
     let aid = integer(&data["aid"])
@@ -283,6 +436,13 @@ fn desktop_reference(
     input: &str,
     client: &BilibiliHttpClient,
 ) -> Result<VideoReference, VideoServiceError> {
+    resolve_reference(input, |url| client.resolve_video_short_url(url))
+}
+
+fn resolve_reference(
+    input: &str,
+    short: impl FnOnce(&str) -> Result<String, crate::bilibili_service::BilibiliServiceError>,
+) -> Result<VideoReference, VideoServiceError> {
     static BARE: OnceLock<regex::Regex> = OnceLock::new();
     static PATH: OnceLock<regex::Regex> = OnceLock::new();
     let input = video_share_reference(input);
@@ -302,11 +462,26 @@ fn desktop_reference(
     let parsed = url::Url::parse(&original_url).map_err(|_| invalid())?;
     let resolved_url =
         if matches!(parsed.host_str(), Some("b23.tv" | "bili2233.cn")) && parsed.port().is_none() {
-            strip_language_path(client.resolve_video_short_url(&original_url)?)
+            strip_language_path(short(&original_url)?)
         } else {
             original_url.clone()
         };
     let parsed = url::Url::parse(&resolved_url).map_err(|_| invalid())?;
+    if matches!(
+        parsed.host_str(),
+        Some("www.bilibili.com" | "bilibili.com" | "m.bilibili.com")
+    ) && let Err(block) = content_gate::metadata(VideoFacts {
+        redirect_path: parsed.path(),
+        ..Default::default()
+    }) {
+        return Err(VideoServiceError {
+            kind: block.code().into(),
+            message: format!("https://www.bilibili.com{}", parsed.path()),
+            binding: None,
+            status_code: None,
+            api_code: None,
+        });
+    }
     let pattern =
         PATH.get_or_init(|| regex::Regex::new(r"(?i)/video/(BV[0-9A-Za-z]+|av[0-9]+)").unwrap());
     let captures = pattern.captures(parsed.path()).ok_or_else(invalid)?;
@@ -434,6 +609,9 @@ fn reference(input: &str) -> Result<(String, i64), NativeVideoError> {
     Ok((query, page))
 }
 
+#[cfg(test)]
+thread_local! {pub(crate) static VIEW_FIXTURE: std::cell::Cell<Option<Value>> = const {std::cell::Cell::new(None)};}
+
 pub fn fetch_native_video(
     request: &NativeVideoRequest,
     cookie: &str,
@@ -456,6 +634,9 @@ pub fn fetch_native_video(
                     message: e.message.into(),
                     binding: None,
                     missing_bvid: None,
+                    official_url: Block::from_code(e.code).map(|_| {
+                        format!("https://www.youtube.com/watch?v={video_id}").into_boxed_str()
+                    }),
                 }
             })?);
         }
@@ -464,6 +645,10 @@ pub fn fetch_native_video(
     }
     let mut aid = None;
     let mut result = fetch_native_video_with(request, cookie, |client, url| {
+        #[cfg(test)]
+        if let Some(response) = VIEW_FIXTURE.take() {
+            return Ok(response);
+        }
         let response = client.get_video_json(url)?;
         aid = response["data"]["aid"].as_u64();
         Ok(response)
@@ -571,6 +756,7 @@ fn fetch_native_video_with(
         timeout_ms: 15_000,
     };
     let mut resolved_bvid = String::new();
+    let mut check = ContentCheck::default();
     let result = (|| {
         let client = BilibiliHttpClient::for_video(cookie, USER_AGENT, &shared.referer, 15_000)?;
         // Preserve the native caller's accepted pasted identifiers; all ordinary
@@ -596,17 +782,43 @@ fn fetch_native_video_with(
             Err(e) => return Err(e),
         };
         resolved_bvid.clone_from(&resolved.bvid);
-        execute_with_reference(&shared, resolved, &client, fetch)
+        execute_with_reference(&shared, resolved, &client, |client, url| {
+            let payload = fetch(client, url)?;
+            if payload["code"] == 0 && payload["data"].is_object() {
+                check = check_metadata(&payload["data"]);
+                if let Some(code) = &check.code {
+                    return Err(crate::bilibili_service::BilibiliServiceError {
+                        kind: code.clone(),
+                        message: code.clone(),
+                        status_code: None,
+                        api_code: None,
+                    });
+                }
+            }
+            Ok(payload)
+        })
     })();
     match result {
         Ok(value) => {
             let mut item: PlaylistItem = serde_json::from_value(value)
                 .map_err(|_| NativeVideoError::invalid("B 站视频信息不完整"))?;
+            item.content = Some(check);
             item.original_url = request.url.clone();
             item.cover_url = item.cover_url.replace("http://", "https://");
             item.cache_message = "等待缓存队列".into();
             Ok(item)
         }
+        Err(e) if Block::from_code(&e.kind).is_some() => Err(NativeVideoError {
+            message: e.kind.clone(),
+            code: e.kind,
+            binding: None,
+            missing_bvid: None,
+            official_url: Some(if check.official_url.is_empty() {
+                e.message.into_boxed_str()
+            } else {
+                check.official_url.into_boxed_str()
+            }),
+        }),
         Err(e)
             if e.status_code.is_some()
                 || e.api_code.is_some()
@@ -627,11 +839,14 @@ fn fetch_native_video_with(
             message: e.message,
             binding: e.binding,
             missing_bvid: None,
+            official_url: None,
         }),
     }
 }
 
-fn network_error(error: crate::bilibili_service::BilibiliServiceError) -> NativeVideoError {
+pub(crate) fn network_error(
+    error: crate::bilibili_service::BilibiliServiceError,
+) -> NativeVideoError {
     // Do not expose response bodies, request URLs or cookies to other devices.
     let message = match error.api_code {
         Some(-101) => "B 站登录已失效，请在 Host 重新登录".to_owned(),
@@ -645,10 +860,15 @@ fn network_error(error: crate::bilibili_service::BilibiliServiceError) -> Native
         },
     };
     NativeVideoError {
-        code: error.kind,
+        code: if matches!(error.status_code, Some(412 | 429)) {
+            "risk_control".into()
+        } else {
+            error.kind
+        },
         message,
         binding: None,
         missing_bvid: None,
+        official_url: None,
     }
 }
 
@@ -694,6 +914,7 @@ fn assemble(
         return Err(NativeVideoError {
             code: "manual_binding_required".into(),
             missing_bvid: None,
+            official_url: None,
             message: "该视频包含多个分P，请先选择视频和音频绑定关系".into(),
             binding: Some(
                 json!({"title":view.title,"preferred_page":preferred,"pages":view.pages}),
@@ -818,6 +1039,7 @@ fn assemble(
             .finish()
     );
     Ok(PlaylistItem {
+        content: None,
         media_source: Default::default(),
         id,
         original_url: reference.original_url.clone(),
@@ -1162,6 +1384,7 @@ mod tests {
             status_code: Some(412),
             api_code: None,
         });
+        assert_eq!(error.code, "risk_control");
         assert!(error.message.contains("暂时限制"));
         assert!(!error.message.contains("private"));
     }
@@ -1334,4 +1557,208 @@ mod tests {
         malformed.pages[1].page = 1;
         assert!(assemble(&NativeVideoRequest::default(), 1, malformed, "id".into()).is_err());
     }
+}
+
+#[cfg(feature = "native-host")]
+#[test]
+fn content_gate_review_av_only_lookup_matches_identity() {
+    let result = lookup_check_with("", 42, |url| {
+        assert!(url.ends_with("?aid=42"), "{url}");
+        Ok(json!({"code":0,"data":{"aid":42,"is_upower_exclusive":false,"rights":{"pay":0}}}))
+    })
+    .unwrap();
+    assert!(result.checked && result.code.is_none());
+    assert!(result.official_url.ends_with("/av42"));
+    assert!(
+        lookup_check_with("", 42, |_| Ok(
+            json!({"code":0,"data":{"aid":43,"rights":{"pay":1}}})
+        ))
+        .is_err()
+    );
+    assert!(lookup_check_with("", 0, |_| panic!("no usable id")).is_err());
+}
+
+#[test]
+fn content_gate_metadata() {
+    let request = NativeVideoRequest {
+        url: "BV1xx411c7mD".into(),
+        ..Default::default()
+    };
+    let result = fetch_native_video_with(&request, "SESSDATA=fixture", |_, _| {
+        Ok(json!({"code":0,"data":{
+            "aid":123,"bvid":"BV1xx411c7mD","title":"歌曲","pages":[{"cid":1,"duration":90,"part":"歌曲"}],
+            "redirect_url":"https://www.bilibili.com/bangumi/play/ep123"
+        }}))
+    });
+    assert_eq!(result.unwrap_err().code, "content_series");
+}
+
+// Redacted view responses. The ordinary activity page has no redirect_url.
+#[test]
+fn content_gate_review_redacted_public_view_samples() {
+    let base = json!({"code":0,"message":"OK","ttl":1,"data":{
+        "bvid":"BV1xx411c7mD","aid":1,"cid":2,"title":"样本","duration":247,"videos":1,
+        "is_chargeable_season":false,"is_story":false,"is_season_display":false,
+        "is_upower_exclusive":false,"is_upower_play":false,"is_upower_preview":false,"is_upower_exclusive_with_qa":false,
+        "rights":{"bp":0,"elec":0,"download":1,"movie":0,"pay":0,"hd5":1,"no_reprint":1,"autoplay":1,"ugc_pay":0,
+                  "is_cooperation":0,"ugc_pay_preview":0,"no_background":0,"clean_mode":0,"is_stein_gate":0,"is_360":0,
+                  "no_share":0,"arc_pay":0,"free_watch":0},
+        "pages":[{"cid":2,"page":1,"part":"样本","duration":247}]}});
+    let fetch = |payload: Value| {
+        fetch_native_video_with(
+            &NativeVideoRequest {
+                url: "BV1xx411c7mD".into(),
+                ..Default::default()
+            },
+            "",
+            |_, _| Ok(payload),
+        )
+    };
+    assert_eq!(fetch(base.clone()).unwrap().selected_durations, [247]);
+    let mut multi = base.clone();
+    multi["data"]["duration"] = json!(2069);
+    multi["data"]["videos"] = json!(23);
+    multi["data"]["pages"] = json!([
+        {"cid":2,"page":1,"part":"P1","duration":91},
+        {"cid":3,"page":2,"part":"P2","duration":98},
+        {"cid":4,"page":3,"part":"P3","duration":98}
+    ]);
+    let binding = fetch(multi).unwrap_err();
+    assert_eq!(binding.code, "manual_binding_required");
+    let pages = binding.binding.unwrap();
+    assert_eq!(
+        [0usize, 1, 2].map(|i| pages["pages"][i]["duration"].as_i64().unwrap()),
+        [91, 98, 98]
+    );
+    let mut interactive = base.clone();
+    let data = &mut interactive["data"];
+    data["duration"] = json!(1503);
+    data["videos"] = json!(52);
+    data["rights"]["is_stein_gate"] = json!(1);
+    data["rights"]["hd5"] = json!(0);
+    data["rights"]["autoplay"] = json!(0);
+    data["pages"][0]["duration"] = json!(12);
+    let item = fetch(interactive).unwrap();
+    assert!(item.content.unwrap().interactive);
+    assert_eq!(item.selected_durations, [12]);
+    for (seconds, reason) in [(1185, "content_series"), (696, "content_supporters")] {
+        let mut payload = base.clone();
+        let data = &mut payload["data"];
+        data["duration"] = json!(seconds);
+        data["pages"][0]["duration"] = json!(seconds);
+        data["rights"]["autoplay"] = json!(0);
+        if reason == "content_series" {
+            data["rights"]["download"] = json!(0);
+            data["redirect_url"] = json!("https://www.bilibili.com/bangumi/play/ep1");
+        } else {
+            data["rights"]["hd5"] = json!(0);
+            data["is_upower_exclusive"] = json!(true);
+            data["is_upower_preview"] = json!(true);
+        }
+        assert_eq!(fetch(payload).unwrap_err().code, reason);
+    }
+    let unavailable = fetch(json!({"code":-404,"message":"啥都木有","ttl":1})).unwrap_err();
+    assert!(Block::from_code(&unavailable.code).is_none());
+}
+
+#[test]
+fn content_gate_hypothetical_metadata_shapes() {
+    // Defensive parser tests only. No real samples for these field shapes.
+    for (fact, code) in [
+        (json!({"rights":{"ugc_pay":"1"}}), "content_paid"),
+        (json!({"rights":{"arc_pay":true}}), "content_paid"),
+        (json!({"is_preview":1}), "content_preview"),
+    ] {
+        assert_eq!(restriction(&fact).unwrap_err().code(), code);
+    }
+}
+
+#[test]
+fn content_gate_structured_facts_only() {
+    let inputs = [
+        ("paste", "【番剧】BV1xx411c7mD"),
+        ("search", "BV1xx411c7mD"),
+        ("favorites", "https://www.bilibili.com/video/av123"),
+        ("uploader", "https://www.bilibili.com/video/BV1xx411c7mD"),
+        ("draw", "https://www.bilibili.com/video/BV1xx411c7mD?p=1"),
+        ("catalog", "https://www.bilibili.com/video/BV1xx411c7mD/"),
+        (
+            "history",
+            "https://www.bilibili.com/video/BV1xx411c7mD?p=1#song",
+        ),
+        ("lan", "av123"),
+        (
+            "internet",
+            "https://www.bilibili.com/video/BV1xx411c7mD?p=1",
+        ),
+    ];
+    for (source, url) in inputs {
+        let fetch = |facts: Value| {
+            fetch_native_video_with(
+                &NativeVideoRequest {
+                    url: url.into(),
+                    ..Default::default()
+                },
+                "SESSDATA=fixture",
+                |_, _| {
+                    let mut data = json!({"aid":123,"bvid":"BV1xx411c7mD","title":"番剧 付费课程 充电专属 大会员 试看 翻唱","duration":900,"pages":[{"cid":2,"duration":30,"part":"字幕伴奏"}]});
+                    data.as_object_mut()
+                        .unwrap()
+                        .extend(facts.as_object().unwrap().clone());
+                    Ok(json!({"code":0,"data":data}))
+                },
+            )
+        };
+        for fact in [
+            json!({}),
+            json!({"rights":{"no_reprint":1},"staff":[{}]}),
+            json!({"title":"官方免费 MV","rights":{"pay":0}}),
+            json!({"rights":"changed","is_upower_exclusive":{},"redirect_url":[]}),
+            json!({"redirect_url":"https://example.invalid/bangumi/play/ep1"}),
+            json!({"redirect_url":"https://www.bilibili.com.example.invalid/cheese/play/ep2"}),
+            json!({"rights":{"is_stein_gate":1}}),
+            json!({"is_upower_exclusive":false,"is_upower_preview":false,"rights":{"pay":0,"ugc_pay":0,"arc_pay":0,"is_stein_gate":0}}),
+        ] {
+            let item = fetch(fact).unwrap();
+            assert_eq!(item.selected_durations, [30], "{source}");
+            assert!(item.content.unwrap().checked);
+        }
+        for (fact, code) in [
+            (
+                json!({"redirect_url":"//www.bilibili.com/bangumi/play/ep1"}),
+                "content_series",
+            ),
+            (
+                json!({"redirect_url":"https://m.bilibili.com/bangumi/play/ep1"}),
+                "content_series",
+            ),
+            (json!({"redirect_url":"/cheese/play/ep1"}), "content_course"),
+            (
+                json!({"is_upower_exclusive":true,"is_upower_preview":true,"is_upower_play":false,"rights":{"pay":0}}),
+                "content_supporters",
+            ),
+            (
+                json!({"redirect_url":"https://www.bilibili.com/bangumi/play/ep1","rights":{"pay":0,"download":0}}),
+                "content_series",
+            ),
+            // These positive paid/VIP flags remain hypothetical until public samples are verified.
+            (json!({"rights":{"pay":1}}), "content_paid"),
+            (json!({"rights":{"ugc_pay":1}}), "content_paid"),
+            (json!({"rights":{"arc_pay":1}}), "content_paid"),
+            (json!({"rights":{"is_vip_only":1}}), "content_vip"),
+        ] {
+            let error = fetch(fact).unwrap_err();
+            assert_eq!(error.code, code, "{source}");
+            assert_eq!(
+                error.official_url.as_deref(),
+                Some("https://www.bilibili.com/video/BV1xx411c7mD")
+            );
+        }
+    }
+    let e = resolve_reference("分享 https://b23.tv/example", |_| {
+        Ok("https://www.bilibili.com/bangumi/play/ep123?secret=abc".into())
+    })
+    .unwrap_err();
+    assert_eq!(e.kind, "content_series");
+    assert_eq!(e.message, "https://www.bilibili.com/bangumi/play/ep123");
 }

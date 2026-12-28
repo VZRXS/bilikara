@@ -6,6 +6,34 @@ Host. Python `shared_catalog.py` only transports configuration, validates native
 results and keeps the public entry signatures. The service uses the HTTP client and
 bounded append scheduling of `cloudflare_service`.
 
+## Requests and automatic contributions
+
+The native Host checks Bilibili video details when accepting a request and checks
+the playback response before downloading each part. Series and films, courses,
+paid, supporter-only, VIP and preview content are refused even for an entitled
+account. The checks use platform flags and official redirect paths. Titles and
+missing flags cannot establish a restriction. A missing playable stream or a
+part shorter than expected by more than the greater of five seconds and 2% stops
+that download. Only an explicit restriction can retire existing files.
+
+An older restored item without a decision needs a metadata check before a new
+download. Temporary lookup errors are retried while the item is in the cache
+window. Random draws look up candidates because pool entries lack rights
+information. The Host can reuse a successful lookup for another draw for one
+minute, redraw up to three times after a refusal and still show a candidate if
+the lookup fails. Adding the song always checks its own request.
+
+Automatic contributions start enabled. The first Host notice offers a choice
+and the Host can change it later in Settings. An explicit Bilibili request
+can contribute public metadata only once that queue entry is ready. Restoring
+a queue, retrying or adding a track creates no new contribution. Source refreshes
+filter known refusals and structured flags without fetching details for every
+entry. Turning sharing off revokes pending contributions, including those from
+ongoing refreshes. Turning it back on does not revive them. Requests already
+sent cannot be recalled. The switch also gates automatic removal of entries for
+missing videos (Bilibili error -404). Browsing, searching, ratings and explicit
+administrator actions remain available either way.
+
 ## Providers and access
 
 Cloudflare/D1 is primary for search, name/artist browse and category pages. A valid

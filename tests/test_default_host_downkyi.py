@@ -114,7 +114,8 @@ class DownKyiFixture:
         item.selected_pages = list(pages)
         item.selected_cids = [456 + page for page in pages]
         item.selected_parts = ["off vocal" if p == 2 else "main track" for p in pages]
-        item.selected_durations = [999] * len(pages)
+        # The clips' real length: media shorter than its page is refused.
+        item.selected_durations = [2] * len(pages)
         item.available_pages = [1, 2]
         item.available_cids = [457, 458]
         item.video_page = pages[0]
@@ -600,7 +601,7 @@ class NativeDesktopDownKyiTest(unittest.TestCase):
             def response(path):
                 if path.startswith("/x/web-interface/wbi/view"):
                     return {"code": 0, "data": {"aid": 123, "bvid": "BV1xx411c7mD", "title": "test song", "pic": "", "owner": {"mid": 42, "name": "fixture"},
-                        "pages": [{"page": 1, "cid": 457, "duration": 999, "part": "track A"}, {"page": 2, "cid": 458, "duration": 500, "part": "track B"}]}}
+                        "pages": [{"page": 1, "cid": 457, "duration": 2, "part": "track A"}, {"page": 2, "cid": 458, "duration": 2, "part": "track B"}]}}
                 harness = type("Metadata", (), {"video_codec": 7, "dolby_only": False})()
                 return DownKyiFixture._metadata(harness, path)
             net.return_value = response

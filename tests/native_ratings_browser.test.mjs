@@ -13,7 +13,7 @@ test('real native HTTP, Internet dispatch and rendered Host/Remote ratings remai
   t.after(() => rmSync(evidence, { recursive: true, force: true }));
   const result = await runRatings(evidence);
   assert.match(result.stdout, /closed-peer checks: PASS/);
-  assert.match(result.stdout, /bounded append queue: PASS/);
+  assert.match(result.stdout, /checked catalog contributions: PASS/);
   assert.match(result.stdout, /stopped Host reject late adds without contributions: PASS/);
   const browser = JSON.parse(readFileSync(path.join(evidence, 'browser-summary.json')));
   assert.equal(browser.passed, true); assert.deepEqual(browser.pageErrors, []);

@@ -8,7 +8,7 @@ import { root, runNative } from './desktop_construction_support.mjs';
 import { nativeTarget, suffix } from './desktop_construction_expectations.mjs';
 import { buildNativeAlpha, buildNativeHost } from './native_runtime_artifacts.mjs';
 import { HttpClient, isolatedEnvironment, readPlaybackCheckpoint, RunningHost, waitFor } from './native_host_support.mjs';
-import { localServer, videoFixture } from './video_service_fixture.mjs';
+import { checkedSeconds, localServer, songMedia, tooLongSeconds, videoFixture } from './video_service_fixture.mjs';
 import { csvRows, zipEntries } from './native_export_support.mjs';
 
 import {writeR7Seed} from './queue_r7_support.mjs';
@@ -262,29 +262,87 @@ test('real roster and fixed queue markers survive previous-session restart with 
   } finally { if (host) await host.close(); await provider.close(); }
 });
 
-test('real add rejects an invalid position without changing the queue or publishing metadata', { skip: process.platform !== 'linux' && 'local TLS fixture requires Linux native trust' }, async t => {
+function startWithTestCatalog(t, provider, worker) {
   const directory = home(t), data = path.join(directory, 'data'); mkdirSync(data);
   writeFileSync(path.join(data, '.bilikara-desktop-rust-preview'), 'desktop-rust-preview-v1\n');
   writeFileSync(path.join(data, 'gatcha_uids.json'), '{"schema_version":2,"uids":[],"profiles":{}}');
   writeFileSync(path.join(data, 'native-library-defaults.json'), '{"schema_version":1}');
+  return start(directory, { ...isolatedEnvironment(directory), ...provider.environment, NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost', BILIKARA_CF_API_URL: worker.base, BILIKARA_CATALOG_SHEETS_URL: '' });
+}
+
+test('turning off catalog uploads prevents -404 cleanup without consuming the deletion window', {
+  skip: process.platform !== 'linux' && 'local TLS fixture requires Linux native trust',
+}, async t => {
+  const missing = 'BV1xx411c7mJ';
   const provider = await videoFixture(raw => {
     const route = new URL(raw, 'https://api.bilibili.com');
     if (route.pathname.endsWith('/nav')) return { code: 0, data: { wbi_img: { img_url: `https://example.invalid/${'a'.repeat(32)}.png`, sub_url: `https://example.invalid/${'b'.repeat(32)}.png` } } };
-    return { code: 0, data: { aid: 123, bvid: 'BV1xx411c7mD', title: 'Position fixture', owner: { mid: 42, name: 'Fixture' }, pages: [{ page: 1, cid: 456, duration: 90, part: 'on vocal' }] } };
+    assert.equal(route.searchParams.get('bvid'), missing);
+    return { code: -404, message: 'missing' };
   });
   const calls = [], worker = await localServer((request, body) => { calls.push([request.url, body]); return { data: { success: true } }; });
   let host;
   try {
-    host = await start(directory, { ...isolatedEnvironment(directory), ...provider.environment, NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost', BILIKARA_CF_API_URL: worker.base, BILIKARA_CATALOG_SHEETS_URL: '' });
+    host = await startWithTestCatalog(t, provider, worker);
     await host.api('/api/session-users/add', { name: 'Fixture' });
-    const body = { url: 'https://www.bilibili.com/video/BV1xx411c7mD', requester_name: 'Fixture', allow_repeat: true };
-    const rejected = await host.request('/api/playlist/add', { ...body, position: 'bad' });
+    const body = { url: `https://www.bilibili.com/video/${missing}`, requester_name: 'Fixture' };
+    const requestMissing = async () => {
+      const response = await host.request('/api/playlist/add', body);
+      assert.equal(response.status, 400);
+      assert.equal(JSON.parse(response.body).error, '视频不存在或不可访问');
+    };
+    await host.api('/api/catalog/upload', { enabled: false });
+    await requestMissing();
+    assert.deepEqual(calls, [], 'a missing video must not write to the catalog while uploads are off');
+    await host.api('/api/catalog/upload', { enabled: true });
+    await requestMissing();
+    await requestMissing();
+    assert.deepEqual(calls, [['/delete-invalid', { bvid: missing }]]);
+  } finally { if (host) await host.close(); await provider.close(); await worker.close(); }
+});
+
+test('real add rejects an invalid position without changing the queue or publishing metadata; accepted songs publish once checked', { skip: process.platform !== 'linux' && 'local TLS fixture requires Linux native trust' }, async t => {
+  assert.ok(process.env.BILIKARA_TEST_LIBAV_COMPANION && existsSync(process.env.BILIKARA_TEST_LIBAV_COMPANION), 'required real native media companion is missing');
+  let release, hold = false, duration = tooLongSeconds;
+  const barrier = new Promise(resolve => { release = resolve; });
+  const media = songMedia(() => hold ? barrier : undefined);
+  // Every song differs in every public field, so no record can stand in for another.
+  const songs = ['BV1xx411c7mD', 'BV1xx411c7mE', 'BV1xx411c7mF', 'BV1xx411c7mG', 'BV1xx411c7mH'], [short, ...positioned] = songs;
+  const about = bvid => { const n = songs.indexOf(bvid); return { aid: 123 + n, title: `Position fixture ${n}`, pic: `https://i0.hdslb.com/bfs/fixture/${n}.jpg`, owner: { mid: 42 + n, name: `Fixture ${n}` } }; };
+  const provider = await videoFixture(async (raw, headers) => {
+    const route = new URL(raw, 'https://api.bilibili.com');
+    if (route.pathname.endsWith('/nav')) return { code: 0, data: { wbi_img: { img_url: `https://example.invalid/${'a'.repeat(32)}.png`, sub_url: `https://example.invalid/${'b'.repeat(32)}.png` } } };
+    return await media.respond(raw, headers) ?? { code: 0, data: { bvid: route.searchParams.get('bvid'), ...about(route.searchParams.get('bvid')), pages: [{ page: 1, cid: 456, duration, part: 'on vocal' }] } };
+  });
+  const calls = [], worker = await localServer((request, body) => { calls.push([request.url, body]); return { data: { success: true } }; });
+  let host;
+  try {
+    host = await startWithTestCatalog(t, provider, worker);
+    await host.api('/api/session-users/add', { name: 'Fixture' });
+    const body = bvid => ({ url: `https://www.bilibili.com/video/${bvid}`, requester_name: 'Fixture' });
+    const rejected = await host.request('/api/playlist/add', { ...body(short), position: 'bad' });
     assert.equal(rejected.status, 409); assert.equal(JSON.parse(rejected.body).code, 'invalid_position');
     const state = await host.api('/api/state'); assert.equal(state.current_item, null); assert.deepEqual(state.playlist, []); assert.deepEqual(calls, []);
-    for (const position of [undefined, '', 'tail', 'next']) assert.equal((await host.request('/api/playlist/add', { ...body, ...(position === undefined ? {} : { position }) })).status, 200);
-    await waitFor(() => calls.length === 4, 'accepted positions must publish exactly four records');
-    assert.equal((await host.api('/api/state')).playlist.length, 3);
-  } finally { if (host) await host.close(); await provider.close(); await worker.close(); }
+    await host.api('/api/cache-policy', { max_cache_items: 5 });
+    // Media shorter than its metadata fails the check: accepted, never published.
+    await host.api('/api/playlist/add', body(short));
+    const refused = await waitFor(async () => { const item = (await host.api('/api/state')).current_item; return item.cache_status === 'failed' && item; }, 'short media must fail its check');
+    assert.equal(refused.cache_message, 'content_duration_mismatch');
+    duration = checkedSeconds; hold = true; const downloads = media.requests;
+    for (const [n, position] of [undefined, '', 'tail', 'next'].entries()) assert.equal((await host.request('/api/playlist/add', { ...body(positioned[n]), ...(position === undefined ? {} : { position }) })).status, 200);
+    // Accepted and downloading, but not checked yet: nothing is published.
+    await waitFor(() => media.requests > downloads, 'accepted songs must start to download');
+    const accepted = await host.api('/api/state'); assert.equal(accepted.current_item.id, refused.id); assert.equal(accepted.playlist.length, 4);
+    assert.ok(accepted.playlist.every(item => item.cache_status !== 'ready')); assert.deepEqual(calls, []);
+    hold = false; release();
+    await waitFor(async () => (await host.api('/api/state')).playlist.every(item => item.cache_status === 'ready'), 'accepted songs must pass the check');
+    await waitFor(() => calls.length >= 4, 'accepted positions must publish exactly four records');
+    await host.close(); host = undefined;
+    // One request with one whole record for each checked song, none for the refused one.
+    const sent = calls.toSorted(([, a], [, b]) => a.records[0].bvid < b.records[0].bvid ? -1 : 1);
+    assert.deepEqual(sent, positioned.map(bvid => { const { title, pic, owner } = about(bvid); return ['/batch-add', { records: [
+      { mid: String(owner.mid), bvid, title, url: `https://www.bilibili.com/video/${bvid}?p=1`, owner_name: owner.name, owner_url: `https://space.bilibili.com/${owner.mid}`, cover_url: pic }] }]; }));
+  } finally { release(); if (host) await host.close(); await provider.close(); await worker.close(); }
 });
 
 test('real Host font failure preserves readiness/CSV, recovers image export, and shares prewarm', async t => {

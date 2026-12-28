@@ -8,19 +8,20 @@ import { runNative, workspaceTempDirectory } from './desktop_construction_suppor
 import { buildNativeHost } from './native_runtime_artifacts.mjs';
 import { isolatedEnvironment } from './native_host_support.mjs';
 import { localCertificate } from './local_tls_certificate.mjs';
-import { videoFixture } from './video_service_fixture.mjs';
+import { checkedSeconds, songMedia, tooLongSeconds, videoFixture } from './video_service_fixture.mjs';
 
 export async function ratingFixture(home) {
-  const calls = [], failures = [], counts = { metadata: 0, profiles: 0 }, modes = { rating: 'success', append: 'success' }, held = new Map();
+  const calls = [], failures = [], counts = { metadata: 0, profiles: 0 }, modes = { rating: 'success', append: 'success', duration: 'success' }, held = new Map();
   const certs = await localCertificate(path.join(home, 'certs'), ['passport.bilibili.com', 'api.bilibili.com', 'api.kevinx96.icu']);
   const wait = async key => { const barrier = held.get(key); if (!barrier) return; let timer; try { await Promise.race([barrier.promise, new Promise((_, reject) => {timer=setTimeout(()=>reject(new Error('fixture gate timed out')),20000);})]); } finally {clearTimeout(timer);} };
+  const media = songMedia(() => wait('media'));
   const respond = async (raw, headers = {}, payload) => {
     const parsed = new URL(raw, 'http://fixture.test'), name = parsed.pathname, query = parsed.searchParams;
-    if (name === '/fixture/control') { for (const key of ['rating','append','metadata']) {
+    if (name === '/fixture/control') { for (const key of ['rating','append','metadata','media','duration']) {
       if (query.has(key)) { held.get(key)?.release(); held.delete(key); if (query.get(key)==='hold') { let release; const promise=new Promise(resolve=>{release=resolve;}); held.set(key,{promise,release}); } }
       if (query.has(`${key}_mode`)) modes[key]=query.get(`${key}_mode`);
     } return {}; }
-    if (name === '/fixture/stats') return { calls, counts, failures };
+    if (name === '/fixture/stats') return { calls, counts: {...counts, media: media.requests}, failures };
     if (['/rate-song','/batch-add'].includes(name)) {
       if (headers.cookie || headers.authorization) failures.push('private header on Catalog request');
       const expected = name === '/rate-song' ? ['session_user_name','play_id','bvid','score'] : ['records'];
@@ -30,7 +31,8 @@ export async function ratingFixture(home) {
       return {fixtureResponse:{status:modes[key]==='http_failure'?503:200,data:{success:entry.accepted,error:'fixture-private-upstream-text'}}};
     }
     if (name === '/x/web-interface/nav') return {code:0,data:{wbi_img:{img_url:'https://i0.hdslb.com/bfs/wbi/'+ 'a'.repeat(32)+'.png',sub_url:'https://i0.hdslb.com/bfs/wbi/'+ 'b'.repeat(32)+'.png'}}};
-    if (['/x/web-interface/wbi/view','/x/web-interface/view'].includes(name)) {counts.metadata++; await wait('metadata'); const bvid=query.get('bvid'); return {code:0,data:{aid:123,bvid,title:'Catalog fixture '+bvid.at(-1),pic:'',owner:{mid:42,name:'Fixture UP'},pages:[{page:1,cid:456,duration:90,part:'on vocal'}]}};}
+    if (['/x/web-interface/wbi/view','/x/web-interface/view'].includes(name)) {counts.metadata++; await wait('metadata'); const bvid=query.get('bvid'); return {code:0,data:{aid:123,bvid,title:'Catalog fixture '+bvid.at(-1),pic:`https://i0.hdslb.com/bfs/fixture/${bvid}.jpg`,owner:{mid:42,name:'Fixture UP'},pages:[{page:1,cid:456,duration:modes.duration==='success'?checkedSeconds:tooLongSeconds,part:'on vocal'}]}};}
+    const song = await media.respond(raw, headers); if (song) return song;
     // Accepted owner enrichment is a bounded profile lookup, not a library refresh.
     if (name === '/x/space/wbi/acc/info') { assert.equal(query.get('mid'),'42'); counts.profiles++; return {code:0,data:{mid:42,name:'Fixture UP',face:''}}; }
     if (name === '/x/passport-login/web/qrcode/generate') return {code:0,data:{url:'https://account.bilibili.com/scan?token=synthetic',qrcode_key:'synthetic-key'}};

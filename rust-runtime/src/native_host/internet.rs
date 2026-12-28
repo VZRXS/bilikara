@@ -13,6 +13,26 @@ fn public_state(app: &mut AppState) -> Result<Value, ApiError> {
         .native_execute(AppStateRequest::InternetRemoteState { schema_version: 1 })?["remote_state"]
         .clone();
     let snapshot = app.native_snapshot(false)?;
+    let core = app.native_core_snapshot()?;
+    // project_remote_state preserves queue order. Pair once under the same
+    // lock, and never read a URL or an arbitrary error string from the save.
+    let project = |value: &mut Value, item: &crate::app_state::PlaylistItem| {
+        if value["id"] == item.id
+            && let Some(content) = &item.content
+        {
+            value["content"] = json!({"interactive":content.interactive,
+                "code":item.content_block().map(|b|b.code()),
+                "official_url":item.media_source.canonical_url().unwrap_or_else(||crate::native_video::official_video(&item.bvid,item.aid))});
+        }
+    };
+    if let Some(current) = &core.current_item {
+        project(&mut state["current_item"], current);
+    }
+    if let Some(playlist) = state["playlist"].as_array_mut() {
+        for (value, item) in playlist.iter_mut().zip(&core.playlist) {
+            project(value, item);
+        }
+    }
     state["media_output"] = snapshot["media_output"].clone();
     state["ktv_room"] = snapshot["ktv_room"].clone();
     if let Some(marker) = snapshot["capabilities"].get("past_names") {
@@ -513,11 +533,12 @@ fn add(
         let (bvid, page) = catalog_parts(id)?;
         format!("https://www.bilibili.com/video/{bvid}?p={page}")
     };
-    let (cookie, default_audio_track) = with_app(|app| {
+    let (cookie, default_audio_track, permit) = with_app(|app| {
         let snapshot = app.native_core_snapshot()?;
         Ok((
             app.native().cookie.clone(),
             snapshot.player_settings.default_audio_track,
+            app.native().upload.permit.clone(),
         ))
     })?;
     let mut request: NativeVideoRequest = serde_json::from_value(json!({
@@ -529,11 +550,11 @@ fn add(
     request.default_audio_track = default_audio_track;
     let item = fetch_native_video(&request, &cookie).map_err(|error| {
         if let Some(bvid) = &error.missing_bvid {
-            catalog::delete_invalid(bvid);
+            catalog::delete_invalid(bvid, &permit);
         }
         api::video_error(error)
     })?;
-    let (result, accepted_item) = with_app(|app| {
+    let result = with_app(|app| {
         if context.stop.load(Ordering::Acquire) {
             return Err(ApiError::new(503, "stopped", "Host 已停止"));
         }
@@ -546,16 +567,11 @@ fn add(
             reset_av_delay,
             now: now(),
         })?;
-        let accepted_item = if result["accepted"] == true {
-            Some(catalog_append::accepted_item(app, &item.id)?)
-        } else {
-            None
-        };
-        Ok((result, accepted_item))
+        if result["accepted"] == true && permit.load(Ordering::Acquire) {
+            catalog_append::defer(app, &item.id)?;
+        }
+        Ok(result)
     })?;
-    if let Some(item) = accepted_item {
-        catalog_append::enqueue(&context.directory, &item);
-    }
     Ok(result)
 }
 
@@ -693,6 +709,13 @@ fn project_public_data(value: &Value, depth: u8) -> Value {
         };
     };
     let mut result = json!({});
+    if let Some(block) = value["skipped_content_code"]
+        .as_str()
+        .and_then(bilikara_rust::content_gate::Block::from_code)
+        .filter(|b| b.confirms_restriction())
+    {
+        result["skipped_content_code"] = json!(block.code());
+    }
     for key in [
         "kind",
         "letter",
@@ -884,6 +907,191 @@ fn project_public_data(value: &Value, depth: u8) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn content_gate_public_draw_forwards_only_restriction_codes() {
+        let project = |code| project_public_data(&json!({"skipped_content_code": code}), 0);
+        assert_eq!(
+            project("content_paid")["skipped_content_code"],
+            "content_paid"
+        );
+        for invalid in [
+            "content_paid /private/a",
+            "content_preview\n",
+            "content_no_media",
+            "unknown",
+        ] {
+            assert!(project(invalid).get("skipped_content_code").is_none());
+        }
+    }
+
+    #[test]
+    fn content_gate_recheck_public_retry_cannot_override_restriction() {
+        use crate::app_state::{
+            ContentCheck, PlaylistItemPatch,
+            native_session::{GLOBAL_APP_TEST_LOCK, ear_monitor_tests::setup},
+        };
+        use crate::cache_runtime::download_hook;
+        let _serial = download_hook::SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _lock = GLOBAL_APP_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (mut app, host) = setup();
+        app.native_execute(AppStateRequest::UpdateItem {
+            schema_version: 1,
+            item_id: "first".into(),
+            persist_backup: true,
+            now: 2.,
+            changes: PlaylistItemPatch {
+                content: Some(ContentCheck {
+                    checked: true,
+                    interactive: true,
+                    code: Some("content_paid".into()),
+                    official_url: "https://www.bilibili.com/video/av1".into(),
+                }),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+        let previous = with_app(|state| Ok(std::mem::replace(state, app))).unwrap();
+        let result = std::panic::catch_unwind(|| {
+            let context =
+                super::super::transport_concurrency_tests::http_context(9123, Arc::new(|_| None));
+            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let count = calls.clone();
+            let _installed = download_hook::install(context.cache_root.clone(), move |_| {
+                count.fetch_add(1, Ordering::Relaxed);
+                download_hook::Outcome::Cancelled
+            });
+            let epoch = "abcdefghijklmnopqrstuv";
+            route(
+                &context,
+                &host,
+                "/api/internet-remote/peer/open",
+                &json!({"peer_id":"peer-one","epoch":epoch}),
+            )
+            .unwrap();
+            let snapshot = with_app(|app| app.native_core_snapshot()).unwrap();
+            let id = snapshot.current_item.unwrap().item_incarnation_id;
+            for (seq, force) in [(1, false), (2, true)] {
+                let message = json!({"v":1,"lane":"control","epoch":epoch,"seq":seq,
+                    "id":format!("123e4567-e89b-42d3-a456-{seq:012}"),"kind":"cache.retry",
+                    "body":{"item_id":"first","expected_item_incarnation_id":id,"expected_revision":snapshot.revision,"force":force}
+                });
+                let error = route(
+                    &context,
+                    &host,
+                    "/api/internet-remote/dispatch",
+                    &json!({"peer_id":"peer-one","lane":"control","message":message.to_string()}),
+                )
+                .unwrap_err();
+                assert_eq!(error.code, "content_paid");
+                assert_eq!(
+                    error.extra["official_url"],
+                    "https://www.bilibili.com/video/BV1z84y1p7oS"
+                );
+            }
+            let projected =
+                route(&context, &host, "/api/internet-remote/state", &json!({})).unwrap();
+            assert_eq!(
+                projected["current_item"]["content"],
+                json!({
+                    "code":"content_paid","interactive":true,
+                    "official_url":"https://www.bilibili.com/video/BV1z84y1p7oS"
+                })
+            );
+            assert_eq!(calls.load(Ordering::Relaxed), 0);
+            assert_eq!(
+                with_app(|app| app.native_core_snapshot())
+                    .unwrap()
+                    .current_item
+                    .unwrap()
+                    .cache_status,
+                "pending"
+            );
+        });
+        with_app(|state| {
+            *state = previous;
+            Ok(())
+        })
+        .unwrap();
+        if let Err(error) = result {
+            std::panic::resume_unwind(error);
+        }
+    }
+
+    #[test]
+    fn content_gate_host_lan_and_internet_requests() {
+        use crate::app_state::native_session::{GLOBAL_APP_TEST_LOCK, ear_monitor_tests::setup};
+        let _lock = GLOBAL_APP_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (mut app, host) = setup();
+        let remote = Identity {
+            token: app.native_join_remote("", "remote".into()).unwrap(),
+            loopback: false,
+            client: "remote".into(),
+        };
+        app.native_register(&remote, &json!({"name":"Alice","claim":true}), false, 2.)
+            .unwrap();
+        let previous = with_app(|current| Ok(std::mem::replace(current, app))).unwrap();
+        let result = std::panic::catch_unwind(|| {
+            let context =
+                super::super::transport_concurrency_tests::http_context(9123, Arc::new(|_| None));
+            let fixture = || {
+                crate::native_video::VIEW_FIXTURE.set(Some(
+                    json!({"code":0,"data":{"bvid":"BV1xx411c7mD","aid":123,"rights":{"pay":1}}}),
+                ))
+            };
+            let check = |e: ApiError| {
+                assert_eq!(e.code, "content_paid");
+                assert_eq!(
+                    e.extra["official_url"],
+                    "https://www.bilibili.com/video/BV1xx411c7mD"
+                );
+            };
+            for who in [&host, &remote] {
+                fixture();
+                check(
+                    api::dispatch(
+                        &context,
+                        who,
+                        who.loopback,
+                        &Method::POST,
+                        "/api/playlist/add",
+                        "",
+                        json!({"url":"BV1xx411c7mD","requester_name":"Alice"}),
+                    )
+                    .unwrap_err(),
+                );
+            }
+            fixture();
+            check(
+                add(
+                    &context,
+                    "peer",
+                    "request",
+                    &json!({"catalog_item_id":"BV1xx411c7mD_p1"}),
+                )
+                .unwrap_err(),
+            );
+            with_app(|app| {
+                assert!(app.native_core_snapshot()?.playlist.is_empty());
+                assert!(app.native().pending_appends.is_empty());
+                Ok(())
+            })
+            .unwrap();
+        });
+        with_app(|app| {
+            *app = previous;
+            Ok(())
+        })
+        .unwrap();
+        if let Err(e) = result {
+            std::panic::resume_unwind(e);
+        }
+    }
     use super::*;
     use crate::app_state::cast::Mode;
 

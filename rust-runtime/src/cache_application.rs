@@ -244,6 +244,16 @@ impl CacheApplication {
                         }
                     }
                 }
+                "failed"
+                    if payload["kind"]
+                        .as_str()
+                        .and_then(bilikara_rust::content_gate::Block::from_code)
+                        .is_some() =>
+                {
+                    vec![CacheEvent::ContentBlocked {
+                        code: payload["kind"].as_str().unwrap().to_owned(),
+                    }]
+                }
                 "failed" => vec![CacheEvent::Failed {
                     message: if default {
                         format!(
@@ -315,6 +325,14 @@ impl CacheApplication {
                     effects.errors.push(error.clone());
                 }
                 if let Some(snapshot) = response.snapshot() {
+                    #[cfg(feature = "native-host")]
+                    if event.kind == "failed"
+                        && let Some(code) = payload["kind"].as_str()
+                    {
+                        // Includes supplements and old queues even when this Host
+                        // has no pending contribution for the rejected song.
+                        crate::native_host::content::remember(app, &item.bvid, code);
+                    }
                     activity_changed |= snapshot
                         .current_item
                         .iter()
@@ -566,6 +584,59 @@ pub(crate) mod tests {
             .current_item
             .as_ref()
             .unwrap()
+    }
+
+    #[test]
+    fn content_gate_failure_only_retires_confirmed_nonplaying_media() {
+        for (reason, started, retained) in [
+            ("content_paid", false, false),
+            ("content_preview", true, true),
+            ("content_preview", false, false),
+            ("content_duration_mismatch", false, true),
+            ("content_no_media", false, true),
+            ("network", false, true),
+        ] {
+            let (mut app, r) = fixture();
+            let mut service = CacheApplication::default();
+            let ready = apply(
+                &mut service,
+                &mut app,
+                vec![event(&r, 1, 1, "ready", ready(&r))],
+            );
+            assert_eq!(item(&ready).cache_status, "ready");
+            if started {
+                request(
+                    &mut app,
+                    json!({"command":"mark_current_item_started","schema_version":1,"item_id":"song","now":3.0}),
+                );
+            }
+            let retry = reserve(&mut app);
+            let outcome = apply(
+                &mut service,
+                &mut app,
+                vec![event(
+                    &retry,
+                    2,
+                    2,
+                    "failed",
+                    json!({"kind":reason,"message":"failure","item_incarnation_id":retry["item_incarnation_id"]}),
+                )],
+            );
+            let song = item(&outcome);
+            assert_eq!(!song.artifact_set_id.is_empty(), retained, "{reason}");
+            #[cfg(feature = "native-host")]
+            assert_eq!(
+                app.native()
+                    .blocked_draws
+                    .iter()
+                    .any(|(id, code)| id == &song.bvid && code == reason),
+                matches!(reason, "content_paid" | "content_preview")
+            );
+            assert_eq!(
+                song.content_block().map(|b| b.code()),
+                (reason != "network").then_some(reason)
+            );
+        }
     }
 
     #[test]

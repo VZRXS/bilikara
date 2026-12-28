@@ -1614,6 +1614,29 @@ fn uid_page_entries(
                 Value::String(format!("https://space.bilibili.com/{owner_uid}")),
             );
         }
+        // Keep list-provided restriction facts through the local refresh.
+        // Upload normalization filters on these before projecting public fields.
+        for key in ["is_charging_arc", "is_lesson_video"] {
+            if video.get(key).and_then(crate::native_video::flag) == Some(true) {
+                object.insert(key.into(), Value::Bool(true));
+            }
+        }
+        if let Some(jump) = first_text(video, &["jump_url"])
+            && let Ok(url) = url::Url::parse("https://www.bilibili.com/")
+                .unwrap()
+                .join(&jump)
+            && matches!(
+                url.host_str(),
+                Some("www.bilibili.com" | "bilibili.com" | "m.bilibili.com")
+            )
+            && bilikara_rust::content_gate::metadata(bilikara_rust::content_gate::VideoFacts {
+                redirect_path: url.path(),
+                ..Default::default()
+            })
+            .is_err()
+        {
+            object.insert("redirect_url".into(), Value::String(url.path().into()));
+        }
         add_video_extras(object, video);
         output.push(entry);
     }
@@ -3083,6 +3106,26 @@ mod tests {
         ] {
             assert!(required_uid(input).is_err());
         }
+    }
+
+    #[test]
+    fn content_gate_review_uid_list_preserves_restrictions_for_upload() {
+        let entries = uid_page_entries(
+            "42",
+            &[
+                json!({"bvid":"BV1xx411c7mD","title":"sample","is_charging_arc":1}),
+                json!({"bvid":"BV1xx411c7mE","title":"sample","is_lesson_video":true}),
+                json!({"bvid":"BV1xx411c7mF","title":"sample","jump_url":"//www.bilibili.com/bangumi/play/ep1"}),
+                json!({"bvid":"BV1xx411c7mG","title":"sample","is_charging_arc":0,"is_lesson_video":false,"jump_url":"https://www.bilibili.com/festival/fixture"}),
+            ],
+            &[],
+            &mut HashSet::new(),
+        );
+        assert_eq!(entries.len(), 4);
+        let upload = crate::cloudflare_service::normalize_entries(&entries);
+        assert_eq!(upload.len(), 1);
+        assert_eq!(upload[0]["bvid"], "BV1xx411c7mG");
+        assert!(upload[0].get("jump_url").is_none());
     }
 
     #[test]

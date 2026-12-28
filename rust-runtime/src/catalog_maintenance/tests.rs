@@ -240,6 +240,20 @@ fn upload_keeps_bounded_authenticated_recipe_counters_and_atomic_known_set() {
 }
 
 #[test]
+fn content_gate_review_source_upload_filters_charging_and_lessons() {
+    let mut fixture = Fixture::default();
+    fixture.pages.insert(
+        ("42".into(), 1),
+        vec![
+            item(1),
+            json!({"bvid":"BV0000000002","is_charging_arc":true,"title":"fixture"}),
+            json!({"bvid":"BV0000000003","is_lesson_video":true,"title":"fixture"}),
+        ],
+    );
+    run(&mut fixture, &options(), vec!["42".into()]).unwrap();
+    assert_eq!(fixture.uploads, vec![vec![item(1)]]);
+}
+#[test]
 fn source_paging_refetches_probe_filters_before_boundary_and_deduplicates() {
     let mut fixture = Fixture::default();
     let config = options();

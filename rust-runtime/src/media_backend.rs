@@ -1793,7 +1793,7 @@ pub(crate) mod tests {
         path
     }
 
-    fn write_audio_fixture(path: &Path, samples: &[Vec<u8>]) {
+    pub(crate) fn write_audio_fixture(path: &Path, samples: &[Vec<u8>]) {
         let file = File::create(path).expect("create fixture");
         let config = Mp4Config {
             major_brand: "isom".parse().unwrap(),

@@ -130,7 +130,10 @@ pub(crate) struct JobInputs {
 }
 
 /// Preserve each Host's selected-page contract without a serde round trip.
-/// Page duration remains metadata; track validation belongs to the media backend.
+/// Earlier versions ignored metadata duration for completeness. To catch unmarked
+/// previews we now compare only the same part's longest usable track against its
+/// declared length. A short video track alone is fine. Rounding and uneven tails
+/// get the larger of five seconds or 2% slack. The media backend validates tracks.
 pub(crate) fn build_job(
     item: &PlaylistItem,
     inputs: JobInputs,
@@ -196,7 +199,7 @@ pub(crate) fn build_job(
         pages.push(CachePageSpec {
             page: u32::try_from(*page).unwrap_or(0),
             cid: cid.and_then(|v| u64::try_from(v).ok()).unwrap_or(0),
-            duration_seconds: duration.map(|d| d as f64),
+            duration_seconds: duration.filter(|d| *d > 0).map(|d| d as f64),
             label,
         });
     }
@@ -217,7 +220,10 @@ pub(crate) fn build_job(
                 .or_else(|| (item.video_page == item.page).then_some(item.cid))
                 .unwrap_or(0)
                 .max(0) as u64,
-            duration_seconds: None,
+            duration_seconds: index
+                .and_then(|i| item.available_durations.get(i))
+                .filter(|d| **d > 0)
+                .map(|d| *d as f64),
             label: format!("P{}", item.video_page),
         })
     } else {
@@ -1266,6 +1272,11 @@ fn retry_native_host_locked(
             item.id == job.item_id && item.item_incarnation_id == job.item_incarnation_id
         })
         .ok_or_else(|| CacheRuntimeError::new("item_incarnation_mismatch", "此歌曲已更换"))?;
+    if let Some(reason) = items[position].content_block()
+        && reason.confirms_restriction()
+    {
+        return Err(CacheRuntimeError::new(reason.code(), reason.code()));
+    }
     validate_manual_retry(
         &items[position].cache_status,
         force,

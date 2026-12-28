@@ -15,6 +15,9 @@ pub(super) fn video_error(error: crate::native_video::NativeVideoError) -> ApiEr
         &error.code,
         error.message,
     );
+    if let Some(url) = error.official_url {
+        api.extra = json!({"official_url":url});
+    }
     if let Some(binding) = error.binding {
         api.extra = json!({"binding":binding});
     }
@@ -79,6 +82,12 @@ pub(super) fn dispatch(
                 network::RefreshReason::Manual
             )?))
         };
+    }
+    if path == "/api/catalog/upload" {
+        return with_app(|app| {
+            app.native_authorize(identity, true)?;
+            catalog_upload::route(app.native(), &context.directory, method, &body)
+        });
     }
     if path == "/api/catalog/contributor-key" {
         return with_app(|app| {
@@ -341,7 +350,7 @@ pub(super) fn dispatch(
     }
     if path == "/api/playlist/add" {
         let url = text(&body, "url")?;
-        let (cookie, session_generation, requester, requester_user_id, default_audio_track) =
+        let (cookie, session_generation, requester, requester_user_id, default_audio_track, permit) =
             with_app(|app| {
                 let requester =
                     app.native_requester(identity, body["requester_name"].as_str().unwrap_or(""))?;
@@ -367,6 +376,7 @@ pub(super) fn dispatch(
                     requester,
                     user.id.clone(),
                     snapshot.player_settings.default_audio_track,
+                    app.native().upload.permit.clone(),
                 ))
             })?;
         let mut request: NativeVideoRequest = serde_json::from_value(json!({
@@ -378,11 +388,11 @@ pub(super) fn dispatch(
         request.default_audio_track = default_audio_track;
         let item = fetch_native_video(&request, &cookie).map_err(|error| {
             if let Some(bvid) = &error.missing_bvid {
-                catalog::delete_invalid(bvid);
+                catalog::delete_invalid(bvid, &permit);
             }
             video_error(error)
         })?;
-        let (snapshot, accepted_item) = with_app(|app| {
+        let snapshot = with_app(|app| {
             if context.stop.load(Ordering::Acquire) {
                 return Err(ApiError::new(503, "stopped", "Host 已停止"));
             }
@@ -424,12 +434,11 @@ pub(super) fn dispatch(
                 }
                 return Err(error);
             }
-            Ok((
-                app.native_snapshot(host)?,
-                catalog_append::accepted_item(app, &item.id)?,
-            ))
+            if permit.load(Ordering::Acquire) {
+                catalog_append::defer(app, &item.id)?;
+            }
+            app.native_snapshot(host)
         })?;
-        catalog_append::enqueue(&context.directory, &accepted_item);
         return Ok(snapshot);
     }
     if path == "/api/cache/audio" {

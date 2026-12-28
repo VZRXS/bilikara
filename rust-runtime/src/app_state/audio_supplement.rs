@@ -170,7 +170,8 @@ pub(super) fn apply_event(
             supplement.status = "ready".into();
             supplement.progress = Some(100.0);
         }
-        CacheEvent::Failed { message }
+        CacheEvent::ContentBlocked { code: message }
+        | CacheEvent::Failed { message }
         | CacheEvent::Cancelled { message }
         | CacheEvent::Evicted { message }
         | CacheEvent::Reset { message, .. } => {

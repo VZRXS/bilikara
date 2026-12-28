@@ -22,6 +22,23 @@ export async function localServer(handler) {
   return { server, errors, base: `http://127.0.0.1:${server.address().port}`, async close() { for (const socket of sockets) socket.destroy(); await new Promise(resolve => server.close(resolve)); assert.deepEqual(errors, []); } };
 }
 
+// One small real song. Its container declares about 26 minutes for a single
+// picture, so an ordinary part passes the media check and an hour does not.
+export const checkedSeconds = 90, tooLongSeconds = 3600;
+export function songMedia(gate = async () => {}) {
+  const files = { video: readFileSync(path.join(root, 'tests/fixtures/bbdown/video.mp4')), audio: readFileSync(path.join(root, 'tests/fixtures/bbdown/audio.m4a')) };
+  const track = (id, name) => ({ id, codecid: 7, baseUrl: `https://api.bilibili.com/fixture/song/${name}`, bandwidth: 10 });
+  return { requests: 0, async respond(raw, headers = {}) {
+    const { pathname } = new URL(raw, 'https://api.bilibili.com');
+    if (pathname === '/x/player/wbi/playurl') return { code: 0, data: { dash: { video: [track(80, 'video')], audio: [track(30280, 'audio')] } } };
+    if (!pathname.startsWith('/fixture/song/')) return undefined;
+    this.requests++; await gate();
+    const data = files[pathname.split('/').at(-1)], range = /^bytes=(\d+)-(\d*)$/u.exec(headers.range || '');
+    const begin = range ? Number(range[1]) : 0, end = range?.[2] ? Number(range[2]) : data.length - 1;
+    return { fixtureResponse: { rawBody: data.subarray(begin, end + 1), status: range ? 206 : 200, headers: { 'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes', ...(range ? { 'Content-Range': `bytes ${begin}-${end}/${data.length}` } : {}) } } };
+  } };
+}
+
 export async function videoFixture(respond, certs = path.join(root, 'tests/fixtures/video_service'), postHandler) {
   const requests = [], posts = [], headers = [], tlsErrors = [];
   const fixture = await localServer(async (request, body) => {

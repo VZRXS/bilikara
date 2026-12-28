@@ -55,8 +55,27 @@ pub(super) fn resolve(
     check()?;
     let selected = match first {
         // Without a usable original, a transient playurl failure must retry.
-        None => alternative()?,
-        Some(source) => choose(Some(source), || alternative().ok().flatten()),
+        None => match alternative() {
+            Err(error)
+                if error.kind == "content_no_media" && track.kind == ExpectedMediaKind::Audio =>
+            {
+                None
+            }
+            result => result?,
+        },
+        Some(source @ Durl::Single { mp4: true, .. }) => Some(source),
+        Some(source) => {
+            let fallback = match alternative() {
+                Err(e)
+                    if bilikara_rust::content_gate::Block::from_code(&e.kind)
+                        .is_some_and(|block| block.confirms_restriction()) =>
+                {
+                    return Err(e);
+                }
+                result => result.ok().flatten(),
+            };
+            choose(Some(source), || fallback)
+        }
     };
     check()?;
     let stream = match selected {
@@ -163,6 +182,44 @@ mod tests {
         .unwrap();
         assert_eq!(selected.stream.url, "https://test/dash");
         assert!(selected.extraction.is_none());
+    }
+
+    #[test]
+    fn content_gate_review_video_without_audio_keeps_durl_message() {
+        let spec = crate::cache_runtime::tests::job(Path::new("unused"));
+        let track = &track_specs(&spec).unwrap()[1];
+        for backup in [
+            Ok(None),
+            Err(CacheRuntimeError::new("content_no_media", "empty")),
+        ] {
+            let dash =
+                streams(json!({"dash":{"video":[{"baseUrl":"https://test/video","id":80}]}}));
+            let error = resolve_bilibili(&spec, track, dash, &AtomicBool::new(false), || backup)
+                .err()
+                .unwrap();
+            assert_eq!(error.kind, "durl_missing");
+            assert!(error.message.contains("P1 [durl_missing]"));
+            assert!(is_terminal_track_error(&error));
+        }
+    }
+
+    #[test]
+    fn content_gate_review_flv_survives_empty_fallback() {
+        let spec = crate::cache_runtime::tests::job(Path::new("unused"));
+        let track = &track_specs(&spec).unwrap()[1];
+        for (kind, expected) in [
+            ("content_no_media", "durl_unavailable"),
+            ("content_preview", "content_preview"),
+        ] {
+            let original = streams(json!({"durl":[{"url":"https://test/full.flv"}]})).durl;
+            let error = resolve(track, original, &AtomicBool::new(false), || {
+                Err(CacheRuntimeError::new(kind, "fixture"))
+            })
+            .err()
+            .unwrap();
+            // No extraction companion in this fixture. Reaching that check proves the FLV survived.
+            assert_eq!(error.kind, expected);
+        }
     }
 
     #[test]

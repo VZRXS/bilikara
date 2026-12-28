@@ -123,6 +123,8 @@ pub(crate) struct RebuildPaths {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CatalogCompletion {
+    #[serde(skip)]
+    pub permit: Option<Arc<std::sync::atomic::AtomicBool>>,
     #[serde(default)]
     pub authorization: crate::cloudflare_service::AppendAuthorization,
     pub base_url: String,
@@ -328,6 +330,7 @@ pub(crate) fn complete_catalog(
                 user_agent: catalog.user_agent.clone(),
                 timeout_ms: catalog.timeout_ms,
                 operation: CloudflareOperation::EnqueueAppend {
+                    permit: catalog.permit.clone(),
                     authorization: catalog.authorization.clone(),
                     entries: outcome.entries.clone(),
                 },

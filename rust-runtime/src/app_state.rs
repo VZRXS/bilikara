@@ -117,9 +117,20 @@ pub struct CacheDownloadProgress {
     pub tracks: Vec<CacheDownloadTrack>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ContentCheck {
+    pub checked: bool,
+    pub interactive: bool,
+    pub code: Option<String>,
+    pub official_url: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PlaylistItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<ContentCheck>,
     #[serde(
         default,
         skip_serializing_if = "bilikara_rust::media_source::MediaSource::is_bilibili"
@@ -399,9 +410,42 @@ pub struct AppStateSeed {
     pub updated_at: f64,
 }
 
+// Lookup failures do not establish content policy or replace a published program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VideoLookupFailure {
+    Unavailable,
+    Deferred,
+}
+
+impl VideoLookupFailure {
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::Unavailable => "video_unavailable",
+            Self::Deferred => "video_check_deferred",
+        }
+    }
+
+    pub(crate) fn status(self) -> &'static str {
+        match self {
+            Self::Unavailable => "failed",
+            Self::Deferred => "pending",
+        }
+    }
+
+    pub(crate) fn from_code(code: &str) -> Option<Self> {
+        [Self::Unavailable, Self::Deferred]
+            .into_iter()
+            .find(|f| f.code() == code)
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PlaylistItemPatch {
+    #[serde(skip)]
+    pub(crate) lookup_failure: Option<VideoLookupFailure>,
+    #[serde(skip)]
+    pub(crate) content: Option<ContentCheck>,
     #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
@@ -461,6 +505,10 @@ pub enum CacheEvent {
         item_incarnation_id: String,
         artifact_set_id: String,
         artifact_relative_directory: String,
+    },
+    #[serde(skip)]
+    ContentBlocked {
+        code: String,
     },
     Failed {
         message: String,
@@ -1598,6 +1646,7 @@ fn assign_new_item_incarnation(
     item.cache_status = "pending".to_owned();
     item.cache_progress = 0.0;
     item.cache_activity_at = 0.0;
+    item.restore_content_failure();
     Ok(())
 }
 
@@ -2853,10 +2902,42 @@ fn reset_local_av_delay(data: &mut AppStateData) {
     let _ = apply_av_delay(data, &AvDelayCommand::ResetLocal);
 }
 
+impl PlaylistItem {
+    pub(crate) fn content_block(&self) -> Option<bilikara_rust::content_gate::Block> {
+        self.content
+            .as_ref()?
+            .code
+            .as_deref()
+            .and_then(bilikara_rust::content_gate::Block::from_code)
+    }
+
+    // An ambiguous failure belongs to one download, never to the next
+    // attempt or a restored copy of the song.
+    fn clear_transient_content_failure(&mut self) {
+        if self
+            .content_block()
+            .is_some_and(|reason| !reason.confirms_restriction())
+            && let Some(check) = &mut self.content
+        {
+            check.code = None;
+            self.cache_message = default_cache_message();
+        }
+    }
+
+    fn restore_content_failure(&mut self) {
+        self.clear_transient_content_failure();
+        if let Some(block) = self.content_block() {
+            self.cache_status = "failed".into();
+            self.cache_message = block.code().into();
+        }
+    }
+}
+
 fn sanitize_backup_item(mut item: PlaylistItem) -> PlaylistItem {
     item.cache_status = "pending".to_owned();
     item.cache_progress = 0.0;
     item.cache_message = "待缓存".to_owned();
+    item.restore_content_failure();
     item.item_incarnation_id.clear();
     clear_committed_artifact(&mut item, true);
     item
@@ -2899,6 +2980,23 @@ fn apply_item_patch(item: &mut PlaylistItem, patch: &PlaylistItemPatch) {
                 item.$field = value.clone();
             }
         };
+    }
+    if let Some(check) = &patch.content {
+        item.content = Some(check.clone());
+        if check.checked && VideoLookupFailure::from_code(&item.cache_message).is_some() {
+            if item.cache_status == "ready" {
+                item.cache_message.clear();
+            } else {
+                item.cache_status = default_cache_status();
+                item.cache_message = default_cache_message();
+            }
+        }
+    }
+    if let Some(failure) = patch.lookup_failure {
+        if item.cache_status != "ready" {
+            item.cache_status = failure.status().into();
+        }
+        item.cache_message = failure.code().into();
     }
     replace!(title);
     replace!(part_title);
@@ -3010,6 +3108,7 @@ fn terminal_cache_event(event: &CacheEvent) -> bool {
     matches!(
         event,
         CacheEvent::Ready { .. }
+            | CacheEvent::ContentBlocked { .. }
             | CacheEvent::Failed { .. }
             | CacheEvent::Cancelled { .. }
             | CacheEvent::Evicted { .. }
@@ -3216,10 +3315,15 @@ fn apply_cache_event(
     }
     if matches!(
         event,
-        CacheEvent::Ready { .. } | CacheEvent::Reset { .. } | CacheEvent::Evicted { .. }
+        CacheEvent::Ready { .. }
+            | CacheEvent::ContentBlocked { .. }
+            | CacheEvent::Reset { .. }
+            | CacheEvent::Evicted { .. }
     ) {
         data.audio_supplements.remove(item_id);
     }
+    let playing =
+        data.current_item_started && data.current_item.as_ref().is_some_and(|i| i.id == item_id);
     let item = data
         .find_item_mut(item_id)
         .ok_or_else(|| rejected("item_not_found", "playlist item does not exist"))?;
@@ -3228,6 +3332,7 @@ fn apply_cache_event(
     }
     match event {
         CacheEvent::Queued { message } => {
+            item.clear_transient_content_failure();
             if !active.refresh {
                 item.cache_status = "queued".to_owned();
             }
@@ -3279,6 +3384,9 @@ fn apply_cache_event(
             artifact_set_id,
             artifact_relative_directory,
         } => {
+            if let Some(check) = &mut item.content {
+                check.code = None;
+            }
             item.cache_status = "ready".to_owned();
             item.cache_progress = progress.clamp(0.0, 100.0);
             item.cache_message.clone_from(message);
@@ -3293,6 +3401,26 @@ fn apply_cache_event(
                     ExecuteError::Internal("validated Ready selection is missing".to_owned())
                 })?,
             );
+        }
+        CacheEvent::ContentBlocked { code } => {
+            let reason = bilikara_rust::content_gate::Block::from_code(code)
+                .ok_or_else(|| rejected("invalid_content_code", "Invalid content code"))?;
+            let url = item
+                .media_source
+                .canonical_url()
+                .unwrap_or_else(|| crate::native_video::official_video(&item.bvid, item.aid));
+            item.content = Some(ContentCheck {
+                checked: true,
+                interactive: false,
+                code: Some(code.clone()),
+                official_url: url,
+            });
+            item.cache_message.clone_from(code);
+            if item.artifact_set_id.is_empty() || (!playing && reason.confirms_restriction()) {
+                item.cache_status = "failed".into();
+                item.cache_progress = 0.;
+                clear_committed_artifact(item, false);
+            }
         }
         CacheEvent::Failed { message } => {
             if !active.refresh {
@@ -3352,7 +3480,10 @@ fn apply_cache_event(
         active.terminal_event = Some(event.clone());
     }
     let result = if changed {
-        MutationResult::changed(json!({"applied": true, "replayed": false}), false)
+        MutationResult::changed(
+            json!({"applied": true, "replayed": false}),
+            matches!(event, CacheEvent::ContentBlocked { .. }),
+        )
     } else {
         MutationResult::unchanged(json!({"applied": true, "replayed": false}))
     };
@@ -5743,6 +5874,7 @@ impl AppState {
                 cache_attempt_token,
                 event:
                     CacheEvent::Ready { .. }
+                    | CacheEvent::ContentBlocked { .. }
                     | CacheEvent::Failed { .. }
                     | CacheEvent::Cancelled { .. }
                     | CacheEvent::Evicted { .. }
@@ -7071,6 +7203,7 @@ mod tests {
 
     fn item(id: &str, bvid: &str, requester_name: &str) -> PlaylistItem {
         PlaylistItem {
+            content: None,
             media_source: Default::default(),
             id: id.to_owned(),
             original_url: format!("https://example.test/{id}"),
@@ -11283,6 +11416,8 @@ mod tests {
             schema_version: 1,
             item_id: "a".to_owned(),
             changes: PlaylistItemPatch {
+                content: None,
+                lookup_failure: None,
                 title: Some("enriched title".to_owned()),
                 part_title: Some("enriched part".to_owned()),
                 display_title: Some("enriched display".to_owned()),

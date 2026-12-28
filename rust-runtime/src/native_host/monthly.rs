@@ -6,9 +6,7 @@
 //! automatic startup scan, or mutation of the user's configured local library.
 use super::*;
 use crate::bilibili_service::BilibiliHttpClient;
-use crate::cloudflare_service::{
-    CloudflareOperation, CloudflareServiceRequest, execute_cloudflare,
-};
+use crate::cloudflare_service::{CloudflareOperation, CloudflareServiceRequest, execute_guarded};
 use crate::gatcha_refresh::RefreshControl;
 use crate::shared_catalog::{CatalogOperation, CatalogRequest, execute_catalog};
 use std::collections::{BTreeSet, HashSet};
@@ -146,6 +144,8 @@ fn refresh_uid(
     entries.retain(|entry| {
         bvid(entry).is_some_and(|bv| !known.contains(bv) && seen.insert(bv.to_owned()))
     });
+    // Count and mark only the records actually offered for upload.
+    content::retain_allowed(&mut entries);
     let mut uploaded = 0;
     for chunk in entries.chunks(500) {
         source.pause(0)?;
@@ -158,6 +158,7 @@ fn refresh_uid(
 }
 
 struct NetworkSource {
+    permit: Arc<AtomicBool>,
     context: Arc<HostContext>,
     request: CatalogRequest,
     secret: String,
@@ -199,18 +200,22 @@ impl Source for NetworkSource {
         // ordinary per-request append is not an equivalent replacement.
         crate::shared_catalog::invalidate()
             .map_err(|e| ApiError::new(e.status_code, &e.kind, e.message))?;
-        let result = execute_cloudflare(&CloudflareServiceRequest {
-            schema_version: 1,
-            base_url: self.request.base_url.clone(),
-            user_agent: self.request.user_agent.clone(),
-            timeout_ms: 120_000,
-            operation: CloudflareOperation::Request {
-                method: "POST".into(),
-                path: "/batch-add?sync_google=1".into(),
-                payload: Some(json!({"records":entries})),
-                authorization: format!("Bearer {}", self.secret),
+        let result = execute_guarded(
+            &CloudflareServiceRequest {
+                schema_version: 1,
+                base_url: self.request.base_url.clone(),
+                user_agent: self.request.user_agent.clone(),
+                timeout_ms: 120_000,
+                operation: CloudflareOperation::Request {
+                    method: "POST".into(),
+                    path: "/batch-add?sync_google=1".into(),
+                    payload: Some(json!({"records":entries})),
+                    authorization: format!("Bearer {}", self.secret),
+                },
             },
-        });
+            None,
+            Some(&self.permit),
+        );
         let _ = crate::shared_catalog::invalidate();
         let result =
             result.map_err(|_| ApiError::new(502, "monthly_upload", "曲库批量写入失败"))?;
@@ -220,6 +225,9 @@ impl Source for NetworkSource {
         Ok(())
     }
     fn pause(&self, seconds: u64) -> Result<(), ApiError> {
+        if !self.permit.load(Ordering::Acquire) {
+            return Err(ApiError::new(409, "upload_disabled", "共享歌库上传已关闭"));
+        }
         self.control
             .sleep(Duration::from_secs(seconds))
             .map_err(|_| ApiError::new(409, "cancelled", "维护任务已停止"))
@@ -257,7 +265,10 @@ impl Drop for Lease {
 }
 
 pub(super) fn start(context: &Arc<HostContext>, secret: &str) -> Result<Value, ApiError> {
-    with_app(|app| {
+    let permit = with_app(|app| {
+        if !app.native().upload.settings.enabled {
+            return Err(ApiError::new(409, "upload_disabled", "共享歌库上传已关闭"));
+        }
         if app.native().monthly_refresh_active {
             return Err(ApiError::new(
                 409,
@@ -266,7 +277,7 @@ pub(super) fn start(context: &Arc<HostContext>, secret: &str) -> Result<Value, A
             ));
         }
         app.native().monthly_refresh_active = true;
-        Ok(())
+        Ok(app.native().upload.permit.clone())
     })?;
     let lease = Lease;
     let context_for_worker = context.clone();
@@ -281,6 +292,7 @@ pub(super) fn start(context: &Arc<HostContext>, secret: &str) -> Result<Value, A
                 let control = RefreshControl::default();
                 control.follow_host(context.stop.clone());
                 let source = NetworkSource {
+                    permit,
                     context: context.clone(),
                     request: CatalogRequest {
                         timeout_ms: 120_000,
@@ -386,7 +398,15 @@ mod tests {
             }
             let (entries, visible_total, raw_count) = match (uid, number) {
                 ("1", _) => (vec![entry(1, "1")], 1, 1),
-                ("2", 1) => (vec![entry(3, "2"), entry(2, "2")], 51, 50),
+                ("2", 1) => (
+                    vec![
+                        entry(3, "2"),
+                        entry(2, "2"),
+                        json!({"bvid":"BV0000000009","is_lesson_video":true,"title":"fixture"}),
+                    ],
+                    51,
+                    50,
+                ),
                 ("2", 2) => (vec![entry(3, "2"), entry(4, "2")], 51, 1),
                 ("3", _) => (vec![entry(5, "3")], 8001, 50),
                 _ => panic!("unexpected page {uid}/{number}"),

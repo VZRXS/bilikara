@@ -611,6 +611,17 @@ pub(crate) struct NativeSession {
     pub owner_enrichment_attempts: HashMap<String, f64>,
     pub ratings: crate::native_host::ratings::RatingLedger,
     pub invalid_catalog_deletions: VecDeque<(String, std::time::Instant)>,
+    #[cfg(test)]
+    pub lookup_fixture:
+        Option<fn() -> Result<super::ContentCheck, crate::native_video::NativeVideoError>>,
+    pub content_checking: Option<String>,
+    pub content_waiters: Vec<std::sync::mpsc::Sender<Result<(), ApiError>>>,
+    pub content_retries: HashMap<String, (std::time::Instant, std::time::Duration)>,
+    pub content_pause: Option<std::time::Instant>,
+    pub upload: crate::native_host::catalog_upload::Upload,
+    pub pending_appends: std::collections::HashSet<String>,
+    pub blocked_draws: VecDeque<(String, String)>,
+    pub recent_draws: VecDeque<(String, Instant)>,
     pub remote_export_ready: bool,
     pub startup_warning: String,
     pub updates: crate::native_host::updates::UpdateState,

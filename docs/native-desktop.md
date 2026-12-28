@@ -363,9 +363,11 @@ A performance counts once even when nobody rates it: LAN Remotes send five stars
 songs later. The Host takes the first, under the name of the song's requester, and none when anybody
 rated the song by hand.
 
-Each committed explicit request of a Bilibili song may enqueue its public metadata for the Catalog.
-A full queue or a failed delivery does not undo the request. Login, startup and library import never
-publish in bulk.
+The Host stores its [automatic catalog contribution](shared-catalog.md#requests-and-automatic-contributions)
+switch and first-use notice in `catalog-upload.json` beside `host-state.json`. A missing file means
+enabled and awaiting notice. An unreadable or malformed file disables contributions. Only the
+Host can read or change this preference through `/api/catalog/upload`. A failed save leaves
+the previous choice in effect. A full upload queue or failed delivery never undoes a request.
 
 Administrator operations need the local Host identity and the administrator secret; LAN and Internet
 Remotes cannot call them, even with the secret. The `catalog_write` and `maintenance` capabilities

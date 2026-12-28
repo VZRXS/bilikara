@@ -10,10 +10,13 @@ It exercises default Host Dolby validation; no encoder or media executable is
 added to the application or invoked by the tests.
 The AAC and FLAC clips are about one second long. The H.264 fixture presents its single sample
 for two seconds (mdhd timescale 256, mvhd/tkhd duration 2000 at timescale 1000). Playlist
-metadata deliberately reports a different duration to guard against restoring
-metadata-duration completeness checks. Tests copy these local bytes through the
-controlled child in `tests/bbdown_fixture.rs`, then use real Runtime inspection,
-normalization and publication. No media CLI is invoked by these tests.
+metadata now declares the expected part length. These fixtures used to report
+999 seconds deliberately to prevent any metadata duration check. Detecting
+unmarked previews now requires a one-sided check against the longest track
+of that part, with a tolerance of five seconds or 2%, whichever is larger.
+Tests copy these local bytes through the controlled child in
+`tests/bbdown_fixture.rs`, then use real Runtime inspection, normalization and
+publication. No media CLI is invoked by these tests.
 
 `video-reordered-start.mp4` is a 2376-byte, 24-packet synthetic AVC timing
 fixture (160x90, time base 1/16000). Its fragmented sample table has PTS bounds

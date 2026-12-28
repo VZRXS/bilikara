@@ -365,7 +365,8 @@ fn run(
                 let (items, _) = page_with_retry(source, options, uid, page)?;
                 let count = items.len();
                 for item in items {
-                    if let Some(id) = entry_id(&item)
+                    if crate::native_video::restriction(&item).is_ok()
+                        && let Some(id) = entry_id(&item)
                         && seen.insert(id.to_owned())
                         && !known.contains(id)
                     {

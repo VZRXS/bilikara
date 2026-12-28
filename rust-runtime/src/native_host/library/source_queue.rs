@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, VecDeque};
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct SourceJob {
+    #[serde(skip)]
+    local_only: bool,
     uid: String,
     folder_ids: Option<Vec<String>>,
     folder_titles: BTreeMap<String, String>,
@@ -49,6 +51,11 @@ impl SourceQueue {
     pub(crate) fn snapshot(&self) -> Value {
         json!({"pending":self.pending,"active":self.active,"failed":self.failed,
             "completed":{"uids":self.completed_uids,"favorites":self.completed_favorites}})
+    }
+    pub(crate) fn revoke_uploads(&mut self) {
+        for job in &mut self.pending {
+            job.local_only = true;
+        }
     }
     pub(crate) fn clear(&mut self) {
         self.pending.clear();
@@ -95,6 +102,7 @@ impl SourceQueue {
                     continue;
                 };
                 let job = SourceJob {
+                    local_only: false,
                     uid: uid.into(),
                     folder_ids: source["folder_id"].as_str().map(|id| vec![id.into()]),
                     folder_titles: BTreeMap::new(),
@@ -129,6 +137,7 @@ impl SourceQueue {
                 ids.dedup();
                 if ids.len() <= 100 {
                     let duplicate = pending.folder_ids.as_ref() == Some(&ids);
+                    pending.local_only |= job.local_only;
                     pending.folder_ids = Some(ids);
                     pending.folder_titles.extend(job.folder_titles.clone());
                     return Ok(json!({"queued":true,"duplicate":duplicate,"uid":job.uid}));
@@ -217,6 +226,7 @@ fn enqueue_for(
             ));
         }
         let response = session.library_queue.enqueue(SourceJob {
+            local_only: !session.upload.settings.enabled,
             uid,
             folder_ids: folders,
             folder_titles,
@@ -252,9 +262,14 @@ pub(super) fn run_next(context: &HostContext) -> bool {
             .library_queue
             .failed
             .retain(|v| !v.same_source(&job));
-        Ok(Some((job, session.cookie.clone(), lease)))
+        let permit = if job.local_only {
+            Arc::default()
+        } else {
+            session.upload.permit.clone()
+        };
+        Ok(Some((job, session.cookie.clone(), lease, permit)))
     });
-    let Ok(Some((job, cookie, lease))) = work else {
+    let Ok(Some((job, cookie, lease, permit))) = work else {
         return false;
     };
     let path = if job.folder_ids.is_some() {
@@ -282,6 +297,7 @@ pub(super) fn run_next(context: &HostContext) -> bool {
             &context.directory,
             value,
             job.folder_ids.is_some(),
+            permit,
             &control,
         );
     }
@@ -329,6 +345,7 @@ mod tests {
     fn titles_travel_with_jobs_without_changing_source_identity() {
         let mut q = SourceQueue::default();
         let mut job = SourceJob {
+            local_only: false,
             uid: "1".into(),
             folder_ids: Some(vec!["2".into()]),
             folder_titles: BTreeMap::new(),
@@ -342,12 +359,14 @@ mod tests {
         assert!(q.pending.is_empty());
         assert_eq!(q.snapshot()["active"]["folder_titles"]["2"], "🎤 收藏");
         let next = SourceJob {
+            local_only: false,
             uid: "1".into(),
             folder_ids: Some(vec!["3".into()]),
             folder_titles: BTreeMap::from([("3".into(), "Three".into())]),
         };
         q.enqueue(next).unwrap();
         let more = SourceJob {
+            local_only: false,
             uid: "1".into(),
             folder_ids: Some(vec!["4".into()]),
             folder_titles: BTreeMap::from([("4".into(), "Four".into())]),
@@ -370,6 +389,7 @@ mod tests {
     fn favorite_jobs_merge_pending_selections_and_detect_subset_duplicates() {
         let mut q = SourceQueue::default();
         let job = |ids: &[&str]| SourceJob {
+            local_only: false,
             uid: "1".into(),
             folder_ids: Some(ids.iter().map(|v| (*v).into()).collect()),
             folder_titles: BTreeMap::new(),
@@ -384,11 +404,13 @@ mod tests {
     fn queue_deduplicates_pending_and_active_and_preserves_fifo() {
         let mut q = SourceQueue::default();
         let first = SourceJob {
+            local_only: false,
             uid: "1".into(),
             folder_ids: None,
             folder_titles: BTreeMap::new(),
         };
         let second = SourceJob {
+            local_only: false,
             uid: "2".into(),
             folder_ids: None,
             folder_titles: BTreeMap::new(),
@@ -406,11 +428,13 @@ mod tests {
     fn removal_cancels_only_the_matching_pending_and_failed_source() {
         let mut q = SourceQueue::default();
         let up = SourceJob {
+            local_only: false,
             uid: "42".into(),
             folder_ids: None,
             folder_titles: BTreeMap::new(),
         };
         let favorites = SourceJob {
+            local_only: false,
             uid: "42".into(),
             folder_ids: Some(vec!["10".into(), "11".into()]),
             folder_titles: BTreeMap::from([
@@ -439,6 +463,7 @@ mod tests {
     fn deleting_a_pulling_source_removes_its_active_placeholder() {
         let mut q = SourceQueue {
             active: Some(SourceJob {
+                local_only: false,
                 uid: "42".into(),
                 folder_ids: Some(vec!["10".into(), "11".into()]),
                 folder_titles: BTreeMap::from([
@@ -463,6 +488,7 @@ mod tests {
     fn late_pull_failure_keeps_only_remaining_folders_and_preserves_queued_readd() {
         let mut q = SourceQueue::default();
         let folders = SourceJob {
+            local_only: false,
             uid: "42".into(),
             folder_ids: Some(vec!["10".into(), "11".into()]),
             folder_titles: BTreeMap::from([
@@ -500,6 +526,7 @@ mod tests {
         // This lease belongs to this local session, not the global test AppState.
         lease.complete = true;
         session.library_queue.active = Some(SourceJob {
+            local_only: false,
             uid: "42".into(),
             folder_ids: None,
             folder_titles: BTreeMap::new(),
@@ -514,10 +541,27 @@ mod tests {
         assert!(TaskLease::start(&mut session, true, "queued_source", false, true).is_err());
     }
     #[test]
+    fn catalog_upload_revocation_keeps_the_local_work_only() {
+        let mut q = SourceQueue::default();
+        let job = |id: &str| SourceJob {
+            uid: "1".into(),
+            folder_ids: Some(vec![id.into()]),
+            folder_titles: BTreeMap::new(),
+            local_only: false,
+        };
+        q.enqueue(job("1")).unwrap();
+        q.revoke_uploads();
+        q.enqueue(job("2")).unwrap();
+        assert_eq!(q.pending.len(), 1);
+        assert!(q.pending.front().unwrap().local_only);
+        assert!(q.snapshot()["pending"][0].get("local_only").is_none());
+    }
+    #[test]
     fn queue_is_bounded_without_dropping_existing_work() {
         let mut q = SourceQueue::default();
         for uid in 1..=100 {
             q.enqueue(SourceJob {
+                local_only: false,
                 uid: uid.to_string(),
                 folder_ids: None,
                 folder_titles: BTreeMap::new(),
@@ -526,6 +570,7 @@ mod tests {
         }
         assert!(
             q.enqueue(SourceJob {
+                local_only: false,
                 uid: "101".into(),
                 folder_ids: None,
                 folder_titles: BTreeMap::new(),
