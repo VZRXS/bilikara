@@ -808,6 +808,7 @@
         stale: false,
         code: String(error.code || "internet_remote_request_failed"),
         error: String(error.message || "请求失败").slice(0, 256),
+        official_url: globalThis.BilikaraContentNotice?.officialUrl(error.payload?.official_url) || undefined,
         binding: sanitizedManualBinding(error.payload?.binding),
         recovery: error.code === "cast_recovering" ? sanitizedCastRecovery(error.payload?.recovery) : undefined,
       });

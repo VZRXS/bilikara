@@ -20,7 +20,7 @@ owner. Client sheets add only the variants listed here.
 | Room above and below rows | The sheet of each card | Name a new card or a new hidden state in `tests/card_room_browser.test.mjs`. |
 | Dialog headers and close icons | `static/ui-surfaces.css` | Header actions, rating, gacha scope tabs and close icons share one title axis and `--panel-header-content-gap`. |
 | Width of dialogs on phones | `static/host-layout.css`, `--remote-modal-inset-*` in `static/remote.css` | 14px from both sides of the screen. `static/ui-surfaces.css` lifts the limit that browsers set for a modal `dialog`. |
-| Toast | `static/ui-surfaces.css` | Up to 75% of the viewport and 16px from each edge; short messages stay compact. Client sheets set only the stacking layer; `static/host-layout.css` lifts it above the phone dock and keyboard. |
+| Toast | `static/ui-surfaces.css` | Up to 75% of the viewport and 16px from each edge. Plain messages let taps through. `static/content-notice.js` handles official links and dismissal inside a linked message for both clients. Client sheets set the stacking layer. `static/host-layout.css` lifts it above the phone dock and keyboard. |
 
 ## Request
 

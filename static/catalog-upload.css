@@ -1,0 +1,103 @@
+/* SPDX-License-Identifier: Apache-2.0
+   Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+   Copied, translated or ported code keeps this notice and NOTICE. */
+
+/* Nobody asked for this one-time notice, so it takes no height anywhere: its
+   words are one line of the toolbar and "View" is one of the toolbar's
+   actions, which opens the full text as a toolbar menu. */
+.catalog-upload-notice[hidden] { display: none; }
+.catalog-upload-notice { --btn-secondary-border: none; display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--ink); }
+.catalog-upload-notice-title { min-width: 0; margin: 0; font-size: var(--text-help); font-weight: 700; line-height: var(--text-help-line); }
+.catalog-upload-notice-more { flex: none; }
+.catalog-upload-notice-text { margin: 0; color: var(--muted); font-size: var(--text-help); line-height: var(--text-help-line); overflow-wrap: anywhere; }
+/* Both choices are actions of the panel. Long labels can take a full row. */
+.catalog-upload-notice-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.catalog-upload-notice-actions > button { flex: 1 1 0; min-width: max-content; }
+
+/* In a tight desktop toolbar only the line gives way: its words wrap once. */
+html:not([data-host-layout="portrait"]) .has-catalog-upload-notice > .topbar > :is(.host-brand, .top-controls) { flex-shrink: 0; }
+/* On Windows the labelled actions fill the toolbar of a narrow window, so the
+   words use the free part of the caption row above. They let the pointer
+   through and still drag the window; View stays out of that row, beside the
+   wordmark. */
+html:not([data-host-layout="portrait"]) body[data-tauri-platform="windows"] .catalog-upload-notice:not([hidden]) { display: contents; }
+html:not([data-host-layout="portrait"]) body[data-tauri-platform="windows"] .catalog-upload-notice-title {
+  grid-column: 1 / 3;
+  grid-row: 1;
+  justify-self: start;
+  margin-left: calc(var(--host-shell-padding-inline) + 13px);
+  white-space: nowrap;
+  pointer-events: none;
+}
+html:not([data-host-layout="portrait"]) body[data-tauri-platform="windows"] #catalog-upload-notice-more {
+  grid-column: 2;
+  grid-row: 2;
+  justify-self: start;
+}
+
+/* A narrow desktop page has no room between the wordmark and the actions: as
+   on phones, the words go under the wordmark and View stays beside it. */
+@media (max-width: 559px) {
+  html:not([data-host-layout="portrait"]) body:not([data-tauri-platform="windows"]) .catalog-upload-notice:not([hidden]) { display: contents; }
+  html:not([data-host-layout="portrait"]) body:not([data-tauri-platform="windows"]) .catalog-upload-notice-title {
+    position: absolute;
+    top: 47px;
+    left: 13px;
+    font-size: var(--text-caption);
+    line-height: var(--text-caption-line);
+    white-space: nowrap;
+  }
+  /* The opened text leaves the line above it readable. */
+  html:not([data-host-layout="portrait"]) body:not([data-tauri-platform="windows"]) #catalog-upload-notice-panel { margin-top: 6px; }
+}
+/* Narrower still not even View fits there. It ends the line as a link, and the
+   whole line answers. */
+@media (max-width: 449px) {
+  html:not([data-host-layout="portrait"]) body:not([data-tauri-platform="windows"]) .catalog-upload-notice:not([hidden]) { display: flex; position: absolute; top: 47px; left: 13px; gap: 3px; }
+  html:not([data-host-layout="portrait"]) body:not([data-tauri-platform="windows"]) .catalog-upload-notice-title { position: static; }
+  html:not([data-host-layout="portrait"]) body:not([data-tauri-platform="windows"]) #catalog-upload-notice-more {
+    position: static;
+    height: 16px;
+    min-height: 0;
+    padding: 0 3px;
+    border: 0;
+    border-radius: 4px;
+    background: none;
+    box-shadow: none;
+    color: var(--accent-text);
+    line-height: var(--text-caption-line);
+    text-decoration: underline;
+    transform: none;
+  }
+  html:not([data-host-layout="portrait"]) body:not([data-tauri-platform="windows"]) #catalog-upload-notice-more::after { content: ""; position: absolute; inset: 1px 0 -10px; }
+}
+
+/* Phones: the words are the subtitle of the wordmark and View stands beside
+   it, in the room before the action buttons. */
+html[data-host-layout="portrait"] .catalog-upload-notice:not([hidden]) { display: contents; }
+html[data-host-layout="portrait"] .catalog-upload-notice-title {
+  position: absolute;
+  top: 62px;
+  left: 16px;
+  max-width: calc(100% - 32px);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-line);
+  white-space: nowrap;
+}
+html[data-host-layout="portrait"] #catalog-upload-notice-more { position: relative; align-self: center; }
+/* The words below lead to the same text. */
+html[data-host-layout="portrait"] #catalog-upload-notice-more::after { content: ""; position: absolute; inset: -6px 0 -22px; }
+/* A short split-screen window has a 60px toolbar. Keep its divider and the
+   playback controls below it clear of the subtitle and the touch target. */
+@media (max-height: 480px) {
+  html[data-host-layout="portrait"] .catalog-upload-notice-title { top: 45px; line-height: 14px; }
+  html[data-host-layout="portrait"] #catalog-upload-notice-more::after { inset: -6px 0 -15px; }
+}
+/* They say it on Playback, where the app opens. */
+html[data-host-layout="portrait"]:not([data-host-page="playback"]) .catalog-upload-notice:not([hidden]) { display: none; }
+
+/* The name of the setting answers over the whole height of its row. */
+.settings-switch-name[for="catalog-upload-toggle"] { align-self: stretch; cursor: pointer; }
+
+/* The desktop card already supplies the switch row's top inset. */
+:root:not([data-host-layout="portrait"]) #catalog-upload-settings .settings-switch-row { margin-top: -7px; }

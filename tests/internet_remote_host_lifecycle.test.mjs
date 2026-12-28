@@ -322,3 +322,23 @@ test('already queued retired timeout/open callbacks cannot affect a replacement'
   assert.equal(f.statuses.length,statusCount);
   assert.equal(old.control.frames.some(frame=>frame.type==='auth.required'),false);
 });
+
+test('a rejected request keeps its reason and only a checked official link', async () => {
+  const f = fixture(), peer = await createOpened(f), video = 'https://www.bilibili.com/video/BV1xx411c7mD';
+  f.sandbox.BilikaraInternetTransport = f.transport;
+  vm.runInContext(readFileSync(new URL('../static/content-notice.js', import.meta.url), 'utf8'), f.sandbox);
+  peer.authorized = true;
+  const reject = async official_url => {
+    f.sandbox.fetch = async () => ({ok: false, status: 400,
+      json: async () => ({ok: false, code: 'content_paid', error: 'content_paid', official_url})});
+    await f.owner.handlePeerMessage(peer, 'control', {type: 'request', lane: 'control', envelope: {id: 'add-1', seq: 1, kind: 'playlist.add'}});
+    return peer.control.frames.at(-1);
+  };
+  const sent = await reject(video);
+  assert.deepEqual([sent.request_id, sent.accepted, sent.code, sent.error, sent.official_url], ['add-1', false, 'content_paid', 'content_paid', video]);
+  for (const unsafe of ['https://evil.test/video/av1', 'http://www.bilibili.com/video/av1', 'https://a:b@www.bilibili.com/video/av1', 7, undefined]) {
+    const frame = await reject(unsafe);
+    assert.equal(frame.code, 'content_paid');
+    assert.equal('official_url' in frame, false, String(unsafe));
+  }
+});

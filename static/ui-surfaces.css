@@ -66,7 +66,7 @@
 /* The rules below complete text whose own rule names a size only. */
 :root :is(.section-tag, .gatcha-label, .cast-pipeline-label, .catalog-advanced summary, .internet-remote-duration-unit, #app-remote-hint > span,
   .selection-option-meta, .binding-option-meta, .presentation-display-detail, .presentation-display-state,
-  .stage-invite-url, #background-playback-label, #cast-dim-label, #cast-download-pacing-label, #cast-wifi-label) { line-height: var(--text-caption-line); }
+  .stage-invite-url, #background-playback-label, #cast-dim-label, #cast-download-pacing-label, #cast-wifi-label, #catalog-upload-label) { line-height: var(--text-caption-line); }
 :root :is(.gatcha-desc, .backup-text, .presentation-display-name, .result-pager-total, .queue-count, .history-export-field label) { line-height: var(--text-help-line); }
 :root :is(#android-account-title, #android-download-settings-title, #favlist-browse-title, #sources-follow-title, #user-sync-member-label, #user-sync-limit,
   #android-remote-confirmation, #android-remote-status, #gatcha-favlist-sheet-text, .stage-invite-copy > p, .user-sync-dialog > label > span, .empty-state > p,

@@ -5,6 +5,7 @@ import {chromium} from 'playwright';
 
 const app = readFileSync(new URL('../static/app.js', import.meta.url), 'utf8');
 const remote = readFileSync(new URL('../static/remote.js', import.meta.url), 'utf8');
+const notice = readFileSync(new URL('../static/content-notice.js', import.meta.url), 'utf8');
 function section(start, end, source = app) {
   const first = source.indexOf(start);
   const last = source.indexOf(end, first);
@@ -17,6 +18,7 @@ test('Host queue retry appears after five idle seconds without a new snapshot', 
   t.after(() => browser.close());
   const page = await browser.newPage();
   await page.setContent('<style>.hidden{display:none}</style><button class="hidden">Retry</button>');
+  await page.addScriptTag({content: notice});
   await page.addScriptTag({content: [
     section('const stalledRetrySeconds', '\n'),
     section('function setClassToggle(', 'function normalizeLanguage('),
@@ -64,6 +66,7 @@ test('Remote queue retry wakes at the deadline without another SSE frame', async
   await page.setContent('<style>.hidden{display:none}</style><div class="queue-item" data-id="song"><button class="queue-retry-button hidden">Retry</button></div>');
   await page.clock.install({time: new Date(100_000)});
   await page.clock.pauseAt(new Date(101_000));
+  await page.addScriptTag({content: notice});
   await page.addScriptTag({content: [
     section('function shouldShowRetryButton(', 'function syncCurrentCacheState(', remote),
     section('function renderQueueCacheStatus(', 'function syncQueueItemCacheStatus(', remote),

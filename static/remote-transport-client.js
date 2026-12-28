@@ -869,6 +869,8 @@
           // checks the id against its own snapshot.
           const recovery = message.code === "cast_recovering" ? castRecovery(message.recovery) : undefined;
           if (recovery) error.payload = { ...(error.payload || {}), recovery };
+          const officialUrl = global.BilikaraContentNotice?.officialUrl(message.official_url);
+          if (officialUrl) error.payload = { ...(error.payload || {}), official_url: officialUrl };
           pending.reject(error);
         } else {
           // Record limits after snapshot-order validation. The HTTP/auth owner
@@ -1688,6 +1690,7 @@
       }
       const recovery = code === "cast_recovering" ? castRecovery(error?.payload?.recovery) : undefined;
       if (recovery) failure.recovery = recovery;
+      if (error?.payload?.official_url) failure.official_url = error.payload.official_url;
       return jsonResponse(failure, status);
     } finally {
       releaseRevisionMutation?.();

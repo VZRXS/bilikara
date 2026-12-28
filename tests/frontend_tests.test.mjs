@@ -31,6 +31,7 @@ import './async_action_guards_contract.test.mjs';
 import './audio_pitch_lifecycle_contract.test.mjs';
 import './av_delay_frontend_contract.test.mjs';
 import './blacklist_review_integration_contract.test.mjs';
+import './content_notice.test.mjs';
 import './controller_frontend_contract.test.mjs';
 import './copy_i18n_contract.test.mjs';
 import './d1_browse_frontend_contract.test.mjs';

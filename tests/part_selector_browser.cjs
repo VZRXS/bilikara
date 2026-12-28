@@ -21,6 +21,7 @@ const slice = (text, start, end) => text.slice(text.indexOf(start), text.indexOf
           await page.addStyleTag({ path: path.join(root, "static", file) });
         }
         await page.addStyleTag({ content: "body{margin:0;padding:20px}#panel{position:relative;height:740px;width:100%;max-width:640px;margin:auto}#body{height:100%;padding-top:300px}#anchor{width:100%}#bar{margin:0}#toggle svg{fill:none;stroke:currentColor;stroke-width:2}#popover{box-sizing:border-box}#backdrop{pointer-events:none}" });
+        await page.addScriptTag({ path: path.join(root, "static/content-notice.js") });
         await page.addScriptTag({ path: path.join(root, "static/part-selector.js") });
         await page.evaluate(client => {
           window.state = { language: "zh", audioVariantBarExpanded: false, audioVariantBarItemId: "", audioVariantBarRenderSignature: "", stageControlTrayOpen: false };

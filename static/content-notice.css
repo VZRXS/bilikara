@@ -1,0 +1,53 @@
+/* SPDX-License-Identifier: Apache-2.0
+   Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
+   Copied, translated or ported code keeps this notice and NOTICE. */
+
+/* Reasons and official links for videos that cannot be requested or cached.
+   Shared by Host and Remote. The toast itself stays with ui-surfaces.css. */
+.content-notice-link {
+  position: relative;
+  pointer-events: auto;
+  display: inline-block;
+  color: var(--accent-text);
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  white-space: nowrap;
+}
+.content-notice-link:focus-visible {
+  outline: var(--action-focus-outline);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.content-notice-link[aria-busy="true"] { cursor: progress; opacity: 0.72; }
+@media (pointer: coarse) {
+  .content-notice-link::after { content: ""; position: absolute; inset: calc(50% - 22px) -6px; }
+}
+
+/* A linked toast holds several lines, so it uses the floating-panel corners. */
+.app-toast.has-content-notice { border-radius: 18px; pointer-events: auto; }
+
+/* The reason is an instruction, so a row shows all of it. */
+.song-note.has-content-notice { display: block; overflow: visible; }
+.queue-item .queue-note.has-content-notice:not(.hidden) {
+  display: block !important;
+  margin-top: 4px;
+  overflow: visible;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-line);
+}
+@media (pointer: coarse) {
+  /* In a row of the queue the link has a line of its own, 44px high. Its text
+     follows the line above and the room below is the row's own padding, so it
+     covers neither the buttons above nor the next song. */
+  :is(.queue-item, .song-item) .has-content-notice > .content-notice-link {
+    display: block;
+    width: fit-content;
+    margin-block: -14px -12px;
+    line-height: 44px;
+  }
+  :is(.queue-item, .song-item) .has-content-notice > .content-notice-link::after { content: none; }
+}
+
+/* Remote's current song keeps its single 20px line: the text gives way. */
+#current-cache-state .content-notice-link { flex: 0 0 auto; margin-inline: 6px; }

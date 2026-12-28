@@ -22,6 +22,8 @@ $files = @(
     "catalog-categories.js",
     "catalog-categories.json",
     "browse-search.css",
+    "content-notice.css",
+    "content-notice.js",
     "export-download.js",
     "export-guard.js",
     "first-paint.js",

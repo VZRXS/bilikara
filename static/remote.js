@@ -605,7 +605,7 @@ function localizedBBDownLoginMessage(message) {
   return raw;
 }
 
-function localizedApiMessage(message) {
+function localizedApiMessage(message, knownOnly = false) {
   const raw = String(message || "").trim();
   if (!raw) {
     return "";
@@ -647,7 +647,7 @@ function localizedApiMessage(message) {
   if (cacheMessage && cacheMessage !== raw) {
     return cacheMessage;
   }
-  return raw;
+  return knownOnly ? "" : raw;
 }
 
 // The Host words its failures in Chinese. Elsewhere an unlisted one is
@@ -1780,9 +1780,11 @@ function browserFailureMessage(message) {
 
 function setAppMessage(message, isError = false, offerReconnect = false) {
   if (state.lanDisplaySuspended && (offerReconnect || (!message && state.toastOffersReconnect))) return;
+  const notice = globalThis.BilikaraContentNotice?.toastNotice(message, isError);
+  if (notice) ({ message, isError } = notice);
   if (isError) message = browserFailureMessage(message);
   if (state.lanRecoveryFailed && message === t("remote.connectionOfflineToast")) message = t("remote.resumeLanFailed");
-  if (String(message).includes("下载需要登录 Bilibili")) message = localizedCacheMessage(message);
+  if (String(message).includes("下载需要登录 Bilibili")) message = localizedCacheMessage(message, "failed");
   if (!elements.appToast) {
     return;
   }
@@ -1801,18 +1803,31 @@ function setAppMessage(message, isError = false, offerReconnect = false) {
   const rescan = document.getElementById("remote-issue-rescan");
   if (rescan) rescan.hidden = !(state.lanRecoveryFailed && state.toastOffersReconnect);
   elements.appToast.classList.toggle("has-reconnect-action", state.toastOffersReconnect);
+  const linkedMs = globalThis.BilikaraContentNotice?.paintToast(elements.appToast, elements.toastMessage || elements.appToast, notice);
   elements.appToast.classList.toggle("is-error", Boolean(isError));
   elements.appToast.classList.toggle("hidden", !message);
   if (message && !state.toastOffersReconnect) {
-    state.appToastTimer = window.setTimeout(() => {
-      elements.appToast.classList.add("hidden");
-      state.appToastTimer = null;
-      if (remoteIssueSignatureSet().has("remote-connection-offline")) {
-        setAppMessage(t("remote.connectionOfflineToast"), true, true);
+    const hide = () => {
+      if (globalThis.BilikaraContentNotice?.holdsToast(elements.appToast)) {
+        state.appToastTimer = window.setTimeout(hide, 1000);
+        return;
       }
-    }, globalThis.BilikaraPartSelector?.toastTime?.(message, isError) || (isError ? 5200 : 3200));
+      hideAppToast();
+    };
+    state.appToastTimer = window.setTimeout(hide, Math.max(linkedMs || 0, globalThis.BilikaraPartSelector?.toastTime?.(message, isError) || (isError ? 5200 : 3200)));
   }
 }
+
+function hideAppToast() {
+  window.clearTimeout(state.appToastTimer);
+  state.appToastTimer = null;
+  elements.appToast.classList.add("hidden");
+  if (remoteIssueSignatureSet().has("remote-connection-offline")) {
+    setAppMessage(t("remote.connectionOfflineToast"), true, true);
+  }
+}
+
+if (elements.appToast) globalThis.BilikaraContentNotice?.closeOnTap(elements.appToast, hideAppToast);
 
 function setSearchMessage(message, isError = false) {
   if (elements.searchMessage) elements.searchMessage.textContent = "";
@@ -1902,7 +1917,9 @@ async function apiPost(url, payload = {}, options = {}) {
     const data = await response.json();
     if (!response.ok || !data.ok) {
       if (data.code === "queue_changed" && data.data) applyStateSnapshot(data.data);
-      const error = new Error(localizedApiMessage(data.error) || t("error.requestFailed"));
+      const notice = globalThis.BilikaraContentNotice?.failure(data);
+      const error = new Error(notice?.message || localizedApiMessage(data.error) || t("error.requestFailed"));
+      if (notice) error.contentNotice = notice;
       error.status = response.status;
       error.code = data.code || "";
       error.payload = data;
@@ -3268,7 +3285,8 @@ async function exportHistory(format) {
 async function submitAddRequest(url, position, options = {}) {
   const before = state.data, requester = String(options.requesterName || "");
   state.requestedSong = null;
-  const data = await apiPost("/api/playlist/add", {
+  state.requestNote = "";
+  const request = apiPost("/api/playlist/add", {
     url,
     position,
     requester_name: requester,
@@ -3276,16 +3294,23 @@ async function submitAddRequest(url, position, options = {}) {
     selected_video_page: Number.isInteger(options.selectedVideoPage) ? options.selectedVideoPage : undefined,
     selected_audio_pages: Array.isArray(options.selectedAudioPages) ? options.selectedAudioPages : undefined,
   });
+  const data = await (globalThis.BilikaraContentNotice?.explain("add", request) ?? request);
   state.requestedSong = window.BilikaraMediaList?.requestedSong(before, data, requester) || null;
+  state.requestNote = globalThis.BilikaraContentNotice?.addedMessage("", before, data, requester, url).trim() || "";
   return data;
 }
 
 // What was added, for whom and where it stands. The plain sentence is for a
 // song that has already left the list again.
 function setRequestedMessage(message) {
-  setAppMessage(message);
-  if (state.requestedSong && elements.toastMessage) window.BilikaraMediaList.showRequested(elements.appToast, elements.toastMessage, state.requestedSong, t);
+  const note = state.requestNote || "";
+  setAppMessage(note ? `${message} ${note}` : message);
+  if (state.requestedSong && elements.toastMessage) {
+    window.BilikaraMediaList.showRequested(elements.appToast, elements.toastMessage, state.requestedSong, t);
+    if (note) elements.toastMessage.append(" ", note);
+  }
   state.requestedSong = null;
+  state.requestNote = "";
 }
 
 let remoteQuestion = Promise.resolve();
@@ -3717,13 +3742,7 @@ function applyStateSnapshot(snapshot, { forceRender = false } = {}) {
   const shouldRender = forceRender
     || !state.data
     || nextRenderSignature !== state.dataRenderSignature;
-  const cacheFailure = [snapshot.current_item, ...(snapshot.playlist || [])].find((item) => {
-    if (!item || item.cache_status !== "failed" || (!String(item.cache_message).includes("下载需要登录 Bilibili")
-      && !globalThis.BilikaraPartSelector?.extractionMessage?.(item.cache_message))) return false;
-    const previous = [state.data?.current_item, ...(state.data?.playlist || [])]
-      .find((entry) => entry?.item_incarnation_id === item.item_incarnation_id);
-    return !previous || previous.cache_status !== "failed" || previous.cache_message !== item.cache_message;
-  });
+  const cacheFailure = globalThis.BilikaraContentNotice?.newFailure(state.data, snapshot);
   if (cacheFailure) setAppMessage(localizedCacheMessage(cacheFailure.cache_message, "failed"), true);
   globalThis.BilikaraPlayStats?.sync(state.data, snapshot);
   state.data = snapshot;
@@ -6018,15 +6037,16 @@ async function handleGatchaDraw(event = null) {
   state.gatchaDrawBusy = true;
   // The busy button and the rolling die already show progress (AGENTS 5.7).
   renderGatchaView();
-  const request = (async () => {
+  const draw = (async () => {
     const response = await fetch("/api/gatcha/candidate", { headers: clientHeaders() });
     const payload = await response.json();
     if (!response.ok || !payload.ok) {
-      throw new Error(localizedApiMessage(payload.error) || t("gatcha.drawFailed"));
+      throw Object.assign(new Error(payload.error || ""), {payload});
     }
     window.BilikaraGatchaDice?.prefetchCover?.(payload.data, searchResultCoverUrl(payload.data));
     return payload;
   })();
+  const request = globalThis.BilikaraContentNotice?.explain("draw", draw) ?? draw;
   const dice = gatchaDice();
   try {
     // One complete throw plays even for a fast response; a slow one loops.
@@ -6037,10 +6057,11 @@ async function handleGatchaDraw(event = null) {
     elements.gatchaCandidateTitle.textContent = state.gatchaCandidate.title;
     drawn = true;
     renderGatchaView();
-    setGatchaMessage(window.BilikaraCatalogCategories?.shrinkMessage?.(payload.data, t)
-      ?? (payload.data.catalog_stale ? t("gatcha.catalogStale") : ""));
+    const drawMessage = window.BilikaraCatalogCategories?.shrinkMessage?.(payload.data, t)
+      ?? (payload.data.catalog_stale ? t("gatcha.catalogStale") : "");
+    setGatchaMessage(globalThis.BilikaraContentNotice?.drawMessage(payload.data, drawMessage) ?? drawMessage);
   } catch (error) {
-    setGatchaMessage(error.message, true);
+    setGatchaMessage(error.contentNotice ? error : t("gatcha.drawFailed"), true);
   } finally {
     state.gatchaDrawBusy = false;
     renderGatchaView();
@@ -8534,7 +8555,7 @@ async function confirmBindingSheet() {
       openBindingSheet(intent, error.payload?.binding);
       return;
     }
-    setAppMessage(error.message, true);
+    setAppMessage(error, true);
   } finally {
     state.submitting = false;
     if (button) {
@@ -9008,7 +9029,6 @@ function queueRenderSignatureForItem(item, index) {
     incarnation: String(item?.item_incarnation_id || ""),
     title: String(item?.display_title || ""),
     requester: String(item?.requester_name || ""),
-    cacheStatus: String(item?.cache_status || ""),
   };
 }
 
@@ -9075,7 +9095,8 @@ function syncQueueItemCacheStatus(node, item) {
   }
   const noteNode = node.querySelector(".queue-note");
   const noteText = queueNoteText(item);
-  if (noteNode && noteNode.textContent !== noteText) {
+  if (noteNode && globalThis.BilikaraContentNotice) globalThis.BilikaraContentNotice.paintNote(noteNode, noteText, item);
+  else if (noteNode && noteNode.textContent !== noteText) {
     noteNode.textContent = noteText;
   }
   noteNode?.classList.toggle("hidden", !noteText);
@@ -9088,7 +9109,8 @@ function syncQueueItemCacheStatus(node, item) {
   }
   node.classList.toggle("ready", item.cache_status === "ready");
   // The mark and the reason of the Host. Other states show their words only.
-  const failed = item.cache_status === "failed", order = node.querySelector(".queue-order");
+  const failed = (globalThis.BilikaraContentNotice?.displayStatus(item) ?? item.cache_status) === "failed";
+  const order = node.querySelector(".queue-order");
   node.classList.toggle("failed", failed);
   if (failed) order.dataset.cacheState = "failed";
   else delete order.dataset.cacheState;
@@ -9100,6 +9122,8 @@ function queueNoteText(item) {
   if (!item) {
     return "";
   }
+  const contentNote = globalThis.BilikaraContentNotice?.itemNote(item);
+  if (contentNote) return contentNote;
   if (item.cache_status === "ready") {
     return "";
   }
@@ -9118,6 +9142,10 @@ function queueNoteText(item) {
 }
 
 function queueStateLabel(item) {
+  const unplayable = globalThis.BilikaraContentNotice?.stateLabel(item);
+  if (unplayable) {
+    return unplayable;
+  }
   if (item.cache_status === "ready") {
     return t("status.ready");
   }
@@ -9141,21 +9169,11 @@ function shouldShowRetryButton(item) {
   if (!item) return false;
   const itemId = String(item.id || "");
   if (!itemId) return false;
-  if (item.cache_status === "ready") {
+  const mode = globalThis.BilikaraContentNotice?.retryMode(item)
+    ?? (item.cache_status === "failed" ? "now" : item.cache_status === "downloading" ? "stalled" : "");
+  if (mode !== "stalled") {
     delete state.retryActivityById[itemId];
-    return false;
-  }
-  if (item.cache_status === "failed") {
-    delete state.retryActivityById[itemId];
-    return true;
-  }
-  const tracks = item.cache_download_tracks;
-  if (item.cache_status !== "downloading" || (
-    Array.isArray(tracks) && tracks.length > 0
-    && tracks.every(track => track?.phase === "validating" || track?.phase === "ready")
-  )) {
-    delete state.retryActivityById[itemId];
-    return false;
+    return mode === "now";
   }
   const now = Date.now() / 1000;
   const lastActivity = Number(item.cache_activity_at || 0);
@@ -9224,7 +9242,8 @@ function syncCurrentCacheState(current) {
   }
 
   elements.currentCacheState.classList.toggle("ready", current.cache_status === "ready");
-  elements.currentCacheState.classList.toggle("failed", current.cache_status === "failed");
+  elements.currentCacheState.classList.toggle("failed",
+    (globalThis.BilikaraContentNotice?.displayStatus(current) ?? current.cache_status) === "failed");
 
   const label = currentCacheStateLabel(current);
   const textNode = elements.currentCacheState.querySelector(".cache-state-text");
@@ -9236,6 +9255,8 @@ function syncCurrentCacheState(current) {
   } else {
     elements.currentCacheState.textContent = label;
   }
+
+  globalThis.BilikaraContentNotice?.paintLink(elements.currentCacheState, current);
 
   const retryBtn = elements.currentCacheState.querySelector("#current-cache-retry");
   let showRetry = false;
@@ -9277,7 +9298,7 @@ function currentCacheStateLabel(item) {
     const size = Number(item.cache_size_bytes || 0);
     return size > 0 ? t("status.cachingWithSize", { size: formatBytes(size) }) : t("status.caching");
   }
-  return queueStateLabel(item);
+  return globalThis.BilikaraContentNotice?.itemLabel(item) || queueStateLabel(item);
 }
 
 function cacheProgressPercentForItem(item) {
@@ -9663,7 +9684,7 @@ async function submitRequest(position) {
       );
       return;
     }
-    setFormMessage(error.message, true);
+    setFormMessage(error, true);
   } finally {
     state.submitting = false;
     release();
@@ -9711,7 +9732,7 @@ async function handleAddByHistory(url, position) {
       );
       return;
     }
-    setFormMessage(error.message, true);
+    setFormMessage(error, true);
   } finally {
     state.submitting = false;
     release();
@@ -9780,7 +9801,7 @@ async function addByUrl(url, position = "tail", source = "search") {
       );
       return false;
     }
-    setAppMessage(error.message, true);
+    setAppMessage(error, true);
     return false;
   } finally {
     state.submitting = false;
@@ -11624,17 +11645,18 @@ elements.currentCacheState?.addEventListener("click", async (event) => {
   retryBtn.disabled = true;
   retryBtn.setAttribute("aria-busy", "true");
   try {
-    const outcome = await apiPostExactStateCommand("/api/cache/retry", {
+    const request = apiPostExactStateCommand("/api/cache/retry", {
       item_id: itemId,
       expected_item_incarnation_id: itemIncarnationId,
       force: true,
     });
+    const outcome = await (globalThis.BilikaraContentNotice?.explain("retry", request) ?? request);
     render();
     if (outcome.commandApplied) {
       setFormMessage(t("cache.retryStarted"));
     }
   } catch (error) {
-    setFormMessage(error.message, true);
+    setFormMessage(error, true);
   } finally {
     retryBtn.disabled = originallyDisabled;
     retryBtn.removeAttribute("aria-busy");

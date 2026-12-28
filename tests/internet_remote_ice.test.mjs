@@ -1088,3 +1088,19 @@ test('Remote distinguishes authentication rejection, Runtime admission and ident
   assert.equal(sandbox.BilikaraInternetRemoteDiagnostics.getSnapshot().failure_code,'identity_conflict');
   assert.equal(owner.state.sessionReady,false);
 });
+
+test('Remote checks the official link again before a rejected request reaches the page', async () => {
+  const {owner, sandbox} = ownerFixture('remote'), frames = [], video = 'https://www.bilibili.com/video/BV1xx411c7mD';
+  vm.runInContext(source('content-notice.js'), sandbox);
+  Object.assign(owner.state, {authorized: true, control: {readyState: 'open', send: wire => frames.push(JSON.parse(wire))}});
+  const reject = async (official_url, code = 'content_paid') => {
+    const reply = sandbox.fetch('/api/playlist/add', {method: 'POST', body: JSON.stringify({url: video, requester_name: 'Fixture'})});
+    await tick();
+    const frame = frames.findLast(entry => entry.envelope?.kind === 'playlist.add');
+    owner.handleDataMessage({type: 'response', request_id: frame.envelope.id, accepted: false, code, error: code, official_url});
+    return (await reply).json();
+  };
+  assert.deepEqual(await reject(video), {ok: false, code: 'content_paid', error: 'content_paid', official_url: video});
+  assert.deepEqual(await reject('https://evil.test/video/av1'), {ok: false, code: 'content_paid', error: 'content_paid'});
+  assert.deepEqual(await reject(undefined, 'content_check_timeout'), {ok: false, code: 'content_check_timeout', error: 'content_check_timeout'});
+});

@@ -243,6 +243,8 @@ textarea::placeholder {
   margin: 0 auto;
   padding: max(18px, env(safe-area-inset-top)) 16px 28px;
   display: grid;
+  /* WebKit must remeasure rows when rotating wraps an official link. */
+  grid-auto-rows: max-content;
   gap: 14px;
 }
 
@@ -2508,8 +2510,9 @@ select:disabled {
 .app-toast {
   z-index: var(--remote-layer-toast);
 }
-/* 12px above the 68px playback dock, whose song title stays readable. */
-:root .app-toast { bottom: calc(max(12px, env(safe-area-inset-bottom, 0px)) + 80px); }
+/* Keep 12px above the dock. When a sheet covers it, the shared bottom
+   placement leaves the transport controls clear. */
+.remote-shell.has-playback-dock:not([inert]) ~ .app-toast { bottom: calc(max(12px, env(safe-area-inset-bottom, 0px)) + 80px); }
 
 /* The sentence stays whole; its actions go below it when they do not fit beside. */
 .app-toast.has-reconnect-action {
@@ -6128,7 +6131,7 @@ button:active { transform: none !important; }
   .remote-shell > .panel { padding: 14px; }
   .remote-shell.has-playback-dock { padding-bottom: calc(64px + max(8px, env(safe-area-inset-bottom, 0px))); }
   html { scroll-padding-bottom: calc(60px + max(8px, env(safe-area-inset-bottom, 0px))); }
-  :root .app-toast { bottom: calc(max(8px, env(safe-area-inset-bottom, 0px)) + 60px); }
+  .remote-shell.has-playback-dock:not([inert]) ~ .app-toast { bottom: calc(max(8px, env(safe-area-inset-bottom, 0px)) + 60px); }
   .playback-dock, .playback-sheet-dock-ghost { height: 48px; }
   .playback-dock { bottom: max(8px, env(safe-area-inset-bottom, 0px)); border-radius: 14px; }
   .playback-dock-content { grid-template-columns: 64px minmax(0, 1fr); padding: 5px 14px 5px 6px; }

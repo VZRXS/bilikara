@@ -30,6 +30,8 @@
   <link rel="stylesheet" href="/announcements.css" />
   <link rel="stylesheet" href="/user-sync.css" />
   <link rel="stylesheet" href="/cast-ui.css" />
+  <link rel="stylesheet" href="/content-notice.css" />
+  <link rel="stylesheet" href="/catalog-upload.css" />
   <link rel="stylesheet" href="/media-output.css" />
   <link rel="stylesheet" href="/network-diagnostics.css" />
   <link rel="stylesheet" href="/host-desktop.css" />
@@ -59,6 +61,21 @@
         </button>
       </div>
       <div class="window-drag-region" id="window-drag-region" data-tauri-drag-region aria-hidden="true"></div>
+      <section class="catalog-upload-notice" id="catalog-upload-notice" hidden aria-labelledby="catalog-upload-notice-title" aria-live="polite">
+        <p class="catalog-upload-notice-title" id="catalog-upload-notice-title" data-i18n="catalogUpload.noticeTitle">歌曲资料会上传到共享曲库</p>
+        <button type="button" class="toolbar-button settings-tool-button catalog-upload-notice-more" id="catalog-upload-notice-more" aria-expanded="false" aria-controls="catalog-upload-notice-panel" aria-describedby="catalog-upload-notice-title" data-i18n="catalogUpload.view">查看</button>
+        <div class="cache-panel hidden" id="catalog-upload-notice-panel">
+          <p class="catalog-upload-notice-text" id="catalog-upload-notice-text" data-i18n="catalogUpload.notice"></p>
+          <div class="catalog-upload-notice-actions">
+            <button type="button" class="toolbar-button settings-busy-button" data-catalog-upload-choice="off">
+              <span data-i18n="catalogUpload.turnOff">关闭上传</span><span class="settings-busy-label" data-i18n="remoteIdentity.saving">保存中</span>
+            </button>
+            <button type="button" class="toolbar-button settings-busy-button" data-catalog-upload-choice="keep">
+              <span data-i18n="catalogUpload.keep">保持开启</span><span class="settings-busy-label" data-i18n="remoteIdentity.saving">保存中</span>
+            </button>
+          </div>
+        </div>
+      </section>
       <div class="top-controls">
         <div class="mode-control remote-mini-control" id="remote-mini-control">
           <button type="button" class="remote-mini-trigger" id="remote-mini-trigger" aria-expanded="false" aria-label="手机点歌" data-i18n-aria-label="top.mobileRemote"
@@ -1184,6 +1201,21 @@
                     </span>
                   </label>
                 </div>
+              </div>
+            </section>
+
+            <section class="settings-section" id="catalog-upload-settings" hidden aria-labelledby="catalog-upload-title">
+              <div class="settings-section-heading"><h3 id="catalog-upload-title" data-i18n="catalogUpload.title">共享曲库上传</h3></div>
+              <div class="settings-section-card settings-form-card">
+                <div class="settings-switch-row">
+                  <label class="settings-switch-name" for="catalog-upload-toggle"><span id="catalog-upload-label" data-i18n="catalogUpload.toggle">向共享曲库上传歌曲资料</span></label>
+                  <label class="cache-preview-field" for="catalog-upload-toggle">
+                    <input id="catalog-upload-toggle" type="checkbox" role="switch" aria-labelledby="catalog-upload-label" aria-describedby="catalog-upload-description" disabled />
+                    <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
+                  </label>
+                </div>
+                <p class="settings-supporting-text" id="catalog-upload-description" data-i18n="catalogUpload.description"></p>
+                <p class="settings-supporting-text is-error" id="catalog-upload-message" role="status"></p>
               </div>
             </section>
 
@@ -2496,6 +2528,7 @@
     </div>
   </div>
 
+  <script src="/content-notice.js" defer></script>
   <script src="/help-text.js"></script>
   <script src="/part-selector.js" defer></script>
   <script src="/qr-decoder.js" defer></script>
@@ -2591,6 +2624,7 @@
     <button type="button" id="user-sync-clear" class="toolbar-button action-destructive" data-i18n="userSync.clear">清空账号</button>
   </dialog>
   <script src="/user-sync.js" defer></script>
+  <script src="/catalog-upload.js" defer></script>
   <script src="/announcements.js" defer></script>
   <script src="/licenses.js" defer></script>
   <script src="/host-layout-preferences.js" defer></script>

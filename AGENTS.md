@@ -123,6 +123,12 @@ the updater of v0.8; keep it. For Bilibili parts without separate DASH audio onl
 [durl copy profile](media-libav/COPY_REMUX.md) may extract a track from a single FLV/MP4; keep
 the timestamps, cache attempt ownership and whole-group publication checks.
 
+Native requests and downloads use `rust/src/content_gate.rs` for structured provider
+restrictions. Keep titles and account privileges out of this decision. Check restored
+items that lack a decision before new downloads, including retries and additional
+tracks. A temporary lookup failure must preserve existing files. See the
+[shared catalog guide](docs/shared-catalog.md) for how checks affect contributions.
+
 Downloads follow the queue as it is now, one song at a time. A change of the order never ends a running
 download; only removing its song does. A current song without files starts at once beside it, as the
 second and last one, and nothing new starts until it is there. With two running, the one that is played
@@ -890,8 +896,9 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - Errors a person can act on stay in the toast or message that owns them. A button that already says
   "checking" needs no second message; keep failures and results.
 - After a request the toast names the song on one line, its singer and its place in the list on the next.
-- A toast stays for as long as its text takes to read (`toastTime` in `static/part-selector.js`) and never
-  takes a tap from what it covers.
+- A plain toast stays for as long as its text takes to read (`toastTime` in `static/part-selector.js`)
+  and lets taps through. A toast with an official link stays while hovered or focused. Only taps
+  inside it can open the link or dismiss the message. Keep the same behavior on Host and Remote.
 - A failed download has the red mark and the reason in the row, on both clients.
 - The Host words its refusals and failures in Chinese or English. A page looks them up in
   `localizedApiMessage` and then among the entries of `i18n.json` with the same Chinese text

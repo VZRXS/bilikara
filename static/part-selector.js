@@ -22,6 +22,8 @@
     copy.append(hint);
   }
   function extractionMessage(raw) {
+    const reason = globalThis.BilikaraContentNotice?.cacheReason(raw);
+    if (reason) return reason;
     const match = String(raw || "").match(/P(\d+) \[(durl_[a-z]+)\]/);
     if (!match) return "";
     const key = "cache." + match[2];
@@ -117,6 +119,13 @@
   function cacheMessage(message, status = "") {
     const raw = String(message || "").trim().split("\n")[0].trim();
     if (!raw) return "";
+    const reason = globalThis.BilikaraContentNotice?.cacheReason(message, status);
+    if (reason) return reason;
+    if (/^(?:video_|content_)/.test(raw)) {
+      if (status === "failed") return t("cache.reason.general");
+      if (status === "downloading") return t("cache.caching");
+      return status === "pending" || status === "queued" ? t("status.pendingCache") : "";
+    }
     const extraction = extractionMessage(raw);
     if (extraction) return extraction;
     const login = raw.match(/(BBDown|DownKyi\/aria2c) 下载需要登录 Bilibili/);
@@ -158,7 +167,7 @@
   function selectionError(error) {
     const key = error.code === "cast_command_unsupported" ? "cast.error.trackSwitchUnsupported" : `cast.error.${error.code}`;
     const message = t(key);
-    return message !== key ? message : error.message;
+    return message !== key ? message : error;
   }
   function supplement(snapshot, item) {
     const value = snapshot?.audio_supplements?.[item?.id];
@@ -183,7 +192,8 @@
     const failureKey = failed ? `${item.item_incarnation_id}:${task.cache_attempt_token}:${task.page}:${failureMessage}` : "";
     if (failureKey !== reportedFailure) {
       reportedFailure = failureKey;
-      if (failureKey) reportError?.(failureMessage);
+      // Its own notice keeps it on screen as long as a rejected request's.
+      if (failureKey) reportError?.({contentNotice: {message: failureMessage, isError: true, url: ""}});
     }
     const requestKey = `${item?.item_incarnation_id}:`;
     const taskBusy = supplementInFlight(task);
@@ -250,9 +260,10 @@
     pending.add(key);
     refresh();
     try {
-      await post("/api/cache/audio", {item_id: item.id, expected_item_incarnation_id: item.item_incarnation_id, page});
+      const request = post("/api/cache/audio", {item_id: item.id, expected_item_incarnation_id: item.item_incarnation_id, page});
+      await (globalThis.BilikaraContentNotice?.explain("audio", request) ?? request);
     } catch (error) {
-      reportError(error.message);
+      reportError(error);
     } finally {
       pending.delete(key);
       refresh();

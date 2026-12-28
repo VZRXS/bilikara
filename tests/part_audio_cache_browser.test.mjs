@@ -29,6 +29,7 @@ for (const remote of [false, true]) test(`360px ${remote ? 'Remote' : 'Host'} bi
     for (const name of ['accent-palette.css',remote?'remote.css':'styles.css',...(remote?[]:['host-layout.css']),'ui-surfaces.css']) {
       await page.addStyleTag({content:source(name).replace(/@import[^;]+;/g,'')});
     }
+    await page.addScriptTag({content:source('content-notice.js')});
     await page.addScriptTag({content:source('part-selector.js')});
     await page.addScriptTag({content:slice(source(remote?'remote.js':'app.js'),'function renderBindingOption(',remote?'function currentBindingSelection(':'function openBindingModal(')});
     await page.addScriptTag({content:remote ? slice(source('remote.js'),'function formatPlaybackClockSeconds(','function playbackProgressRatio(')
@@ -82,6 +83,7 @@ for(const engine of [chromium,webkit])for(const [platform,width] of [['desktop',
   await page.locator('#anchor').evaluate(anchor=>anchor.insertAdjacentHTML('afterend','<p id="audio-variant-cast-status" role="status" hidden></p>'));
   for(const file of ['accent-palette.css',remote?'remote.css':'styles.css',...(remote?[]:['host-layout.css']),'ui-surfaces.css'])await page.addStyleTag({content:source(file).replace(/@import[^;]+;/g,'')});
   await page.addStyleTag({content:'body{margin:0;padding:20px}#panel{position:relative;height:740px;max-width:640px;margin:auto}#body{padding-top:250px}#anchor{width:100%}#bar{margin:0}#popover{box-sizing:border-box}#media{display:none}#backdrop{pointer-events:none}'});
+  await page.addScriptTag({path:path.join(root,'static/content-notice.js')});
   await page.addScriptTag({path:path.join(root,'static/part-selector.js')});
   if(platform==='internet'){
     await page.addScriptTag({content:publicRemoteProjectionSource(source('remote-transport-client.js'))+'\nfunction identitySessionId(){return "fixture";}'});

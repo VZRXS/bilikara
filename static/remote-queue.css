@@ -341,6 +341,7 @@
 
 .queue-item-head {
   align-items: center;
+  grid-auto-rows: max-content;
 }
 
 .queue-main {

@@ -171,8 +171,9 @@
       const noteNode = node.querySelector(".queue-note");
       const noteText = typeof queueNoteText === "function"
         ? queueNoteText(item)
-        : String(item.cache_message || "").trim();
-      noteNode.textContent = noteText;
+        : "";
+      if (globalThis.BilikaraContentNotice) globalThis.BilikaraContentNotice.paintNote(noteNode, noteText, item);
+      else noteNode.textContent = noteText;
       noteNode.classList.toggle("hidden", !noteText);
       node.querySelector(".queue-main").classList.toggle("is-compact", !noteText);
       node.querySelector(".queue-state").textContent = queueStateLabel(item);
@@ -383,7 +384,8 @@
     }
     try {
       if (action === "retry-cache") {
-        const outcome = await apiPostExactStateCommand(target.url, target.payload);
+        const request = apiPostExactStateCommand(target.url, target.payload);
+        const outcome = await (globalThis.BilikaraContentNotice?.explain("retry", request) ?? request);
         render();
         if (outcome.commandApplied) {
           setFormMessage(typeof t === "function" ? t(target.messageKey) : target.messageKey);
@@ -394,7 +396,7 @@
       setFormMessage(typeof t === "function" ? t(target.messageKey) : target.messageKey);
       render();
     } catch (error) {
-      setFormMessage(error.message, true);
+      setFormMessage(error, true);
     } finally {
       pendingQueueActions.delete(actionKey);
       busyButtons.forEach((originallyDisabled, busyButton) => {
@@ -541,7 +543,9 @@
   // Limit suppression to the drag target; song text remains selectable.
   for (const type of ["selectstart", "contextmenu"]) {
     elements.queueList.addEventListener(type, (event) => {
-      if (event.target.closest("[data-drag-handle]")) {
+      // A selection beside a link may start on its text node.
+      const target = event.target.nodeType === Node.TEXT_NODE ? event.target.parentElement : event.target;
+      if (target?.closest("[data-drag-handle]")) {
         event.preventDefault();
       }
     });

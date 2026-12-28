@@ -58,6 +58,8 @@ const KEY_HANDLERS = {
   // document capture listener like a real key. The header-menu and row-menu
   // handlers are bubbling document listeners: the dispatcher captures first and
   // stops the event whenever a layer is open.
+  // Escape dismisses the focused official link after the layer dispatcher.
+  'content-notice.js': 1,
   'remote.js': 6,
   // Element listeners on the surface itself, behind the dispatcher's document
   // capture listener; they act only on Host or when no dispatcher is passed.
