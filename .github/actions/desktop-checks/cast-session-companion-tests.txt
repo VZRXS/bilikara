@@ -320,6 +320,7 @@ native_host::cast_session::tests::tail_wait::another_app_between_two_answers_end
 native_host::cast_session::tests::tail_wait::other_orders_of_the_answers_at_the_end
 native_host::cast_session::tests::without_length::a_clock_that_stands_still_on_the_way_is_no_end
 native_host::cast_session::tests::without_length::a_song_that_buffered_once_ends_by_its_clock
+native_host::cast_session::tests::without_length::a_song_that_does_not_end_says_why
 native_host::cast_session::tests::without_length::a_stop_on_the_way_is_no_end
 native_host::cast_session::tests::without_length::a_stop_seconds_before_the_end_is_no_end
 native_host::cast_session::tests::without_length::the_clock_of_another_app_is_no_end

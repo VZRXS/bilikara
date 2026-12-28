@@ -86,6 +86,7 @@ fn transport_read(
         position_advanced: None,
         file_reopen: None,
         asked_again: false,
+        track: None,
         position_duration_ratio: None,
         seen_playing: seen_playing || state == Some(TransportState::Playing),
         intentional_stop,
@@ -1714,6 +1715,8 @@ async fn connect(
 struct Track {
     uri: String,
     alias: Option<crate::dlna::dlna_policy::TrackAlias>,
+    /// Where another player's media lies, if that was the last answer.
+    other: Option<&'static str>,
 }
 
 impl Track {
@@ -1728,7 +1731,11 @@ impl Track {
             Ok(start) => client.starting_alias(&uri, start, cancel, observed).await,
             Err(_) => None,
         };
-        Self { uri, alias }
+        Self {
+            uri,
+            alias,
+            other: None,
+        }
     }
 
     /// The first post-Play address may still describe the previous song.
@@ -1743,13 +1750,14 @@ impl Track {
         TrackRelation,
         Option<Duration>,
     ) {
-        let reading = client
+        let (operation, relation, handback, other) = client
             .position_for(&self.uri, self.alias.as_ref(), cancel)
             .await;
-        if reading.1 == TrackRelation::Same {
+        self.other = other;
+        if relation == TrackRelation::Same {
             self.alias = None;
         }
-        reading
+        (operation, relation, handback)
     }
 }
 
@@ -2155,6 +2163,7 @@ mod live_pause;
 mod show_control;
 mod tail_start;
 mod tail_wait;
+mod unfinished;
 
 struct Output {
     hold: Option<live_pause::Hold>,
@@ -2193,6 +2202,7 @@ struct Output {
     live_handback: LiveHandback,
     end_progress: EndProgress,
     tail_start: tail_start::TailStart,
+    unfinished: unfinished::Unfinished,
     last_poll_start: Option<Instant>,
     receiver_duration: Option<f64>,
     position_advanced: Instant,
@@ -2228,6 +2238,7 @@ fn test_output(item: PlaylistItem, playback_generation: u64, anchor: f64) -> Out
         track: Track {
             uri: String::new(),
             alias: None,
+            other: None,
         },
         id: 1,
         generation: 1,
@@ -2253,6 +2264,7 @@ fn test_output(item: PlaylistItem, playback_generation: u64, anchor: f64) -> Out
         live_handback: LiveHandback::default(),
         end_progress: EndProgress::default(),
         tail_start: Default::default(),
+        unfinished: Default::default(),
         last_poll_start: None,
         receiver_duration: None,
         position_advanced: now,
@@ -3580,6 +3592,7 @@ async fn play_session(
                 // on a possible end of song.
                 let terminal = matches!(sample.state, Some(TransportState::Stopped | TransportState::NoMedia));
                 let mut verified = false;
+                let mut track_label = None;
                 let position_read = if !transport_failed && !out.intentional_stop
                     && (terminal || position_retry_at.is_none_or(|at| Instant::now() >= at))
                 {
@@ -3592,6 +3605,9 @@ async fn play_session(
                     };
                     let relation = result.as_ref().map(|(_, relation, _)| *relation).unwrap_or_default();
                     verified = matches!(relation, TrackRelation::Same | TrackRelation::Alias);
+                    track_label = result.is_ok().then(|| relation.label());
+                    let to_end = out.duration - with_app(|app| Ok(app.native().cast.position))?;
+                    out.unfinished.track(trace, out.id, out.track.other, sample.state, to_end);
                     if !observe_track(id, out.generation, relation, &client, &mut out.track, cancel).await {
                         out.lose_sight();
                         endpoint.take_file_reopen(out.generation);
@@ -3649,6 +3665,7 @@ async fn play_session(
                 // Do not apply even the transport clock until this poll's
                 // TrackURI has been checked against the published generation.
                 let mut poll = observed_poll(out.id, &sample, out.seen_playing, out.intentional_stop);
+                poll.track = track_label;
                 let poll_interval = out.last_poll_start.replace(poll_started)
                     .map_or(Duration::from_secs(2), |previous| poll_started.duration_since(previous));
                 let mut position_failed = false;
@@ -3816,6 +3833,7 @@ async fn play_session(
                 } else if !terminal {
                     out.end_progress.observe(sample.state, ending, Instant::now());
                 }
+                out.unfinished.clock(trace, out.id, out.end_progress.sender_clock_gap, sample.state, old_position);
                 if mode == Mode::File {
                     let reopened = endpoint.take_file_reopen(out.generation);
                     let playing = sample.state == Some(TransportState::Playing)
@@ -3849,6 +3867,8 @@ async fn play_session(
                 poll.host_duration_s = (out.duration > 0.0).then_some(out.duration);
                 poll.elapsed_ms = poll_started.elapsed().as_millis() as u64;
                 trace.transport_poll(poll.clone());
+                let (own_position, position_error) =
+                    (poll.receiver_position_s, poll.position_error.or(poll.duration_error));
                 // A healthy transport with missing/constant position is not an
                 // unreachable receiver. Use the actual keyframe clock for live.
                 // Keep the last observed file position while valid positive
@@ -3980,7 +4000,10 @@ async fn play_session(
                         if terminal { out.end_progress.stopped(); }
                         // Exactly one generation-checked commit path for either observation.
                         match check {
-                            Err(reason) => trace.end_attempt(attempt, Err(reason)),
+                            Err(reason) => {
+                                out.unfinished.rejected(reason);
+                                trace.end_attempt(attempt, Err(reason));
+                            }
                             Ok(grace) => {
                                 let advanced = finish_song(id, out.playback_generation);
                                 if !matches!(advanced, Ok(true)) {
@@ -4005,6 +4028,19 @@ async fn play_session(
                             && out.tail_start.counts_stop(transport_observed_at, out.seek_settles) { stopped = stopped.saturating_add(1); }
                     }
                 }
+                let seen = unfinished::Seen {
+                    at: transport_observed_at,
+                    state: sample.state,
+                    running: !out.paused && !out.intentional_stop && out.hold.is_none() && out.seen_playing
+                        && transport_observed_at >= out.seek_settles,
+                    position: with_app(|app| Ok(app.native().cast.position))?,
+                    end: end_duration.endpoint(),
+                    reading: own_position,
+                    trusted: ending.is_some(),
+                    position_error,
+                    delivery_complete: endpoint.diagnostics().delivery_complete,
+                };
+                out.unfinished.poll(trace, out.id, seen);
                 // An unsupported action still proves the TV answered. A skipped
                 // backoff poll and ongoing HTTP delivery prove nothing.
                 let paused_live = out.paused && out.live.is_some() && mode == Mode::Live;
@@ -5526,6 +5562,7 @@ fn recent_end_sample(at: Instant, sample: Instant) -> bool {
         .is_some_and(|age| age <= END_SAMPLE_MAX_AGE)
 }
 
+#[derive(Clone, Copy)]
 struct EndDuration {
     seconds: f64,
     // Position reporting is independent of the duration used to infer EOF.
@@ -7004,6 +7041,7 @@ async fn start_output_once(
         seen_playing: playing.is_some() && tail_start.near_end(),
         seek_settles: Instant::now(),
         tail_start,
+        unfinished: Default::default(),
         last_position: None,
         receiver_position: None,
         loss_anchor: clock_origin,
@@ -7272,6 +7310,7 @@ async fn play_replacement_file(
     out.track = Track {
         uri: media.uri,
         alias,
+        other: None,
     };
     out.start = position;
     out.began = Instant::now();

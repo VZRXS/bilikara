@@ -170,6 +170,25 @@ fn track_uri_normalizes_only_http_spelling_and_unreserved_octets() {
     );
 }
 
+#[test]
+fn another_players_address_is_told_apart_by_kind_only() {
+    let own = "http://192.168.1.20:50201/description.xml";
+    for (uri, expected) in [
+        ("", None),
+        ("http://192.168.1.20:8080/idle.jpg", Some("receiver")),
+        ("http://127.0.0.1/idle", Some("receiver")),
+        ("http://192.168.1.7/song.ts", Some("local_network")),
+        ("HTTP://[fe80::1]:80/song", Some("local_network")),
+        ("https://video.test/song?a=1", Some("internet")),
+        ("http://8.8.8.8", Some("internet")),
+        ("file:///sdcard/idle.mp4", Some("no_web_address")),
+        ("standby", Some("no_web_address")),
+    ] {
+        let body = response("GetPositionInfo", &format!("<TrackURI>{uri}</TrackURI>"));
+        assert_eq!(other_track_place(&body, own), expected, "{uri}");
+    }
+}
+
 fn response(action: &str, fields: &str) -> String {
     format!(
         "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><u:{action}Response xmlns:u=\"{AV_TRANSPORT}1\">{fields}</u:{action}Response></s:Body></s:Envelope>"

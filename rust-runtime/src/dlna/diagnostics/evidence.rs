@@ -97,6 +97,128 @@ pub(crate) struct TransportPoll {
     pub duration_error: Option<&'static str>,
     pub seen_playing: bool,
     pub intentional_stop: bool,
+    /// Whether the address it names is ours.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track: Option<&'static str>,
+}
+
+/// Why a song that is over stays. Each is kept once per output.
+#[derive(Clone, Debug, Default, Serialize)]
+pub(super) struct Unfinished {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    overdue: Option<Timed<Overdue>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clock_lost: Option<Timed<ClockLost>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    taken_over: Option<Timed<TakenOver>>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct Timed<T> {
+    at_ms: u64,
+    #[serde(flatten)]
+    fact: T,
+}
+
+/// The song reached its last seconds long ago and is still the current one.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct Overdue {
+    /// None: it did not answer.
+    state: Option<Transport>,
+    /// By the receiver's own clock, trusted or not.
+    seconds_to_end: Option<f64>,
+    position_trusted: bool,
+    position_error: Option<&'static str>,
+    delivery_complete: bool,
+    /// Whether the time since the start could still stand in for a position.
+    host_clock: bool,
+    last_check: Option<EndCheck>,
+}
+
+impl Overdue {
+    pub(crate) fn new(
+        state: Option<TransportState>,
+        seconds_to_end: Option<f64>,
+        position_trusted: bool,
+        position_error: Option<&'static str>,
+        delivery_complete: bool,
+        host_clock: bool,
+        last_check: Option<EndCheck>,
+    ) -> Self {
+        Self {
+            state: state.map(Transport::from),
+            seconds_to_end,
+            position_trusted,
+            position_error,
+            delivery_complete,
+            host_clock,
+            last_check,
+        }
+    }
+}
+
+/// The first answer after which the time since the start says no more where
+/// the song is.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct ClockLost {
+    state: Option<Transport>,
+    position_s: f64,
+}
+
+impl ClockLost {
+    pub(crate) fn new(state: Option<TransportState>, position_s: f64) -> Self {
+        Self {
+            state: state.map(Transport::from),
+            position_s,
+        }
+    }
+}
+
+/// Another player's media appeared. Its address is only told apart by kind.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct TakenOver {
+    state: Option<Transport>,
+    seconds_to_end: f64,
+    place: &'static str,
+}
+
+impl TakenOver {
+    pub(crate) fn new(
+        state: Option<TransportState>,
+        seconds_to_end: f64,
+        place: &'static str,
+    ) -> Self {
+        Self {
+            state: state.map(Transport::from),
+            seconds_to_end,
+            place,
+        }
+    }
+}
+
+impl SessionTrace {
+    fn unfinished(&self, output: u64, set: impl FnOnce(&mut Unfinished, u64)) {
+        let at_ms = ms(self.elapsed());
+        if let Some(o) = self.lock().outputs.iter_mut().find(|o| o.id == output) {
+            set(&mut o.playback.unfinished, at_ms);
+        }
+    }
+
+    pub(crate) fn overdue(&self, output: u64, fact: Overdue) {
+        self.unfinished(output, |u, at_ms| u.overdue = Some(Timed { at_ms, fact }));
+    }
+
+    pub(crate) fn clock_lost(&self, output: u64, fact: ClockLost) {
+        self.unfinished(output, |u, at_ms| {
+            u.clock_lost = Some(Timed { at_ms, fact })
+        });
+    }
+
+    pub(crate) fn taken_over(&self, output: u64, fact: TakenOver) {
+        self.unfinished(output, |u, at_ms| {
+            u.taken_over = Some(Timed { at_ms, fact })
+        });
+    }
 }
 
 #[derive(Clone, Serialize)]

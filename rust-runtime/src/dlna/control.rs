@@ -797,6 +797,7 @@ impl ControlClient {
         Operation<PositionInfo>,
         dlna_policy::TrackRelation,
         Option<Duration>,
+        Option<&'static str>,
     ) {
         let response = self
             .transport(SoapAction::GetPositionInfo, &[("InstanceID", "0")], cancel)
@@ -809,6 +810,15 @@ impl ControlClient {
             .filter(|_| !published.is_empty())
             .map(|body| dlna_policy::track_relation_with_alias(body, published, alias))
             .unwrap_or_default();
+        let place = response
+            .result
+            .as_ref()
+            .ok()
+            .filter(|_| relation == dlna_policy::TrackRelation::Different)
+            .and_then(|body| {
+                let own = &self.renderer.description.location;
+                dlna_policy::other_track_place(body, own)
+            });
         // A malformed duration still fails the ordinary position operation,
         // including its stage and all playback decisions. Only handback can
         // use the recovered RelTime. Never parse the SOAP response twice.
@@ -821,7 +831,7 @@ impl ControlClient {
             }
             Ok(info)
         });
-        (operation, relation, handback)
+        (operation, relation, handback, place)
     }
 
     pub async fn get_volume(&self, cancel: &CancellationToken) -> Operation<u8> {

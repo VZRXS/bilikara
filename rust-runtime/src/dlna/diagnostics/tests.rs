@@ -103,6 +103,7 @@ fn playback_evidence_is_bounded_and_survives_output_rotation_and_reconnect() {
             position_advanced: Some(true),
             file_reopen: None,
             asked_again: i == 38,
+            track: None,
             position_duration_ratio: None,
             elapsed_ms: 1,
             transport_error: None,

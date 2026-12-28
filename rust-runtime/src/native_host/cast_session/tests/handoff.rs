@@ -263,6 +263,14 @@ fn stale_on_resume(read: SameRead) {
         s["media_output"]["room_handoff"]["state"] == "foreign"
             && s["media_output"]["room_handoff"]["can_resume"] == true
     });
+    if read != SameRead::Show {
+        let output = recent_outputs().pop().unwrap();
+        assert_eq!(output["taken_over"]["state"], "playing", "{output}");
+        assert_eq!(output["taken_over"]["place"], "internet", "{output}");
+        let left = output["taken_over"]["seconds_to_end"].as_f64().unwrap();
+        // A file has its own length, and this one is shorter than its song.
+        assert!(left > 60.0 || read == SameRead::Seek, "{output}");
+    }
     {
         let mut r = receiver.state.lock().unwrap();
         r.track_uri = None;

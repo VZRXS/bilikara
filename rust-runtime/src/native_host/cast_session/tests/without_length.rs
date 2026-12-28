@@ -82,6 +82,19 @@ fn a_song_that_buffered_once_ends_by_its_clock() {
         let poll = &accepted[0]["poll"];
         assert_eq!(poll["duration_error"], "invalid_time", "{l1} {end}");
         assert_eq!(accepted[0]["poll"]["end_duration_source"], "host_only");
+        let outputs = recent_outputs();
+        let first = outputs.iter().find(|o| !o["clock_lost"].is_null()).unwrap();
+        assert_eq!(first["clock_lost"]["state"], "transitioning");
+        let lost = first["clock_lost"]["position_s"].as_f64().unwrap();
+        // The other streams begin at eighteen seconds.
+        let way = if end == "reset" {
+            6.0..14.0
+        } else {
+            20.0..28.0
+        };
+        assert!(way.contains(&lost), "{lost}");
+        assert_eq!(first["last_polls"][0]["track"], "same");
+        assert!(first["overdue"].is_null(), "{l1} {end}");
         eprintln!("l1={l1} {end}: {}", accepted[0]["grace"]);
     }
 }
@@ -231,4 +244,26 @@ fn the_clock_of_the_stream_before_is_no_end() {
         tv.media.as_mut().unwrap().position = 13.0;
     });
     song.stays(4.5);
+}
+
+/// A clock that runs on past the end is no sign of it. The diagnostics keep
+/// what the receiver said then, long after the last polls are gone.
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; song ends in real time"]
+fn a_song_that_does_not_end_says_why() {
+    let _serial = serial();
+    let song = song(true);
+    song.tv(|tv| tv.media.as_mut().unwrap().end = 1000.0);
+    let overdue = || recent_outputs().pop().unwrap()["overdue"].clone();
+    let snap = song.until(60.0, |_| !overdue().is_null());
+    assert_eq!(snap["current_item"]["id"], "song-one");
+    let told = overdue();
+    assert_eq!(told["state"], "playing", "{told}");
+    assert_eq!(told["position_error"], "invalid_time", "{told}");
+    assert_eq!(told["host_clock"], false, "{told}");
+    assert_eq!(told["delivery_complete"], true, "{told}");
+    let left = told["seconds_to_end"].as_f64().unwrap();
+    assert!((-14.0..-6.0).contains(&left), "{told}");
+    song.stays(4.0);
+    assert_eq!(overdue(), told);
 }
