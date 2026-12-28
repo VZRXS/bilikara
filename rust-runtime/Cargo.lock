@@ -170,6 +170,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-util",
+ "unicode-segmentation",
  "url",
  "webpki-root-certs",
  "windows",

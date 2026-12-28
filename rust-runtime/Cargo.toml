@@ -89,6 +89,9 @@ zip = { version = "2.4", default-features = false, features = ["deflate"] }
 webpki-root-certs = "1"
 rquickjs = { version = "=0.14.0", default-features = false, features = ["std", "bindgen"] }
 
+[target.'cfg(target_vendor = "apple")'.dependencies]
+unicode-segmentation = "1"
+
 [target.'cfg(target_os = "ios")'.dependencies]
 # rquickjs-sys does not ship iOS device or simulator bindings. Generate them
 # against the selected Apple SDK; scripts/ios.mjs supplies its target sysroot.
@@ -102,6 +105,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Network
 serde_json = "1"
 
 [dev-dependencies]
+unicode-segmentation = "1"
 quircs = "=0.10.3"
 
 [profile.dev]

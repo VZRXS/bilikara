@@ -9,9 +9,9 @@ use super::Rect;
 use super::han::Han;
 #[cfg(any(test, feature = "cast-skia"))]
 use super::scene::Op;
+use crate::system_fonts::Lent;
 use cosmic_text::{
-    Attrs, Buffer, CacheKey, Color as Ink, Family, FontSystem, Metrics, Shaping, SwashCache,
-    Weight, Wrap,
+    Attrs, Buffer, CacheKey, Color as Ink, Family, FontSystem, Metrics, SwashCache, Weight, Wrap,
 };
 use zeno::{Cap, Join, Mask, Stroke, Transform};
 
@@ -304,6 +304,7 @@ impl Canvas {
         }
         let Color(rgb, alpha) = color;
         let base = Ink::rgb(rgb[0], rgb[1], rgb[2]);
+        fonts.lent.prepare(&mut fonts.cache, key);
         (fonts.cache).with_pixels(&mut fonts.system, key, base, |dx, dy, color| {
             // A color glyph brings its own ink.
             let ink = [color.r(), color.g(), color.b()];
@@ -344,6 +345,7 @@ pub(super) fn snap([x, y, w, h]: [f32; 4]) -> [f32; 4] {
 pub(super) struct Fonts {
     pub system: FontSystem,
     pub cache: SwashCache,
+    pub lent: Lent,
     pub family: Option<String>,
     /// Of the text to shape next.
     pub han: Han,
@@ -460,8 +462,7 @@ impl Text {
             Some(name) => attrs.family(Family::Name(name)),
             None => attrs.family(Family::SansSerif),
         };
-        buffer.set_text(&mut fonts.system, value, &attrs, Shaping::Advanced, None);
-        buffer.shape_until_scroll(&mut fonts.system, false);
+        (fonts.lent).set_text(&mut fonts.system, &mut buffer, value, &attrs);
         let (mut lines, mut width) = (0, 0_f32);
         for run in buffer.layout_runs() {
             lines += 1;

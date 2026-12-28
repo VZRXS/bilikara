@@ -3,9 +3,10 @@
 // Copied, translated or ported code keeps this notice and NOTICE.
 
 use super::{ExportError, ImageExportRequest, PROJECT_URL, format_time};
+use crate::system_fonts::{self, Lent};
 use bilikara_rust::playlist_export::ExportEntry;
 use cosmic_text::{
-    Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, Weight, Wrap, fontdb,
+    Attrs, Buffer, Color, Family, FontSystem, Metrics, SwashCache, Weight, Wrap, fontdb,
 };
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -38,6 +39,7 @@ const COLUMNS: [(&str, i32); 6] = [
 pub(super) struct Fonts {
     system: FontSystem,
     cache: SwashCache,
+    lent: Lent,
     family: String,
     #[cfg(test)]
     primary: fontdb::ID,
@@ -78,9 +80,9 @@ pub(super) fn font_resources(path: &Path) -> Result<SharedFonts, ExportError> {
         .and_then(|face| face.families.first())
         .map(|family| family.0.clone())
         .ok_or_else(|| ExportError::new("font_unavailable", "Bundled export font has no family"))?;
-    // fontdb's platform discovery reads installed fonts (including collections,
-    // symbols and Emoji), without a subprocess or runtime font downloads.
-    db.load_system_fonts();
+    // Installed fonts bring symbols and Emoji, without a subprocess or runtime
+    // font downloads.
+    system_fonts::load(&mut db);
     db.set_sans_serif_family(family.clone());
     // Prefer the bundled face even if another installed copy shares its name.
     let duplicates: Vec<_> = db
@@ -103,6 +105,7 @@ pub(super) fn font_resources(path: &Path) -> Result<SharedFonts, ExportError> {
     let fonts = Arc::new(Mutex::new(Fonts {
         system,
         cache: SwashCache::new(),
+        lent: Lent::default(),
         family,
         #[cfg(test)]
         primary,
@@ -123,16 +126,10 @@ impl Fonts {
         let mut buffer = Buffer::new(&mut self.system, Metrics::new(size, line_height));
         buffer.set_size(&mut self.system, Some(width), None);
         buffer.set_wrap(&mut self.system, Wrap::WordOrGlyph);
-        buffer.set_text(
-            &mut self.system,
-            text,
-            &Attrs::new()
-                .family(Family::Name(&self.family))
-                .weight(Weight(weight)),
-            Shaping::Advanced,
-            None,
-        );
-        buffer.shape_until_scroll(&mut self.system, false);
+        let attrs = Attrs::new()
+            .family(Family::Name(&self.family))
+            .weight(Weight(weight));
+        (self.lent).set_text(&mut self.system, &mut buffer, text, &attrs);
         buffer
     }
 
@@ -221,15 +218,9 @@ impl Fonts {
                             )
                     })
                 });
-                if visible
-                    && self
-                        .cache
-                        .get_image(
-                            &mut self.system,
-                            glyph.physical((0., run.line_y), 1.).cache_key,
-                        )
-                        .is_none()
-                {
+                let key = glyph.physical((0., run.line_y), 1.).cache_key;
+                self.lent.prepare(&mut self.cache, key);
+                if visible && self.cache.get_image(&mut self.system, key).is_none() {
                     return Err(ExportError::new(
                         "render_failed",
                         "An export text glyph could not be rasterized",
@@ -309,6 +300,7 @@ pub fn prewarm_fonts(path: &Path) -> Result<(), ExportError> {
         .map_err(|_| ExportError::new("font_unavailable", "Export font cache is unavailable"))?;
     for (size, weight) in [(72., 800), (27., 450), (25., 800), (24., 450), (22., 450)] {
         let buffer = fonts.shape("bilikara 歌单导出 标题 点歌人 时间 项目地址 版本 0123456789 你好 日本語 。! ★ 😀 🌟 💖 🎶", size, weight, 1400., size * 1.25);
+        fonts.check_raster(&buffer)?;
         let Fonts { system, cache, .. } = &mut *fonts;
         buffer.draw(system, cache, Color::rgb(0, 0, 0), |_, _, _, _, _| {});
     }

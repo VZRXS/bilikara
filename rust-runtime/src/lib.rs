@@ -49,6 +49,7 @@ pub mod portable_loudness;
 mod qr_image;
 pub mod shared_catalog;
 mod status_service;
+mod system_fonts;
 pub mod update_installer;
 mod youtube;
 

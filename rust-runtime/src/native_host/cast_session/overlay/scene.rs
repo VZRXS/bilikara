@@ -81,6 +81,7 @@ pub(super) fn pixels(ops: &[Op], fonts: &mut Fonts, size: (u32, u32)) -> (Rect, 
     for op in ops {
         let (corner, extent) = match op {
             Op::Glyph(key, [x, y], _) => {
+                fonts.lent.prepare(&mut fonts.cache, *key);
                 let image = fonts.cache.get_image(&mut fonts.system, *key);
                 let Some(place) = image.as_ref().map(|image| image.placement) else {
                     continue;

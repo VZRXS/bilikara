@@ -21,6 +21,7 @@ use crate::experimental_libav::{
     live_audio::{OverlayRegions, OverlaySource},
 };
 use crate::native_host::{ApiError, AssetSource};
+use crate::system_fonts::{self, Lent};
 use cosmic_text::{FontSystem, SwashCache, fontdb};
 use serde_json::Value;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -1009,18 +1010,14 @@ fn fonts(assets: &AssetSource) -> Result<&'static Mutex<Fonts>, String> {
         .get_or_init(|| {
             let mut db = fontdb::Database::new();
             let family = bundled_font(assets).and_then(|data| load_weights(&mut db, data));
-            // iOS uses the same bundled font as its Host WebView. fontdb's
-            // Unix system search does not know the iOS system font paths.
-            #[cfg(target_os = "android")]
-            db.load_fonts_dir("/system/fonts");
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            db.load_system_fonts();
+            system_fonts::load(&mut db);
             if db.is_empty() {
                 return Err("No font for the cast overlay".into());
             }
             Ok(Mutex::new(Fonts {
                 system: FontSystem::new_with_locale_and_db("zh-CN".into(), db),
                 cache: SwashCache::new(),
+                lent: Lent::default(),
                 family,
                 han: Han::default(),
             }))
@@ -1424,6 +1421,7 @@ mod tests {
         let mut fonts = Fonts {
             system: FontSystem::new_with_locale_and_db("zh-CN".into(), db),
             cache: SwashCache::new(),
+            lent: Lent::default(),
             family,
             han: Han::default(),
         };
