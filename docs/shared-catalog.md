@@ -45,10 +45,14 @@ the global ordering, match count and page offsets intact. The public Remote uses
 the same Rust limit. `tests/category_browse.test.mjs` checks every bundled category
 against both clients' actual request grouping.
 
-Deploy the catalog change first. Older services reject more than 12 distinct
-values per group. On a parameter rejection the clients explain that the filters
-are unsupported and stop automatic reads for that selection. Transient failures
-still offer a retry. Category draws use the local snapshot described below.
+Deploy the catalog change first. Older paged services reject more than 12 distinct
+values per group. The updated service rejects more than 24 raw values per group.
+Without `format`, or with `format=legacy`, it silently keeps the first 24 distinct
+nonempty values per group, previously 12. On a parameter rejection the clients
+explain the filter limit and stop automatic reads for that selection. Transient
+failures still offer a retry. The [public page](internet-remote-v1-protocol.md#remote-state)
+also checks the connected Host's limit before sending. Category draws use the
+local snapshot described below.
 
 ## Search pagination
 

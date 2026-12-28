@@ -552,8 +552,10 @@
     revealStrip, holdStrip, syncPoolBalance,
     browseError(status, payload, translate, localize) {
       // Public Remote wraps Host errors in HTTP 502 but preserves the code.
-      if (status === 400 || ["catalog_parameters", "catalog_invalid_request", "invalid_request"].includes(payload.code)) {
-        const key = "search.categoryUnsupported";
+      const hostLimit = payload.code === "catalog_category_limit";
+      if (hostLimit || status === 400 || ["catalog_parameters", "catalog_invalid_request",
+        "invalid_request", "invalid_internet_remote_request"].includes(payload.code)) {
+        const key = hostLimit ? "search.categoryHostLimit" : "search.categoryUnsupported";
         return Object.assign(new Error(translate(key)), { categoryErrorKey: key });
       }
       return new Error(localize(payload.error) || translate("error.sharedSearchFailed"));

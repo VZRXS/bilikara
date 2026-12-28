@@ -1811,6 +1811,9 @@ pub struct RemoteAudioSupplementV1 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RemoteStateV1 {
+    /// Per group. Hosts predating this field reject more than ten entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category_browse_tag_limit: Option<usize>,
     #[serde(default)]
     pub queue_mutation_version: u32,
     #[serde(default)]
@@ -2250,7 +2253,15 @@ mod tests {
                 context(RemoteProfile::Viewer),
             )
         };
-        assert!(decode(24, 24).is_ok());
+        // gameAdapted, longRunning and both independent group ceilings.
+        for (full, fourth) in [(12, 1), (21, 0), (24, 24)] {
+            let RemoteRequestV1::CatalogCategoryBrowse { tags, tag45s, .. } =
+                decode(full, fourth).unwrap().request
+            else {
+                panic!("expected a category browse request");
+            };
+            assert_eq!((tags.len(), tag45s.len()), (full, fourth));
+        }
         for (tags, tag45s) in [(25, 1), (1, 25)] {
             assert!(matches!(
                 decode(tags, tag45s),
@@ -2803,6 +2814,7 @@ mod tests {
     #[test]
     fn remote_state_shape_has_no_local_paths_urls_or_maintenance_state() {
         let state = RemoteStateV1 {
+            category_browse_tag_limit: Some(MAX_BROWSE_TAGS),
             queue_mutation_version: 1,
             audio_supplements: Default::default(),
             automatic_volume: None,
@@ -2868,6 +2880,17 @@ mod tests {
             }),
         };
         let mut wire = serde_json::to_value(&state).unwrap();
+        let mut legacy = wire.clone();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("category_browse_tag_limit");
+        assert_eq!(
+            serde_json::from_value::<RemoteStateV1>(legacy)
+                .unwrap()
+                .category_browse_tag_limit,
+            None
+        );
         assert_eq!(
             wire["current_item"].get("requester_user_id"),
             Some(&Value::Null)

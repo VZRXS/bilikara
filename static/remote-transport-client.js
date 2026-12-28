@@ -52,6 +52,7 @@
   let foregroundDeadline = null;
   let foregroundPing = null;
   const playlistAddRequestTimeoutMs = 60_000;
+  const legacyCategoryTagLimit = 10;
   // Statistics errors keep the status the Host's HTTP route gives them.
   const statsErrorStatus = { invalid_stats_query: 400, stats_forbidden: 403, access_changed: 409,
     stats_upgrade_required: 426, account_unavailable: 503, stats_unavailable: 503 };
@@ -99,6 +100,7 @@
     limitedNotices: new Map(),
     revisionMutationTail: Promise.resolve(),
     remoteState: null,
+    categoryTagLimit: legacyCategoryTagLimit,
     identity: localStorage.getItem(identityStorageKey) || "",
     identityUserId: localStorage.getItem(identityUserStorageKey) || "",
     password: savedRoom?.password || "",
@@ -473,6 +475,7 @@
     clearInvitationExpiry();
     stopHeartbeat();
     state.authorized = false;
+    state.categoryTagLimit = legacyCategoryTagLimit;
     state.sessionReady = false;
     state.peerRecovering = false;
     state.authSent = false;
@@ -787,6 +790,10 @@
           || (snapshot.state_revision ?? snapshot.revision) < 0) {
           throw Object.assign(new Error("Host 响应超时"), { code: "sync_failed" });
         }
+        // Read the current peer's own limit, never a previous room's cached state.
+        const tagLimit = snapshot.category_browse_tag_limit;
+        state.categoryTagLimit = Number.isSafeInteger(tagLimit) && tagLimit > 0
+          ? Math.min(24, tagLimit) : legacyCategoryTagLimit;
         publishState(snapshot);
         if (state.epoch !== epoch) return;
         const response = await request(state.remoteState?.session_user_edit_version >= 1 && resumeUserId ? "session.resume" : "session.set_identity",
@@ -1408,7 +1415,8 @@
     if (hasBeenReady && !state.sessionReady && url.pathname.startsWith("/api/player/") && String(init.method || "GET").toUpperCase() === "POST") {
       return jsonResponse({ ok: false, code: "remote_disconnected", error: translatedCopy("internetRemote.notConnected", "尚未连接 Host") }, 503);
     }
-    if (!state.authorized) {
+    // The category limit arrives with state.get, after authentication.
+    if (!state.authorized || (url.pathname === "/api/d1/category-browse" && !state.sessionReady)) {
       if(!init.signal)await ready();
       else await new Promise((resolve,reject)=>{
         const signal=init.signal,abort=()=>reject(Object.assign(new Error("Request canceled"),{name:"AbortError"}));
@@ -1487,9 +1495,15 @@
         return jsonResponse({ ok: true, data: publicCatalogPayload(response.data) });
       }
       if (method === "GET" && url.pathname === "/api/d1/category-browse") {
+        const tags = url.searchParams.getAll("tag");
+        const tag45s = url.searchParams.getAll("tag45");
+        // Older Hosts disconnect the peer on an invalid request body.
+        if (tags.length > state.categoryTagLimit || tag45s.length > state.categoryTagLimit) {
+          return jsonResponse({ ok: false, code: "catalog_category_limit",
+            error: translatedCopy("search.categoryHostLimit", "此分类的标签数超过主机上限。请更新主机或选择其他分类。") }, 400);
+        }
         response = await request("catalog.category_browse", {
-          tags: url.searchParams.getAll("tag"),
-          tag45s: url.searchParams.getAll("tag45"),
+          tags, tag45s,
           query: url.searchParams.get("q") || "",
           offset: Math.max(0, Number(url.searchParams.get("offset") || 0)),
           limit: Math.min(100, Math.max(1, Number(url.searchParams.get("limit") || 100))),

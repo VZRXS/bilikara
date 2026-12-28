@@ -79,6 +79,8 @@ for (const file of ['app.js', 'remote.js']) {
         return values;
       });
       assert.deepEqual(groups.flat().sort(), [...tags].sort(), `${key} must send every configured tag intact`);
+      if (key === 'gameAdapted') assert.deepEqual(groups.map(group => group.length), [12, 1]);
+      if (key === 'longRunning') assert.deepEqual(groups.map(group => group.length), [21, 0]);
     }
   });
 
@@ -100,7 +102,9 @@ for (const file of ['app.js', 'remote.js']) {
 
   test(file + ' stops refused category reads but keeps a retry for transient failures', async () => {
     const {ctx, state, requests, messages} = await client(file);
-    for (const [status, code] of [[400, 'catalog_parameters'], [400, 'catalog_invalid_request'], [502, 'catalog_invalid_request']]) {
+    for (const [status, code] of [[400, 'catalog_parameters'], [400, 'catalog_invalid_request'],
+      [502, 'catalog_invalid_request'], [502, 'invalid_internet_remote_request'], [400, 'catalog_category_limit']]) {
+      const key = code === 'catalog_category_limit' ? 'search.categoryHostLimit' : 'search.categoryUnsupported';
       ctx.status = status;
       ctx.reply = {ok: false, code, error: '共享曲库暂时不可用'};
       const before = requests.length;
@@ -110,12 +114,13 @@ for (const file of ['app.js', 'remote.js']) {
       await new Promise(resolve => setImmediate(resolve));
       assert.equal(requests.length, before + 1);
       assert.equal(state.categoryBrowseHasMore, false);
-      assert.equal(messages.at(-1), languages.zh['search.categoryUnsupported']);
+      assert.equal(messages.at(-1), languages.zh[key]);
       for (const [language, copy] of Object.entries(languages)) {
         state.language = language;
         ctx.renderCategoryBrowseView();
-        assert.ok(copy['search.categoryUnsupported']);
-        assert.equal(ctx.empty.textContent, copy['search.categoryUnsupported']);
+        assert.ok(copy[key]);
+        assert.notEqual(copy[key], copy['search.loadFailed']);
+        assert.equal(ctx.empty.textContent, copy[key]);
         assert.equal(ctx.empty.children.length, 0);
       }
       state.language = 'zh';
