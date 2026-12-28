@@ -4932,6 +4932,7 @@ html { scroll-padding-bottom: calc(80px + max(12px, env(safe-area-inset-bottom, 
 #remote-ear-monitor .remote-step-button {
   /* Keep +/-50 readable inside a 44px cell, including the narrow sheet. */
   padding-inline: 4px;
+  border: var(--player-btn-border);
 }
 
 #remote-ear-monitor button:not(.remote-info-button),

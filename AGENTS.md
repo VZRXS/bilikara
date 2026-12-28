@@ -524,8 +524,17 @@ Choose a component by its role and reuse the shared definition. How to choose em
 | Initial-letter button | 40px, bold | 12px corners |
 | Floating panel; settings card; help bubble | 20px inset; 14px inset; up to 320px wide | 18px; 14px; 12px corners |
 
-- The place decides between square and pill, not the importance. `ui-surfaces.css` sizes every pill in one
-  rule: add the button there or give it `settings-tool-button`, never a size of its own.
+- Ask three questions in this order; the first yes decides, never the importance of the action
+  (`button_shapes_browser` checks it):
+  1. Does the press change a value that stands beside it (a step, its reset, the lock of the delay, mute)? It is
+     a key of that value: a square with an outline and bold text, like the number field it belongs to.
+  2. Does it belong to the text of one row, state or setting on the left and action at the end? A pill, without
+     an outline.
+  3. Else it carries out an action of the page, the form or the dialog: a square with a fill, without an outline.
+  Two kinds may share a dialog but never one group of buttons. Only on a live picture, of the camera or of a
+  song, do other buttons have an edge.
+- `ui-surfaces.css` sizes every pill in one rule: add the button there or give it `settings-tool-button`, never a
+  size of its own.
 - The singer tag is information: lower than every pill, never bold, without outline, shadow, press or touch
   target, one line with an ellipsis. The tag of a session user is its movable relative (36px, 14px).
 - Room actions (create, rebuild, close) are squares. Segments, number steps and the reset beside them are
@@ -608,8 +617,9 @@ Choose a component by its role and reuse the shared definition. How to choose em
   steps in both.
 - The delay setting has its own help. Its headings, like those of pitch and volume, wrap together with their
   controls, and only where one line cannot hold both.
-- Automatic volume is one row: label, help and the Host's switch or the Remote's short state. A second line
-  appears only for what the switch does not say.
+- Automatic volume is one row: label, help and the Host's switch or the Remote's short state. On the Host a state
+  or the volume reference has a row of its own below it, each with its action as a pill at the end; nothing repeats
+  what the switch says.
 - Number fields of volume, delay and pitch keep the round shape in every layout.
 
 **Casting menu and device dialog**
@@ -617,7 +627,11 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - The Cast devices menu holds both ways to a big screen, casting above and the external screen below, with
   one layout: icon, title with help, one state line, switch, tools. Settings → Casting and headphones holds
   what is rarely changed. Never build a second controller for either.
-- The switch only turns the output on and off. Without a device one Connect action stands in its place.
+- The switch only turns the output on and off. Without a device one Connect action stands in its place, without
+  an external screen one Detect action.
+- The screens are details of the external screen's row: a chevron after the switch unfolds Identify, refresh, the
+  shapes and the list. They unfold by themselves only while no screen is chosen, and without a screen there is no
+  chevron. What to do about a missing screen stands in the help.
 - Every successful connection turns the output on once, whatever formats the receiver declares; off by hand
   stays off. An AirPlay screen says nothing about DLNA.
 - Turning the output off keeps connection, platform lease and Pure K registration and restores local
@@ -680,8 +694,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - The color follows the theme and the actual surface; on a filled action it is the action's own foreground,
   inside the fill. A check box and a radio button carry the line outside. Correct contrast by color, never by
   a wider line. Focus changes nothing else: no size, position, fill or resting shadow.
-- Keep keyboard focus visible, also after a dialog closes. A pointer press leaves no ring and does not
-  suppress later keyboard focus. Leave room for the halo at scroll edges; solve clipping there, not with an
+- Keep keyboard focus visible, also after a dialog closes. A pointer press leaves no ring, also not on the
+  button to which a script moves the focus after a tap, and does not suppress later keyboard focus. Leave room for the halo at scroll edges; solve clipping there, not with an
   inset shadow for a whole client.
 - An update that repaints a list leaves the focus on the row action it was on.
 - Escape ends one thing at a time: the candidates of an input method, a selection or an edit, then the layer.
@@ -718,11 +732,11 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - A swipe moves to the next or previous sub-tab of the same section, without wrapping. On the Host, Queue
   and History are one row of tabs, and so are all Request views including Random; on the Remote only its
   Request views.
-- **What a page shows decides what a swipe does.** While it shows cards, or their outlines while they load,
-  a swipe from every free place of the view turns the page of cards: gaps, headings, the blank below a short
-  last page. It never changes the tab, also at the first and last page.
-- A view without cards has nothing to turn, so the same swipe changes the tab: Quick Request, Random, a
-  search not made yet, no result, an error.
+- **What a page shows decides what a swipe does.** While it has more than one page of cards, or their outlines
+  while they load, a swipe from every free place of the view turns the page of cards: gaps, headings, the blank
+  below a short last page. It never changes the tab, also at the first and last page.
+- A view with nothing to turn changes the tab with the same swipe: cards that all fit on one page, Quick
+  Request, Random, a search not made yet, no result, an error.
 - Dialogs with a row of tabs (cast devices, rating, gacha pool) answer the same swipe below that row
   (`BilikaraSubTabSwipe.dialog`). Both views share one place, so what is shown gives way a little and the chosen
   one comes in from its side. The statistics turn their cards instead, as a page with cards does.
@@ -819,7 +833,9 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - Body and footer have no line between them. A removed line leaves no room behind.
 - Confirmations are at most 440px wide, the Host's export 420px. No fixed aspect ratio for translated text.
 - One rule in `ui-surfaces.css` keeps the last line of confirmations and notices from holding one character
-  and breaks Japanese between phrases; a new text joins it. In `i18n.json` a no-break space joins a number to
+  and breaks Japanese between phrases; a new text joins it. WebKit would even out every line of Chinese and
+  Japanese with it, so their lines fill up there, and `help-text.js` keeps the end of a bubble's text together.
+  Short centered guidance in Chinese breaks after a clause. In `i18n.json` a no-break space joins a number to
   its Japanese counter, a zero-width space marks where a category name may break. No line starts with a small
   kana or a long vowel mark.
 - The confirming button names its action (`CONFIRM_ACTION_KEYS` in `static/app.js`).
@@ -841,7 +857,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
   a lost connection shows Reconnect without opening its row.
 - Numbers on the screens appear only after Identify display, whose button stays busy until the native call
   has closed them. The map mirrors the real placement and shares IDs and selection with the list; with
-  invalid or tiny geometry the list stands alone.
+  invalid or tiny geometry the list stands alone. A phone knows sizes but no placement and draws its screens side
+  by side in the order of the list, equally high.
 - The Remote playback sheet never moves its header off the screen, also without `dvh`. With two columns each
   scrolls by itself, and a pull down in one that is at its top closes the sheet. Never clip content to force
   a fit.

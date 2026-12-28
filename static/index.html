@@ -337,6 +337,7 @@
                       <span class="cache-advanced-tooltip" id="presentation-output-description" role="tooltip" popover="manual"
                         data-i18n="display.outputPanelDescription">
                         开启后，视频会在所选屏幕全屏播放；Host 窗口继续用于点歌和播放控制。
+没有检测到屏幕时，请接好显示器，并使用扩展模式，而不是镜像。
                       </span>
                     </span>
                   </div>
@@ -348,12 +349,16 @@
                 aria-checked="false" data-i18n-aria-label="display.toggleDualOutput">
                 <span class="presentation-output-switch-thumb" aria-hidden="true"></span>
               </button>
+              <button type="button" class="toolbar-button settings-tool-button cache-retry-current-button presentation-detect-button"
+                id="presentation-detect-button" data-i18n="display.detectAgain" hidden>重新检测</button>
+              <button type="button" class="presentation-choose-button" id="presentation-choose-button" aria-expanded="false"
+                aria-controls="presentation-output-choices" data-i18n-aria-label="display.targetTitle" aria-label="选择屏幕" hidden>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                  stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+              </button>
             </div>
-            <div class="presentation-target-section">
-              <div class="presentation-target-heading">
-                <div>
-                  <p class="cache-panel-label" data-i18n="display.targetTitle">选择屏幕</p>
-                </div>
+            <div id="presentation-output-choices" hidden>
+              <div class="presentation-target-section">
                 <div class="presentation-target-actions">
                   <button type="button" class="toolbar-button ghost presentation-identify-button settings-tool-button"
                     id="presentation-identify-button" data-i18n-title="display.identifyDisplays"
@@ -370,30 +375,30 @@
                     </svg>
                   </button>
                 </div>
+                <div class="presentation-display-map" id="presentation-display-map" hidden></div>
+                <div class="presentation-display-list" id="presentation-display-list" aria-live="polite"></div>
               </div>
-              <div class="presentation-display-map" id="presentation-display-map" hidden></div>
-              <div class="presentation-display-list" id="presentation-display-list" aria-live="polite"></div>
-            </div>
-            <div class="presentation-host-target-section hidden" id="presentation-host-target-section">
-              <div class="presentation-target-heading">
-                <div>
-                  <div class="presentation-panel-label-row cache-contextual-info-region">
-                    <p class="cache-panel-label" data-i18n="display.hostTargetTitle">Host 目标位置</p>
-                    <span class="cache-advanced-info">
-                      <button type="button" class="cache-advanced-info-button" aria-expanded="false"
-                        aria-describedby="presentation-host-target-description" data-i18n-aria-label="common.moreInfo"
-                        aria-label="更多信息">
-                        <span class="contextual-info-glyph" aria-hidden="true">i</span>
-                      </button>
-                      <span class="cache-advanced-tooltip" id="presentation-host-target-description" role="tooltip" popover="manual"
-                        data-i18n="display.hostTargetDescription">当观众屏使用当前 Host 所在屏幕时，Host 主控窗口会移至这里。
+              <div class="presentation-host-target-section hidden" id="presentation-host-target-section">
+                <div class="presentation-target-heading">
+                  <div>
+                    <div class="presentation-panel-label-row cache-contextual-info-region">
+                      <p class="cache-panel-label" data-i18n="display.hostTargetTitle">Host 目标位置</p>
+                      <span class="cache-advanced-info">
+                        <button type="button" class="cache-advanced-info-button" aria-expanded="false"
+                          aria-describedby="presentation-host-target-description" data-i18n-aria-label="common.moreInfo"
+                          aria-label="更多信息">
+                          <span class="contextual-info-glyph" aria-hidden="true">i</span>
+                        </button>
+                        <span class="cache-advanced-tooltip" id="presentation-host-target-description" role="tooltip" popover="manual"
+                          data-i18n="display.hostTargetDescription">当观众屏使用当前 Host 所在屏幕时，Host 主控窗口会移至这里。
 默认使用内置屏，也可选择其他可用屏幕。</span>
-                    </span>
+                      </span>
+                    </div>
+                    <p class="presentation-host-target-summary" id="presentation-host-target-summary"></p>
                   </div>
-                  <p class="presentation-host-target-summary" id="presentation-host-target-summary"></p>
                 </div>
+                <div class="presentation-display-list" id="presentation-host-display-list" aria-live="polite"></div>
               </div>
-              <div class="presentation-display-list" id="presentation-host-display-list" aria-live="polite"></div>
             </div>
           </div>
         </div>

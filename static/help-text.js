@@ -8,23 +8,37 @@
 (function (global) {
   "use strict";
   const NAMED = /^([^：:\n]{1,40})([：:])\s*(\S.*)$/;
+  // The end of a Chinese or Japanese line, kept together so that no line holds a
+  // single character. `text-wrap: pretty` does this only outside WebKit.
+  const END = /(?:[\u3040-\u30ff\u3400-\u9fff]{3}|[\w.-]+ ?[\u3040-\u30ff\u3400-\u9fff]{1,2})[。！？」』）]*$/;
+
+  function put(node, text) {
+    const end = END.exec(text);
+    if (!end || !end.index) { node.append(text); return; }
+    const last = document.createElement("span");
+    last.className = "line-end";
+    last.textContent = end[0];
+    node.append(text.slice(0, end.index), last);
+  }
 
   function fill(node, value) {
     const text = String(value ?? "");
     const lines = text.split("\n"), named = lines.map(line => NAMED.exec(line));
+    if (node.dataset.helpText === text && node.textContent.length >= text.length - lines.length) return;
+    node.dataset.helpText = text;
     if (named.filter(Boolean).length < 2) {
-      if (node.childElementCount || node.textContent !== text) node.textContent = text;
+      node.replaceChildren();
+      put(node, text);
       return;
     }
-    if (node.dataset.helpText === text && node.childElementCount) return;
-    node.dataset.helpText = text;
     node.replaceChildren(...lines.map((line, index) => {
       const item = document.createElement("span");
       item.className = "help-item";
-      if (!named[index]) { item.textContent = line; return item; }
+      if (!named[index]) { put(item, line); return item; }
       const name = document.createElement("strong");
       name.textContent = named[index][1] + named[index][2];
-      item.append(name, (named[index][2] === ":" ? " " : "") + named[index][3]);
+      item.append(name, named[index][2] === ":" ? " " : "");
+      put(item, named[index][3]);
       return item;
     }));
   }

@@ -3424,18 +3424,18 @@ test('Every automatic volume action keeps its label on one line inside its own b
     BilikaraVolumeControl.refreshAutomatic(document.getElementById('volume-slider'));
     if(!document.querySelector('.volume-adjust-popover[open]'))document.getElementById('volume-value').click();
     await Promise.allSettled(document.querySelector('.volume-adjust-popover').getAnimations().map(a=>a.finished));
-    const section=document.querySelector('.volume-adjust-popover .automatic-volume-section'),width=section.clientWidth;
-    return {status:section.querySelector('[data-auto-status]').textContent,buttons:[...section.querySelectorAll(':scope > button')].filter(b=>!b.hidden).map(b=>{
+    const section=document.querySelector('.volume-adjust-popover .automatic-volume-section');
+    return {status:section.querySelector('[data-auto-status]').textContent,base:section.querySelector('[data-auto-base-text]').textContent,buttons:[...section.querySelectorAll('.automatic-volume-line:not([hidden]) > button')].filter(b=>!b.hidden).map(b=>{
       const range=document.createRange();range.selectNodeContents(b);const text=range.getBoundingClientRect(),box=b.getBoundingClientRect();
-      return {text:b.textContent,lines:new Set([...range.getClientRects()].map(r=>Math.round(r.top))).size,inside:text.left>=box.left+7&&text.right<=box.right-7,full:Math.abs(box.width-width)<1};})};
+      return {text:b.textContent,lines:new Set([...range.getClientRects()].map(r=>Math.round(r.top))).size,inside:text.left>=box.left+7&&text.right<=box.right-7,end:Math.abs(box.right-section.getBoundingClientRect().right)<1,height:Math.round(box.height)};})};
   },[language,patch,context]);
   for(const language of ['zh','en','ja'])for(const [patch,count] of [
     [{status:'analyzing',reference_reason:'analyzing'},2],[{status:'manual',manual_override:true,can_reference:true,can_resume:true},2],
     // The very first song can be cancelled as well, before there is a reference.
     [{calibrated:false,status:'waiting_baseline',reference_reason:'analyzing'},2]]){
-    const {status,buttons}=await show(language,patch);
+    const {status,base,buttons}=await show(language,patch);
     assert.equal(buttons.length,count,JSON.stringify({language,patch,buttons}));
-    for(const b of buttons)assert.deepEqual({lines:b.lines,inside:b.inside,full:b.full},{lines:1,inside:true,full:true},JSON.stringify({language,b}));
+    for(const b of buttons)assert.deepEqual({lines:b.lines,inside:b.inside,end:b.end,height:b.height},{lines:1,inside:true,end:true,height:32},JSON.stringify({language,b}));
     // With a reference already set, a new song under analysis does not ask for one.
     if(patch.status==='analyzing')assert.equal(status,await page.evaluate(()=>t('automaticVolume.status.analyzing')),language);
   }

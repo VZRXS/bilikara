@@ -13,6 +13,7 @@
   let trouble = {key:"",text:""};
   const refresh = () => document.querySelectorAll("[data-media-output]").forEach(root => instances.get(root)?.refresh());
   const text = (node, value) => { if (node.textContent !== value) node.textContent = value; };
+  const fillHelp = (node, value) => { if (window.BilikaraHelpText) window.BilikaraHelpText.fill(node, value); else text(node, value); };
   const selected = data => ["cast","native"].includes(data?.media_output?.target);
   // Pure K room handoff: present only while output is on. Anything but
   // "active" holds bilikara's playback controls (Rust owns the state).
@@ -70,6 +71,7 @@
     const title = document.createElement("div");title.className="media-output-title";
     const sharedHelpId = {settings:"cast-info",room:"cast-dialog-info"}[root.dataset.mediaOutput];
     const sharedHelp = options.host && sharedHelpId && document.getElementById(sharedHelpId);
+    nodes.sharedHelp=Boolean(sharedHelp);
     if(sharedHelp){
       if(sharedHelp.hasAttribute("data-i18n")){
         const intro=document.createElement("span");intro.dataset.i18n=sharedHelp.dataset.i18n;if(window.BilikaraHelpText)window.BilikaraHelpText.fill(intro,options.t(intro.dataset.i18n));else intro.textContent=sharedHelp.textContent;
@@ -296,7 +298,9 @@
         text(nodes.status,t(`cast.waiting.${output.waiting_reason}`));
       // File delivery: delay/pitch edits wait for a regenerated file.
       if(network && output.file_regenerating)text(nodes.status,t("mediaOutput.fileRegenerating"));
-      text(nodes.note, t(output.target==="native" ? "mediaOutput.standaloneHint" : network ? (Number.isFinite(output.measured_adjust_latency_ms)?"mediaOutput.experimentalHintMeasured":"mediaOutput.experimentalHint") : !output.available ? "mediaOutput.backendUnavailable" : noDevice ? (canDecode()?"cast.help":"mediaOutput.decoderUnavailable") : phase==="unverified" ? "cast.output.unverified" : "mediaOutput.chooseHint"));
+      // The help of the menu and of the device dialog already says how to connect.
+      nodes.note.hidden = nodes.sharedHelp && noDevice && output.available && canDecode();
+      fillHelp(nodes.note, t(output.target==="native" ? "mediaOutput.standaloneHint" : network ? (Number.isFinite(output.measured_adjust_latency_ms)?"mediaOutput.experimentalHintMeasured":"mediaOutput.experimentalHint") : !output.available ? "mediaOutput.backendUnavailable" : noDevice ? (canDecode()?"cast.help":"mediaOutput.decoderUnavailable") : phase==="unverified" ? "cast.output.unverified" : "mediaOutput.chooseHint"));
       renderCapabilities(output, network, t);
       const localTest=standalone(), nativePreview=output.target==="native";
       if(localTest && phase==="streaming")text(nodes.status,t("mediaOutput.pipelinePreview"));

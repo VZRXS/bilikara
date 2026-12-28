@@ -5605,19 +5605,18 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
 .presentation-panel-heading .presentation-panel-heading-main,
 .presentation-panel-heading .presentation-panel-label-row { align-items: flex-start; }
 .presentation-panel-heading .presentation-panel-label-row > .cache-advanced-info { display: inline-flex; align-items: center; height: 24px; }
-.presentation-panel-heading .cache-panel-hint { margin: 4px 0 0; }
+.presentation-panel-heading .cache-panel-hint { margin: 4px 0 0; font-size: var(--text-help); line-height: var(--text-help-line); }
 .presentation-panel-heading .presentation-output-icon { margin-top: 4px; }
 .presentation-panel-heading > .presentation-output-switch { margin-top: 7px; }
-/* A part of the menu that shows brings its own line; one that is away leaves none. */
-.presentation-target-section { position: relative; }
-.presentation-target-section::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: var(--panel-inset, 20px);
-  right: var(--panel-inset, 20px);
-  border-bottom: 1px solid var(--line);
-}
+/* Only what can be used now stands at the end of the row: the switch, or the way to
+   look again, and the button that unfolds the screens. */
+:is(.presentation-output-switch, .presentation-detect-button, .presentation-choose-button)[hidden] { display: none; }
+.presentation-detect-button { flex: none; margin-top: 6px; }
+.presentation-panel-heading > .presentation-panel-heading-main { flex: 1 1 auto; }
+.presentation-choose-button { flex: none; display: grid; place-items: center; width: 32px; min-width: 32px; height: 32px; min-height: 32px; margin: 7px -8px 0 -2px; padding: 0; border: 0; border-radius: 50%; background: transparent; box-shadow: none; color: var(--muted); cursor: pointer; }
+.presentation-choose-button svg { width: 18px; height: 18px; transition: transform 180ms ease; }
+.presentation-choose-button[aria-expanded="true"] svg { transform: rotate(180deg); }
+@media (prefers-reduced-motion: reduce) { .presentation-choose-button svg { transition: none; } }
 .presentation-panel-heading .presentation-panel-label-row .cache-panel-label {
   font: 700 16px/24px var(--font-sans);
   color: var(--ink);
@@ -5672,7 +5671,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
 }
 
 .presentation-target-section {
-  padding: 10px 20px 16px;
+  padding: 0 20px 16px;
 }
 
 .presentation-target-heading {
@@ -5681,9 +5680,10 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
 
 .presentation-target-actions {
   display: flex;
-  flex: 0 0 auto;
   align-items: center;
-  gap: 7px;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
 }
 
 .presentation-identify-button {
@@ -11800,10 +11800,10 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar .pre
   /* With the icon's own 4px this is the 14px of the other edges. */
   padding: 10px 14px 12px;
   min-height: 0;
-  gap: 12px;
+  gap: 8px;
 }
 html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar .presentation-output-panel .presentation-target-section {
-  padding: 8px 14px 14px;
+  padding: 0 14px 14px;
 }
 /* Enlarged display on a small phone: the edges and gaps give way so that both
    titles keep one line beside their help. cast-ui.css does the same below. */
@@ -12640,7 +12640,7 @@ html .volume-adjust-popover::backdrop {
    login code has about 49 modules, so two of them are 7px on a dark card. */
 .bbdown-login-qr-code:not(.toolbar-button) { --qr-frame-padding: 7px; display: grid; justify-items: start; width: min(168px, 100%); min-width: 0; min-height: 44px; box-sizing: border-box; padding: min(var(--qr-frame-padding), var(--qr-frame-cap)); border: 0; border-radius: var(--qr-frame-radius); background: white; color: var(--ink); box-shadow: none; cursor: pointer; }
 /* Without a code its place holds an ordinary button that asks for one. */
-.bbdown-login-qr-code.toolbar-button { justify-self: start; max-width: 100%; min-height: 44px; padding: 0 16px; border: 1px solid var(--line); border-radius: 14px; font-size: var(--text-body); font-weight: 400; white-space: nowrap; }
+.bbdown-login-qr-code.toolbar-button { justify-self: start; max-width: 100%; min-height: 44px; padding: 0 16px; border: 1px solid transparent; border-radius: 14px; font-size: var(--text-body); font-weight: 400; white-space: nowrap; }
 .bbdown-login-qr-code:focus-visible { outline: var(--action-focus-outline, 1px solid var(--accent)); outline-offset: var(--field-focus-outline-offset, -1px);
 }
 .bbdown-login-qr-code:active:not(:disabled) { opacity: .8; }

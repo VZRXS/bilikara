@@ -37,7 +37,13 @@ const OTHER_ROLES = [
 ];
 
 const read = others => {
-  const result = {buttons: [], triggers: [], switches: [], fields: [], tags: {}, pushed: []};
+  const result = {buttons: [], keys: [], triggers: [], switches: [], fields: [], tags: {}, pushed: []};
+  const outlined = style => parseFloat(style.borderTopWidth) > 0 && !/^(transparent|rgba\(.*, 0\))$/.test(style.borderTopColor);
+  // Keys of a value: the steps of delay, volume and pitch, and the reset beside them.
+  for (const node of document.querySelectorAll('[class*="-step-button"], [class*="-reset-button"]:not(.cache-data-reset-button), [data-volume-step], [data-volume-reset]')) {
+    const style = getComputedStyle(node);
+    result.keys.push({name: node.id || node.className, text: node.textContent.trim(), outlined: outlined(style), size: style.fontSize, weight: style.fontWeight});
+  }
   // An icon alone is in the middle: the room for a label beside it would push it aside.
   for (const node of document.querySelectorAll('.ui-icon:empty')) {
     const {marginInlineStart, marginInlineEnd} = getComputedStyle(node, '::before');
@@ -60,7 +66,7 @@ const read = others => {
     // Some keep a large transparent target around the visible pill.
     const shape = style.backgroundColor === 'rgba(0, 0, 0, 0)' && label !== node && type.borderTopLeftRadius === '999px' ? type : style;
     result.buttons.push({name: name(node), text: text.slice(0, 16), height: shape.height === 'auto' ? shape.minHeight : shape.height, minHeight: shape.minHeight,
-      radius: shape.borderTopLeftRadius, size: type.fontSize, weight: type.fontWeight});
+      radius: shape.borderTopLeftRadius, size: type.fontSize, weight: type.fontWeight, outlined: outlined(style)});
     node.hidden = hidden;
   }
   // Icons alone count too: they stand beside the others.
@@ -99,13 +105,17 @@ test('every text button is a square or a pill', {skip: process.platform !== 'lin
   browser = await chromium.launch({headless: true});
   const pill = button => button.radius === '999px';
   const tag = height => `${height} | 0px 8px | 12px 400 | 999px | 0px | none | auto`;
-  const check = (place, {buttons, triggers, switches, fields, tags, pushed}) => {
+  const check = (place, {buttons, keys, triggers, switches, fields, tags, pushed}) => {
     assert.deepEqual(pushed, [], `${place}: an icon without a label is in the middle of its button`);
     assert.deepEqual(tags, {row: tag('26px'), alone: tag('26px'), dock: tag('18px')}, `${place}: the tag of a singer is information, not a button`);
     const odd = buttons.filter(button => pill(button)
       ? !(button.height === '32px' && button.size === '12px' && button.weight === '700')
       : !(button.radius === '14px' && button.size === '16px' && button.weight === '400' && [button.height, button.minHeight].includes('44px')));
     assert.deepEqual(odd, [], `${place}: use the pill or the square of ui-surfaces.css, or name the role in this test`);
+    assert.deepEqual(keys.filter(key => !key.outlined || key.weight !== '700'), [], `${place}: a key that changes a value has an outline and bold text`);
+    // On a live picture, of the camera or of a song, an edge keeps a button visible on any color. The way back
+    // to the Host stands with the triggers of the top bar.
+    assert.deepEqual(buttons.filter(button => button.outlined && !/^(ktv-(\w+-)?(camera-settings|zoom)|player-fullscreen-button|remote-mode-exit)$/.test(button.name)), [], `${place}: only the keys of a value have an outline`);
     assert.deepEqual(triggers.filter(trigger => trigger.height !== '44px' || trigger.radius !== '14px' || trigger.opacity !== '1' || trigger.label !== '14px 700'), [],
       `${place}: a trigger of the top bar or on the picture is a 44px square with 14px corners`);
     assert.deepEqual(switches.filter(({size, thumb}) => size !== '48px 30px' || thumb !== '24px 24px'), [], `${place}: use the shared switch of ui-surfaces.css`);

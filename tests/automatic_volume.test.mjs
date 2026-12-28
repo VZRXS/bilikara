@@ -297,22 +297,22 @@ test('actual desktop Host calibration, local/public authorization and rendered s
     const geometry=await dialog.locator('.automatic-volume-row').evaluate(row=>{
       const box=row.getBoundingClientRect();
       const label=row.querySelector('[data-auto-label]');
-      const status=row.querySelector('[data-auto-status]');
+      const status=row.parentElement.querySelector('[data-auto-base-text]');
       const toggle=row.querySelector('.automatic-volume-toggle').getBoundingClientRect();
       const range=document.createRange(); range.selectNodeContents(label);
       const text=range.getBoundingClientRect(),cell=label.getBoundingClientRect();
       const statusBox=status.getBoundingClientRect();
       const statusRange=document.createRange(); statusRange.selectNodeContents(status);
       const statusText=statusRange.getBoundingClientRect();
-      return {statusHidden:status.hidden,statusText:status.textContent,height:box.height,
+      return {statusHidden:status.parentElement.hidden,otherLine:!row.parentElement.querySelector('[data-auto-state]').hidden,statusText:status.textContent,height:box.height,
         statusInside:statusText.left>=statusBox.left && statusText.right<=statusBox.right + 0.1
           && statusText.top>=statusBox.top && statusText.bottom<=statusBox.bottom,
         toggleInRow:toggle.top>=box.top && toggle.bottom<=box.bottom,
         labelInside:text.left>=cell.left && text.right<=cell.right + 0.1
           && text.top>=box.top && text.bottom<=box.bottom};
     });
-    assert.equal(geometry.statusHidden,false,'waiting for a reference retains the Host state row');
-    const waitingLabels={en:'Waiting for volume reference',ja:'音量の基準設定を待っています',zh:'等待设定音量基准'};
+    assert.deepEqual([geometry.statusHidden,geometry.otherLine],[false,false],'one row says that the reference is missing and sets it');
+    const waitingLabels={en:'No reference yet',ja:'音量の基準は未設定',zh:'尚未设定音量基准'};
     assert.equal(geometry.statusText,waitingLabels[language]);
     assert.ok(geometry.height<=60 && geometry.toggleInRow && geometry.labelInside && geometry.statusInside,
       'translated title/switch and the separate state row fit without clipping '+JSON.stringify(geometry));
@@ -320,8 +320,8 @@ test('actual desktop Host calibration, local/public authorization and rendered s
     assert.equal(await reference.isEnabled(),true);
     const hints={en:'No reference has been set',ja:'基準はまだ設定されていません',zh:'尚未设定基准'};
     const helpText={
-      en:'Once the song is cached, adjust the volume to a comfortable level (50–75% is suggested). Select “Set reference” to use the current song and volume as the reference for automatic adjustments to later songs, up to 100%.\nWith auto volume enabled, manual adjustments affect only this song. Selecting “Update reference” affects later songs.',
-      ja:'曲のキャッシュが完了したら、音量を快適な大きさに調整してください（目安は 50～75% です）。「基準を設定」を押すと、現在の曲と音量を基準に、以降の曲の音量を自動で調整します。自動調整は最大 100% です。\n自動音量が有効な間、手動調整はこの曲だけに適用されます。「基準を更新」を押すと、以降の曲にも適用されます。',
+      en:'Once the song is cached, adjust the volume to a comfortable level (50–75% is suggested). Select “Set” beside the reference to use the current song and volume as the reference for automatic adjustments to later songs, up to 100%.\nWith auto volume enabled, manual adjustments affect only this song. “Update” affects later songs.',
+      ja:'曲のキャッシュが完了したら、音量を快適な大きさに調整してください（目安は 50～75% です）。基準の「設定」を押すと、現在の曲と音量を基準に、以降の曲の音量を自動で調整します。自動調整は最大 100% です。\n自動音量が有効な間、手動調整はこの曲だけに適用されます。基準の「更新」を押すと、以降の曲にも適用されます。',
       zh:'歌曲缓存完成后，将音量调到合适水平（建议 50～75%）。点击「设为基准」后，软件将以当前歌曲和音量建立基准，自动调节后续曲目的音量；自动调整最高为 100%。\n开启自动音量后，手动调节只影响本曲，点击「更新基准」会影响后续歌曲。',
     };
     assert.equal(await reference.getAttribute('title'),hints[language]);
@@ -507,7 +507,7 @@ test('actual desktop Host calibration, local/public authorization and rendered s
         // The last row is taller than its switch; what is seen ends at the switch.
         const track=node.querySelector('.volume-display-row .cache-preview-switch').getBoundingClientRect();
         const insets=[form.left-box.left-parseFloat(css.borderLeftWidth),box.right-form.right-parseFloat(css.borderRightWidth),form.top-box.top-parseFloat(css.borderTopWidth),box.bottom-track.bottom-parseFloat(css.borderBottomWidth),box.right-track.right-parseFloat(css.borderRightWidth)];
-        const buttons=[...node.querySelectorAll('[data-auto-reference], [data-auto-resume]')].filter(button=>!button.hidden).map(button=>{
+        const buttons=[...node.querySelectorAll('[data-auto-reference], [data-auto-resume]')].filter(button=>button.getClientRects().length).map(button=>{
           const b=button.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(button);const text=range.getBoundingClientRect();
           return {height:b.height,textInside:text.top>=b.top && text.bottom<=b.bottom && text.left>=b.left && text.right<=b.right};
         });
@@ -528,11 +528,12 @@ test('actual desktop Host calibration, local/public authorization and rendered s
       assert.equal(panel.width,232,'keep the existing volume editor width');
       assert.ok(panel.insets.every(inset=>Math.abs(inset-20)<0.1),'the panel insets stay 20px on every side, also under and beside the last switch');
       assert.equal(panel.overflow,false);
-      assert.ok(panel.buttons.every(button=>button.height===44 && button.textInside),'translated action text fits ordinary 44px controls');
+      assert.equal(panel.buttons.length>0,role==='host','only the Host sets the reference');
+      assert.ok(panel.buttons.every(button=>button.height===32 && button.textInside),'translated action text fits the pills');
       assert.deepEqual(panel.labelStyle,panel.peerStyle,'automatic volume and playback setting headings share the same typography');
       assert.equal(panel.labelStyle.size,'12px');assert.equal(panel.labelStyle.weight,'400');
-      assert.equal(panel.accentStatus,true,'active automatic status uses the accent of the theme for text');
       if(role==='remote') {
+        assert.equal(panel.accentStatus,true,'active automatic status uses the accent of the theme for text');
         assert.ok(Math.abs(panel.trailingSpace)<=1,'no extra space after the last row');
         assert.ok(Math.max(...panel.centers)-Math.min(...panel.centers)<=1,JSON.stringify({language,panel}));
       }
@@ -584,7 +585,7 @@ test('actual desktop Host calibration, local/public authorization and rendered s
   await page.waitForFunction(()=>!state.data.current_item && state.data.automatic_volume.reference_reason==='no_audio');
   assert.equal(await dialog.locator('[data-auto-reference]').isVisible(),true,'the reference action stays visible without a song');
   assert.equal(await dialog.locator('[data-auto-reference]').isDisabled(),true,'no-song reference is visibly disabled');
-  assert.equal(await dialog.locator('[data-auto-status]').textContent(),'キャッシュ済みの曲を再生してください。',
+  assert.equal(await dialog.locator('[data-auto-base-text]').textContent(),'キャッシュ済みの曲を再生してください。',
     'the final Japanese layout keeps the localized no-song explanation');
   assert.deepEqual(errors,[]);
   const expectedConsole=entry=>entry.text.includes('Viewport argument key "interactive-widget" not recognized') || (new URL(entry.location.url).pathname==='/api/remote/connection-diagnostic' && entry.text.includes('403')) || (['/api/player/status','/api/player/automatic-volume'].includes(new URL(entry.location.url).pathname) && entry.text.includes('409'));

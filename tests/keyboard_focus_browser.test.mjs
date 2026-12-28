@@ -135,6 +135,18 @@ test('confirmations and the rating dialog take the keyboard, keep it inside and 
   assert.equal(await active(), 'BODY');
 });
 
+// WebKit gives no focus to a tapped button and then draws the ring wherever a script puts the focus.
+test('a dialog opened by touch on an iPhone shows no ring on its close button until a key is used', {skip, timeout: 60000}, async t => {
+  const {page} = await open(t, webkit, 'ios');
+  const ring = () => page.evaluate(() => { const button = document.activeElement, style = getComputedStyle(button);
+    return {id: button.id, visible: button.matches(':focus-visible'), line: style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0}; });
+  await page.touchscreen.tap(8, 8);
+  await page.evaluate(() => { document.activeElement?.blur(); document.getElementById('android-remote-dialog').showModal(); });
+  assert.deepEqual(await ring(), {id: 'android-remote-close', visible: true, line: false}, 'the engine asks for a ring, the page draws none');
+  await page.keyboard.press('Shift');
+  assert.equal((await ring()).line, true, 'a key brings it back');
+});
+
 test('closing a song detail from the keyboard returns to a card with the shared focus line', {skip, timeout: 60000}, async t => {
   const {page} = await open(t, chromium, 'desktop');
   const line = await page.evaluate(() => {

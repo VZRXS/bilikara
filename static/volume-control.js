@@ -265,6 +265,8 @@
     control.dataset.volumeDisplay = displayMode(isRemote);
     renderHelp();
     inlineStepRenderers.set(slider, renderInlineSteps);
+    const statusLine = '<p class="automatic-volume-status" data-auto-status role="status"></p>';
+    const pillClass = isRemote ? 'ghost-button settings-tool-button' : 'toolbar-button settings-tool-button cache-retry-current-button';
     dialog.innerHTML = `<form>
       <div class="volume-adjust-heading"><h2></h2><button type="button" class="rating-close" data-volume-close><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg></button></div>
       <div class="volume-adjust-fields">
@@ -284,11 +286,17 @@
             <input type="checkbox" role="switch" data-auto-switch>
             <span class="cache-hires-switch" aria-hidden="true"><span class="cache-hires-switch-thumb"></span></span>
           </label>
-          <p class="automatic-volume-status" data-auto-status role="status"></p>
+          ${isRemote ? statusLine : ''}
         </div>
-        <button type="button" class="${resetClass}" data-auto-reference hidden></button>
-        <button type="button" class="${resetClass}" data-auto-resume hidden></button>
-        <button type="button" class="${resetClass}" data-auto-cancel hidden></button>
+        <div class="automatic-volume-line" data-auto-state hidden>
+          ${isRemote ? '' : statusLine}
+          <button type="button" class="${pillClass}" data-auto-resume hidden></button>
+          <button type="button" class="${pillClass}" data-auto-cancel hidden></button>
+        </div>
+        <div class="automatic-volume-line" data-auto-base hidden>
+          <span data-auto-base-text></span>
+          <button type="button" class="${pillClass}" data-auto-reference></button>
+        </div>
       </section>
       <section class="volume-display-section">
         <label class="volume-display-row cache-preview-field">
@@ -330,6 +338,9 @@
     const reference = dialog.querySelector('[data-auto-reference]');
     const resume = dialog.querySelector('[data-auto-resume]');
     const cancelAnalysis = dialog.querySelector('[data-auto-cancel]');
+    const stateLine = dialog.querySelector('[data-auto-state]');
+    const baseLine = dialog.querySelector('[data-auto-base]');
+    const baseText = dialog.querySelector('[data-auto-base-text]');
     const autoStatus = dialog.querySelector('[data-auto-status]');
     const autoHelp = dialog.querySelector('[role="tooltip"]');
     const autoInfo = dialog.querySelector('[data-auto-info]');
@@ -579,7 +590,7 @@
       autoSwitch.setAttribute('aria-label', t('automaticVolume.title'));
       const status = automatic.status || 'off';
       autoStatus.dataset.status = status;
-      reference.hidden = !host || !automatic.enabled;
+      baseLine.hidden = !host || !automatic.enabled;
       setText(reference, t(automatic.calibrated ? 'automaticVolume.update' : 'automaticVolume.reference'));
       const draft = dialog.open && draftDirty && input.value !== String(bounded(getValue()));
       reference.disabled = unavailable || busy || autoBusy || !automatic.can_reference || draft;
@@ -591,18 +602,24 @@
       reference.title = explanation || t(automatic.calibrated ? 'automaticVolume.updateHint' : 'automaticVolume.referenceHint');
       reference.setAttribute('aria-label', `${reference.textContent} · ${reference.title}`);
       autoStatus.id = `${isRemote ? 'remote' : 'host'}-automatic-volume-status`;
-      reference.setAttribute('aria-describedby', autoStatus.id);
-      // The Host's existing row carries actionable state; no permanent
-      // message block below its actions. Remote retains only its one-line tag.
-      // The switch already says off and on; the Host's second line only adds to that.
-      // A song under analysis asks nothing of a user whose reference is already set.
-      const detail = host && automatic.enabled && !(automatic.calibrated && reason === 'analyzing') ? explanation : '';
-      autoStatus.hidden = host && !detail && ['off', 'automatic'].includes(status);
-      setText(autoStatus, detail || statusText);
+      baseText.id = `${autoStatus.id}-base`;
+      reference.setAttribute('aria-describedby', baseText.id);
+      // Remote has one line with a short state. On the Host every state stands beside
+      // its own action: what this song does with Resume or Cancel, and the reference,
+      // or why it cannot be set now, with the button that sets it. The switch already
+      // says off and on.
+      // Without a song the status is "analyzing" too; only the reason tells them apart.
+      const analyzing = automatic.reference_reason === 'analyzing';
+      const songState = !automatic.enabled ? '' : status === 'manual' ? statusText
+        : analyzing ? t(statusKeys.analyzing) : [status, reason].includes('unavailable') ? explanation || statusText : '';
+      const why = analyzing || reason === 'unavailable' ? '' : explanation;
+      setText(baseText, why || t(automatic.calibrated ? 'automaticVolume.base' : 'automaticVolume.baseMissing'));
+      stateLine.hidden = !host || !songState;
+      setText(autoStatus, host ? songState : statusText);
       resume.hidden = !host || !automatic.enabled || !automatic.manual_override || !automatic.calibrated;
       setText(resume, t('automaticVolume.resume'));
       resume.disabled = unavailable || busy || autoBusy || !automatic.can_resume;
-      cancelAnalysis.hidden = !host || !automatic.enabled || !(status === 'analyzing' || automatic.reference_reason === 'analyzing');
+      cancelAnalysis.hidden = !host || !automatic.enabled || !analyzing;
       setText(cancelAnalysis, t('common.cancel'));
       cancelAnalysis.disabled = unavailable || busy || cancelBusy || !automatic.context;
       if (!busy && !autoBusy) reset.disabled = manualResetDisabled(bounded(getValue()));

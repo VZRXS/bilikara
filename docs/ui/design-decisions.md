@@ -51,8 +51,8 @@ their paint never changes the bounds or the alignment of the label.
 | Role | Use it when | Examples |
 | --- | --- | --- |
 | Primary | One action completes or advances the current group. | Save key with a draft in the field, an eligible update, create or rebuild a room, Play now in the queue, Request in history. |
-| Neutral filled | A secondary action needs a visible surface. | Copy link, Refresh, both export formats, diagnostics, a routine update check. |
-| Outlined | A field action or a dense row needs a clearer edge. | Volume and delay steps and their reset. |
+| Neutral filled | An action of the page, the form or the dialog, or of one row, that is not the primary one. | Copy link, Refresh, both export formats, diagnostics, a routine update check. |
+| Outlined | The press changes the value beside it: the button is a key of that number field and shares its edge. | Steps of volume, delay and pitch, their reset, the lock, mute. |
 | Accent tint | A selection or a mark needs less weight than a filled accent. | The selected rail target, the row found by the settings search. |
 | Plain | Help or a low-emphasis action can rely on its label or icon. | Info buttons, the GitHub link. |
 | Destructive | The press loses data or settings, ends a cast connection or closes the public room. | Clear or remove songs, clear the backup, delete local data or cloud records, reset player, Disconnect, Close room. |
@@ -70,6 +70,10 @@ their paint never changes the bounds or the alignment of the label.
 - Two buttons side by side do not by themselves need an outline or a second emphasis.
   Accent on diagnostics, updates and retries alike would hide which one advances the task.
 - CSV and image export are two formats of the same thing and carry equal weight.
+- Outline, square and pill answer different questions, so they are not alternatives of
+  taste: an outline says "this changes the number here", a pill "this belongs to the text
+  of this row", a filled square "this carries out something". A button that seems to fit
+  two of them stands in the wrong place; move it before you invent a style.
 - A text button is a square or a pill according to its place, not its importance. The
   larger touch target of a pill is invisible, because a visible one would outweigh the
   content of the row. Links inside prose are exempt from the target rule.
@@ -112,7 +116,9 @@ contains its heading, so that the narrow page has one surface per group.
 ## Host Settings and tools
 
 Casting and the external screen both answer "where does the picture go", so they share
-one menu in the top bar, in every layout. Settings holds what is rarely changed. The
+one menu in the top bar, in every layout. Which screen it is, is a detail of the second
+one: the list folds away behind a chevron at the end of its row, or it would look like a
+third way beside the two. Settings holds what is rarely changed. The
 player page says nothing about the output: the menu's icon shows the state and the menu
 explains it. A failure or a receiver that went away is one toast, because nobody has the
 menu open while singing.

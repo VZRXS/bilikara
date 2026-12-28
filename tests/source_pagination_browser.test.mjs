@@ -1106,14 +1106,19 @@ for (const engine of [chromium,webkit]) test(engine.name()+' source detail reser
   const {page}=await open(t,'ios',engine);
   await page.context().route(/\/api\/gatcha\/browse(?:\?|$)/, route=>{
     const selected=new URL(route.request().url()).searchParams.get('uid') || '';
-    return route.fulfill({json:{ok:true,data:{owners:[{uid:'42',name:'Fixture UP',count:1}],
-      selected_uid:selected,items:selected?[posts[0]]:[],query:'',has_more:false,total:1}}});
+    // The second one has a single song and so nothing to turn.
+    const songs=Array.from({length:19},(_,index)=>({...posts[0],bvid:`BV1short${String(index).padStart(4,'0')}`,title:`Song ${index}`}));
+    const items=selected==='42'?songs:selected?[posts[0]]:[];
+    return route.fulfill({json:{ok:true,data:{owners:[{uid:'42',name:'Fixture UP',count:19},{uid:'43',name:'Small UP',count:1}],
+      selected_uid:selected,items,query:'',has_more:false,total:items.length}}});
   });
   await page.locator('[data-android-page="request"]').click();
   await page.locator('[data-request-view="sources"]').click();
   await page.locator('[data-sources-mode="uids"]').click();
   await page.locator('#follow-up-grid [data-uid="42"]').click();
-  await page.locator('#follow-song-results .search-result-item').waitFor();
+  await page.locator('#follow-song-results .search-result-item').first().waitFor();
+  await settlePager(page);
+  await page.locator('[data-page-action="last"]').filter({visible:true}).click();
   await settlePager(page);
   const gesture=async (part,dx)=>page.evaluate(({part,dx})=>{
     const grid=document.getElementById('follow-song-results'), viewport=grid.parentElement;
@@ -1145,13 +1150,25 @@ for (const engine of [chromium,webkit]) test(engine.name()+' source detail reser
   assert.equal(heading.inside,false);
   assert.ok(heading.owned,JSON.stringify(heading));
   assert.equal(heading.after,'request.sources.uids',JSON.stringify(heading));
+  await settlePager(page);
+  // One page of songs has nothing to turn: the swipe changes the tab, and the way back finds the same songs.
+  await page.locator('#follow-browse-back').click();
+  await page.locator('#follow-up-grid [data-uid="43"]').click();
+  await page.waitForFunction(()=>document.querySelectorAll('#follow-song-results .search-result-item').length===1);
+  await settlePager(page);
+  assert.equal((await gesture('blank',-100)).after,'request.sources.favorites');
+  await page.locator('[data-sources-mode="uids"]').click();
+  // While the tab slides, a picture of the page holds the same nodes.
+  await page.locator('#follow-song-results .search-result-item').first().waitFor();
+  assert.equal(await page.locator('#follow-browse-title').first().textContent(),'Small UP');
 });
 
 for(const [mode,grid] of [['uids','#follow-up-grid'],['favorites','#favlist-grid']])test(`a swipe below the last card of ${mode} belongs to the page of cards`,{
   skip:process.platform!=='linux',timeout:60000,
 },async t=>{
   const {page}=await open(t,'android');
-  const owners=Array.from({length:4},(_,index)=>({uid:String(42+index),name:`Fixture UP ${index}`,count:3}));
+  // More than one page of the phone, and a last one with a few cards.
+  const owners=Array.from({length:27},(_,index)=>({uid:String(42+index),name:`Fixture UP ${index}`,count:3}));
   await page.context().route(/\/api\/gatcha\/(?:favlist\/)?browse(?:\?|$)/,route=>route.fulfill({json:{ok:true,data:{owners,
     folders:owners.map(owner=>({id:`${owner.uid}:7`,folder_id:'7',uid:owner.uid,title:`Favorites ${owner.uid}`,count:3})),
     selected_uid:'',selected_folder_id:'',items:[],query:'',has_more:false}}}));
@@ -1162,6 +1179,9 @@ for(const [mode,grid] of [['uids','#follow-up-grid'],['favorites','#favlist-grid
   await settlePager(page);
   for(const height of [844,780]){
     await page.setViewportSize({width:390,height});await settlePager(page);
+    const last=page.locator('[data-page-action="last"]').filter({visible:true});
+    if(await last.isEnabled())await last.click();
+    await settlePager(page);
     const blank=await page.evaluate(selector=>{
       const cards=document.querySelector(selector),viewport=cards.closest('.result-page-viewport'),scroll=cards.closest('.source-browse-scroll');
       const last=cards.lastElementChild.getBoundingClientRect().bottom,end=scroll.getBoundingClientRect().bottom,x=innerWidth/2;

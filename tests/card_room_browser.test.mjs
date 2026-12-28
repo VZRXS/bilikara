@@ -77,8 +77,10 @@ const DESKTOP = {
   'runtime settings': [press('#cache-settings-toggle'), '#cache-panel'],
   // These rows belong to the desktop shell.
   'settings, performance': [settings + show('#network-diagnostics-row', '#performance-diagnostics-row'), CARDS],
-  'cast menu, place of the Host': [press('#presentation-settings-toggle') + `document.getElementById('presentation-host-target-section').classList.remove('hidden');
-    document.getElementById('presentation-host-display-list').innerHTML = '<p class="presentation-display-empty">Screen</p>';`, '#presentation-settings-panel'],
+  'cast menu, place of the Host': [press('#presentation-settings-toggle') + `document.getElementById('presentation-output-choices').hidden = false;
+    document.getElementById('presentation-host-target-section').classList.remove('hidden');
+    for (const id of ['presentation-display-list', 'presentation-host-display-list']) {
+      const list = document.getElementById(id); list.classList.remove('is-empty'); list.innerHTML = '<p class="presentation-display-empty">Screen</p>'; }`, '#presentation-settings-panel'],
   'random pool': [`document.getElementById('gatcha-pool-config-modal').classList.remove('hidden');
     for (const part of document.querySelectorAll('#gatcha-pool-config-modal [data-gatcha-personal-pool]')) part.hidden = false;
     for (const id of ['gatcha-pool-uid-options', 'gatcha-pool-favlist-options']) document.getElementById(id).innerHTML = '<p class="pool-config-empty">Empty</p>';`, '#gatcha-pool-config-modal .pool-config-column'],

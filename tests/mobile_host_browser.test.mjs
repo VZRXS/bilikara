@@ -848,8 +848,13 @@ for (const platform of ['desktop', 'android', 'ios']) test(`${platform} display 
       assert.equal(await list.getAttribute('data-discovery-status'), expected);
       assert.ok((await list.textContent()).trim().length > 0);
       assert.equal(await outlined(), info?.displays?.[0]?.id === 'mirror', expected);
-      if (expected === 'no_targets') assert.match(await list.textContent(), /extended mode, not mirrored, then refresh/, 'both steps are named');
-      assert.equal(await page.locator('#presentation-output-button').isDisabled(), true);
+      if (expected === 'no_targets') assert.match(await list.textContent(), /extended mode, not mirrored, then detect again/, 'both steps are named');
+      // Without a screen the row says so and offers to look again in the switch's place; there is nothing to choose.
+      assert.deepEqual(await page.evaluate(() => ['presentation-output-button', 'presentation-detect-button', 'presentation-choose-button', 'presentation-output-choices']
+        .map(id => document.getElementById(id).hidden)), [true, false, true, true], expected);
+      assert.equal(await page.locator('#presentation-detect-button').isDisabled(), busy, expected);
+      assert.equal(await page.locator('#presentation-output-status').textContent(), await page.evaluate(expected =>
+        t(expected === 'no_targets' ? 'display.presentationNoExternalDisplay' : `display.discovery.${expected}`), expected), expected);
     }
     await page.evaluate(() => {
       state.presentationDisplayInfo = {displays: [{id: 'external', name: 'Fixture display', selectable: true,
@@ -860,6 +865,40 @@ for (const platform of ['desktop', 'android', 'ios']) test(`${platform} display 
     assert.equal(await list.getAttribute('data-discovery-status'), 'available');
     assert.equal(await list.locator('[data-presentation-display-id="external"]').count(), 1);
     assert.equal(await outlined(), true);
+    const shown = () => page.evaluate(() => ['presentation-output-button', 'presentation-detect-button', 'presentation-choose-button', 'presentation-output-choices']
+      .map(id => !document.getElementById(id).hidden));
+    // The button beside the switch unfolds the screens; they are open by themselves until one is chosen.
+    await page.evaluate(() => { state.presentationSelectedDisplayId = 'external'; renderPresentationOutputControl(); });
+    assert.deepEqual(await shown(), [true, false, true, false]);
+    await page.evaluate(() => {
+      state.presentationDisplayInfo.displays.push({...state.presentationDisplayInfo.displays[0], id: 'second', name: 'Second display'});
+      state.presentationOutputRenderSignature = ''; renderPresentationOutputControl();
+    });
+    assert.deepEqual(await shown(), [true, false, true, false]);
+    await page.evaluate(() => document.getElementById('presentation-choose-button').click());
+    assert.deepEqual(await shown(), [true, false, true, true]);
+    await page.evaluate(() => { document.getElementById('presentation-choose-button').click(); state.presentationChoicesOpen = undefined;
+      state.presentationSelectedDisplayId = ''; state.presentationOutputRenderSignature = ''; renderPresentationOutputControl(); });
+    assert.deepEqual(await shown(), [true, false, true, true]);
+    // A phone does not know where its screens stand: it draws their shapes side by side, as high as each other.
+    const shapes = await page.evaluate(async () => {
+      const [screen] = state.presentationDisplayInfo.displays;
+      // Opening the menu reads the screens again.
+      document.getElementById('presentation-settings-toggle').click();
+      await new Promise(resolve => setTimeout(resolve, 300));
+      state.presentationDisplayInfo = {displays: [{...screen, id: 'own', width: 390, height: 844, controller: true, selectable: false},
+        {...screen, positionX: 0, positionY: 0}], monitorCount: 2};
+      state.presentationOutputRenderSignature = ''; renderPresentationOutputControl();
+      await new Promise(resolve => setTimeout(resolve, 400)); renderPresentationDisplayMap();
+      return [...document.querySelectorAll('#presentation-display-map .presentation-display-screen')].map(node => {
+        const box = node.getBoundingClientRect(); return {id: node.dataset.displayMapId, left: box.left, right: box.right, height: Math.round(box.height), wide: box.width > box.height};
+      });
+    });
+    if (platform === 'desktop') assert.deepEqual(shapes, [], 'a computer draws only the real arrangement');
+    else {
+      assert.deepEqual(shapes.map(shape => [shape.id, shape.wide]), [['own', false], ['external', true]]);
+      assert.ok(shapes[0].right < shapes[1].left && shapes[0].height === shapes[1].height && shapes[1].height >= 44, JSON.stringify(shapes));
+    }
   });
 async function screenshot(page,name) {
   if (!process.env.BILIKARA_MOBILE_UI_EVIDENCE) return;

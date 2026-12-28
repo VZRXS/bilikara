@@ -92,9 +92,9 @@ a running worker's lease until that worker ends.
 - Song details are a dialog with a page-wide backdrop and a contained keyboard cycle on phones,
   and part of the workspace on desktop. The same node survives reopening and layout changes.
 - Uncached background metadata that changes nothing visible must keep a card's image nodes.
-- While a view shows cards, or their outlines while they load, every free place of it turns the page; the blank
-  below a short last page too. Without cards the same swipe changes the tab. The pager marks its viewport with
-  `data-has-cards`; `subtab-swipe.js` reads it.
+- While a view has more than one page of cards, or their outlines while they load, every free place of it turns
+  the page; the blank below a short last page too. With one page or no cards the same swipe changes the tab. The
+  pager marks its viewport with `data-turns-pages`; `subtab-swipe.js` reads it.
 - Dragging the pager's footer or arrows neither turns a page nor switches tabs.
 - The pager's diagnostic snapshot holds recent numeric geometry and no query or source identity.
 

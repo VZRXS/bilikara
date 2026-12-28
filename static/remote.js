@@ -779,7 +779,7 @@ function setElementTitle(element, key, replacements = {}) {
 function applyStaticI18n(root = document) {
   root.querySelectorAll("[data-i18n]").forEach((element) => {
     const text = t(element.dataset.i18n);
-    if (window.BilikaraHelpText?.isList(text) && element.closest(".remote-tooltip-bubble")) window.BilikaraHelpText.fill(element, text);
+    if (window.BilikaraHelpText && element.closest(".remote-tooltip-bubble")) window.BilikaraHelpText.fill(element, text);
     else setTextContent(element, element.dataset.i18n);
   });
   root.querySelectorAll("[data-i18n-placeholder]").forEach((element) => {

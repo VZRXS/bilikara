@@ -48,11 +48,11 @@
     }
     return false;
   }
-  // What a person sees decides what a swipe does. With cards, or their outlines
-  // while they load, the whole page below the controls turns the page of cards
-  // (result-pagination.js). Without any there is nothing to turn: change the tab.
-  function showsCards(node) {
-    return [...node.querySelectorAll('.result-page-viewport[data-has-cards], .search-wait-card')].some(card => card.getClientRects().length > 0);
+  // What a person sees decides what a swipe does. With more than one page of cards,
+  // or their outlines while they load, the whole page below the controls turns them
+  // (result-pagination.js). Else there is nothing to turn: change the tab.
+  function turnsPages(node) {
+    return [...node.querySelectorAll('.result-page-viewport[data-turns-pages], .search-wait-card')].some(card => card.getClientRects().length > 0);
   }
   const bindings = new Set();
   // A picture of a page: what it shows, without what is hidden in it. It answers
@@ -136,7 +136,7 @@
       const leaves = flatten(tree()), key = current();
       if (leaves.length < 2 || !leaves.some(leaf => leaf.key === key)) return;
       const area = panel(), node = grip();
-      if (!node || !area?.contains(target) || showsCards(area)) return;
+      if (!node || !area?.contains(target) || turnsPages(area)) return;
       gesture = {x, y, id, lastX: x, lastY: y, lastAt: time(event), speed: 0, started: time(event), axis: "", node, sides: {},
         control: Boolean(control), field: Boolean(field), clickTarget: control || target,
         transform: node.style.transform, signature: signature(), width: node.getBoundingClientRect().width};

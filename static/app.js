@@ -7,6 +7,10 @@ let playbackRestartMenu = null;
 document.addEventListener("pointerdown", () => {
   document.documentElement.dataset.hostInputModality = "pointer";
 }, true);
+// Assistive activation can arrive as a trusted click without a preceding key.
+document.addEventListener("click", (event) => {
+  if (event.isTrusted && event.detail === 0 && !event.pointerType) document.documentElement.dataset.hostInputModality = "keyboard";
+}, true);
 const pollIntervalMs = 1000;
 const bannerAutoHideMs = 5000;
 const backupBannerMotionMs = 360;
@@ -777,6 +781,8 @@ const elements = {
   presentationHostDisplayList: document.getElementById("presentation-host-display-list"),
   presentationIdentifyButton: document.getElementById("presentation-identify-button"),
   presentationRefreshButton: document.getElementById("presentation-refresh-button"),
+  presentationDetectButton: document.getElementById("presentation-detect-button"),
+  presentationChooseButton: document.getElementById("presentation-choose-button"),
   languageSwitch: document.getElementById("language-switch"),
   themeSwitch: document.getElementById("theme-switch"),
   playbackAmbienceCheckbox: document.getElementById("playback-ambience-checkbox"),
@@ -1351,7 +1357,7 @@ function activeLocale() {
 function applyStaticI18n(root = document) {
   root.querySelectorAll("[data-i18n]").forEach((node) => {
     const text = t(node.dataset.i18n);
-    if (window.BilikaraHelpText?.isList(text) && node.closest(".cache-advanced-tooltip")) window.BilikaraHelpText.fill(node, text);
+    if (window.BilikaraHelpText && node.closest(".cache-advanced-tooltip")) window.BilikaraHelpText.fill(node, text);
     else setTextContent(node, text);
   });
   root.querySelectorAll("[data-i18n-placeholder]").forEach((node) => {
@@ -3004,6 +3010,11 @@ function createPresentationHostDisplayOption(display) {
   return button;
 }
 
+function presentationScreens() {
+  const displays = state.presentationDisplayInfo?.displays;
+  return Array.isArray(displays) ? displays.filter((display) => display?.selectable) : [];
+}
+
 function presentationDiscoveryStatus() {
   if (typeof tauriInvoke("presentation") !== "function") return "unsupported";
   if (state.presentationDisplayBusy) return "discovering";
@@ -3030,9 +3041,6 @@ function renderPresentationDisplayList() {
     ? state.presentationDisplayInfo.displays.filter(display => display && typeof display === "object") : [];
   const discovery = presentationDiscoveryStatus();
   list.dataset.discoveryStatus = discovery;
-  // Without support there is nothing to choose; the line above says so already.
-  const section = list.closest(".presentation-target-section");
-  if (section) section.hidden = discovery === "unsupported";
   list.classList.toggle("is-empty", !displays.length);
   const fragment = document.createDocumentFragment();
   for (const display of displays) {
@@ -3079,6 +3087,20 @@ function renderPresentationDisplayList() {
     elements.presentationHostDisplayList.replaceChildren(hostFragment);
   }
   renderPresentationDisplayMap(displays, discovery);
+  renderPresentationChoices(displays, showHostTarget, Boolean(target) && !(showHostTarget && !hostDestination));
+}
+
+// The screens are details of the row above them, folded away behind its last button
+// until one is chosen. Without a screen there is nothing to unfold.
+function renderPresentationChoices(displays, showHostTarget, settled) {
+  const button = elements.presentationChooseButton, choices = document.getElementById("presentation-output-choices");
+  if (!button || !choices) return;
+  const offered = presentationDiscoveryStatus() !== "unsupported"
+    && (showHostTarget || displays.some((display) => display.selectable));
+  const open = offered && (state.presentationChoicesOpen ?? !settled);
+  button.hidden = !offered;
+  choices.hidden = !open;
+  setElementAttribute(button, "aria-expanded", String(open));
 }
 
 // The audience-screen map draws the system-reported arrangement above the
@@ -3095,6 +3117,21 @@ function presentationDisplayGeometry(displays) {
     if (rects.some(rect => rect.x < x + w && x < rect.x + rect.w && rect.y < y + h && y < rect.y + rect.h)) return null;
     rects.push({ display, x, y, w, h });
   }
+  return presentationMapBounds(rects);
+}
+// A phone knows the size of its screens but not where they stand. They are drawn in
+// the order of the list, equally high: the shapes tell a phone from a television.
+function presentationDisplayShapes(displays) {
+  if (displays.length < 2 || displays.length > 6
+    || displays.some(({ width, height, requiresConnection }) => !(width > 0 && height > 0) || requiresConnection)) return null;
+  let x = 0;
+  return presentationMapBounds(displays.map((display) => {
+    const rect = { display, x, y: 0, w: 100 * display.width / display.height, h: 100 };
+    x += rect.w + 8;
+    return rect;
+  }));
+}
+function presentationMapBounds(rects) {
   const left = Math.min(...rects.map(rect => rect.x));
   const top = Math.min(...rects.map(rect => rect.y));
   return {
@@ -3111,9 +3148,11 @@ function presentationDisplayGeometry(displays) {
 const PRESENTATION_MAP_CELL_HEIGHT = 30;
 function createPresentationDisplayPlan(geometry, { width, height, maxHeight = height, highlight, minimum }) {
   let ratio = Math.min(width / geometry.width, height / geometry.height);
-  const required = Math.max(...geometry.rects.map(rect => Math.max(
-    minimum / rect.w, Math.max(minimum, PRESENTATION_MAP_CELL_HEIGHT) / rect.h,
-  )));
+  // A phone's own screen cannot be chosen there and needs no room for a finger.
+  const required = Math.max(...geometry.rects.map(rect => {
+    const side = rect.display.selectable ? minimum : Math.min(minimum, 26);
+    return Math.max(side / rect.w, Math.max(side, PRESENTATION_MAP_CELL_HEIGHT) / rect.h);
+  }));
   if (ratio < required) {
     if (required * geometry.width > width || required * geometry.height > maxHeight) return null;
     ratio = required;
@@ -3158,7 +3197,8 @@ let presentationDisplayMapKey = "";
 function renderPresentationDisplayMap(displays = state.presentationDisplayInfo?.displays || [], discovery = presentationDiscoveryStatus()) {
   const map = elements.presentationDisplayMap;
   if (!map) return;
-  const geometry = discovery === "available" ? presentationDisplayGeometry(displays) : null;
+  const phone = ["ios", "android"].includes(document.documentElement.dataset.hostPlatform);
+  const geometry = discovery !== "available" ? null : phone ? presentationDisplayShapes(displays) : presentationDisplayGeometry(displays);
   if (!geometry || !presentationDisplayListWidth) {
     if (!map.hidden || presentationDisplayMapKey) {
       const focusedId = map.contains(document.activeElement) && document.activeElement.dataset.displayMapId;
@@ -3172,7 +3212,7 @@ function renderPresentationDisplayMap(displays = state.presentationDisplayInfo?.
   // Choosing another Host screen in a short window keeps both lists
   // reachable with a smaller map; the arrangement, Host mark and target stay.
   const compact = !elements.presentationHostTargetSection?.classList.contains("hidden") && window.innerHeight < 800;
-  const height = compact ? 58 : window.innerHeight < 720 ? 90 : 122;
+  const height = compact ? 58 : phone ? 76 : window.innerHeight < 720 ? 90 : 122;
   const minimum = window.matchMedia("(any-pointer: coarse)").matches ? 44 : 26;
   const key = JSON.stringify([minimum, t("display.controllerDisplay"), geometry.rects.map(rect => [
     rect.display.id, rect.x, rect.y, rect.w, rect.h, rect.display.controller, rect.display.name,
@@ -3285,6 +3325,8 @@ function renderPresentationOutputControl() {
         ? t("display.presentationActivating", { monitor: monitorName })
         : session.phase === "recovering"
           ? t("display.presentationRecovering")
+          : ["discovering", "failed"].includes(discovery) && !presentationScreens().length
+            ? t(`display.discovery.${discovery}`)
           : noExternalDisplayAvailable
             ? t("display.presentationNoExternalDisplay")
             : state.presentationSelectedDisplayId
@@ -3338,6 +3380,20 @@ function renderPresentationOutputControl() {
   setTextContent(elements.presentationOutputMeta, metaText);
   button.disabled = disabled;
   setElementAttribute(button, "aria-checked", String(session.phase !== "inactive"));
+  // Without a screen there is nothing to switch on: its place offers to look again, as
+  // the wireless section above offers to connect. Looking again keeps the row as it is.
+  const detect = elements.presentationDetectButton;
+  if (detect) {
+    const missing = session.phase === "inactive" && !networkRenderer && discovery !== "unsupported"
+      && !presentationScreens().length;
+    const focused = document.activeElement === (missing ? button : detect);
+    detect.hidden = !missing;
+    button.hidden = missing;
+    detect.disabled = state.presentationDisplayBusy || state.presentationControlBusy;
+    detect.toggleAttribute("aria-busy", false);
+    if (state.presentationDisplayBusy) detect.setAttribute("aria-busy", "true");
+    if (focused) (missing ? detect : button).focus({ preventScroll: true });
+  }
   setElementAttribute(
     button,
     "aria-label",
@@ -25204,8 +25260,15 @@ elements.presentationHostProgress?.addEventListener("change", () => {
     .catch((error) => setAppMessage(error?.message || String(error), true));
 });
 
-elements.presentationRefreshButton?.addEventListener("click", () => {
-  refreshPresentationDisplays({ announceError: true }).catch(() => {});
+for (const button of [elements.presentationRefreshButton, elements.presentationDetectButton]) {
+  button?.addEventListener("click", () => {
+    refreshPresentationDisplays({ announceError: true }).catch(() => {});
+  });
+}
+
+elements.presentationChooseButton?.addEventListener("click", () => {
+  state.presentationChoicesOpen = elements.presentationChooseButton.getAttribute("aria-expanded") !== "true";
+  renderPresentationDisplayList();
 });
 
 elements.presentationIdentifyButton?.addEventListener("click", () => {

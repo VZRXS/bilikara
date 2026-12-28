@@ -166,15 +166,17 @@
 .is-remote-volume .automatic-volume-row { grid-template-columns: minmax(0, max-content) auto minmax(0, 1fr); }
 .automatic-volume-row :is([data-auto-label], [data-auto-status]) { overflow-wrap: anywhere; }
 .automatic-volume-toggle { margin-left: auto; align-items: center; }
-.automatic-volume-status { grid-column: 1 / -1; }
 .is-remote-volume .automatic-volume-status { grid-column: 3; grid-row: 1; text-align: right; }
 /* Never larger than the caption it belongs to. */
 .automatic-volume-status { margin: 0; font-size: var(--text-caption); line-height: var(--text-caption-line); color: var(--muted); }
 .automatic-volume-status:is([data-status="automatic"], [data-status="manual"], [data-status="analyzing"], [data-status="waiting_baseline"]) { color: var(--accent-text); }
-.automatic-volume-section :is([data-auto-reference], [data-auto-resume], [data-auto-cancel]) { width: 100%; min-width: 0; height: 44px; font-size: var(--text-body); font-weight: 400; line-height: var(--text-body-line); padding: 0 8px; border-radius: 14px; white-space: normal; }
+/* A state or the reference, with its own action at the end of the row. */
+.automatic-volume-line { display: flex; align-items: center; gap: 8px; min-height: 32px; }
+.automatic-volume-line > :first-child { flex: 1 1 0; min-width: 0; margin: 0; overflow-wrap: anywhere; color: var(--muted); font-size: var(--text-caption); line-height: var(--text-caption-line); text-align: start; }
+.automatic-volume-line > button { flex: none; }
 @media (hover: none), (pointer: coarse) {
-  /* What follows a 44px row has as much room below as that row has above. */
-  .automatic-volume-toggle:not([hidden]) ~ .automatic-volume-status,
-  .automatic-volume-section > button { margin-bottom: 4px; }
+  /* A 44px row brings the room around its text along. */
+  .automatic-volume-section { gap: 0; }
+  .automatic-volume-line { min-height: 44px; }
   .volume-adjust-error { margin-bottom: 6px; }
 }

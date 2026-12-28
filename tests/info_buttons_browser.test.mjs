@@ -4,12 +4,14 @@
 import assert from 'node:assert/strict';
 import {mkdirSync, mkdtempSync, rmSync} from 'node:fs';
 import path from 'node:path';
-import test from 'node:test';
-import {chromium} from 'playwright';
+import test, {before} from 'node:test';
+import {chromium, webkit} from 'playwright';
 import {root} from './desktop_construction_support.mjs';
 import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
 import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
+import * as native from './browser/native_page.mjs';
 
+before(native.prepareHost, {timeout: 300000});
 const alphaBinary = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY;
 const skip = process.platform !== 'linux' && !alphaBinary && 'Set BILIKARA_TEST_NATIVE_ALPHA_BINARY outside Linux';
 const parts = '{preferred_page: 1, pages: [{page: 1, part: "A", duration: 30}, {page: 2, part: "B", duration: 40}]}';
@@ -91,4 +93,42 @@ test('help buttons keep one distance, level and target on every client', {skip, 
     })));
   assert.deepEqual(odd, []);
   assert.ok(Object.values(seen).every(count => count >= 7), JSON.stringify(seen));
+});
+
+// `text-wrap: pretty` of WebKit evens out a whole paragraph: most Chinese lines ended early there.
+test('the lines of every help bubble are full on an iPhone, and none holds a single character', {skip: native.skip, timeout: 60000}, async t => {
+  const {page} = await native.open(t, webkit, 'ios');
+  for (const language of ['zh', 'ja']) {
+    const {lines, early, lone} = await page.evaluate(language => {
+      setLanguage(language);
+      const found = {lines: 0, early: [], lone: []}, range = document.createRange();
+      for (const source of document.querySelectorAll('.cache-advanced-tooltip[role="tooltip"]')) {
+        const bubble = document.body.appendChild(source.cloneNode(true));
+        bubble.removeAttribute('popover'); bubble.hidden = false;
+        bubble.style.cssText = 'position:fixed;inset:0 auto auto 0;display:block;width:320px;max-height:none;box-sizing:border-box;padding:14px;transform:none';
+        for (const block of bubble.querySelector('.help-item') ? bubble.querySelectorAll('.help-item') : [bubble]) {
+          const edge = block.getBoundingClientRect().right - (block === bubble ? 14 : 0), rows = [], walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+          let ended = false; // The text itself begins a line here: a line break, or another part of the bubble.
+          for (let node; (node = walker.nextNode());) for (let i = 0; i < node.length; i++) {
+            if (node.data[i] === '\n' || i === 0 && !node.parentElement.matches('.line-end, .help-item')) ended = true;
+            range.setStart(node, i); range.setEnd(node, i + 1);
+            const box = range.getBoundingClientRect(), last = rows.at(-1);
+            if (!box.width) continue;
+            if (last && Math.abs(last.top - box.top) < 6) { last.right = box.right; last.text += node.data[i]; }
+            else { if (last) last.ended = ended; rows.push({top: box.top, right: box.right, text: node.data[i]}); }
+            ended = false;
+          }
+          found.lines += rows.length;
+          // A word in Latin letters or the kept end of the text may leave a little more room than one character.
+          const size = parseFloat(getComputedStyle(block).fontSize);
+          rows.slice(0, -1).forEach(row => { if (!row.ended && edge - row.right > size * 5) found.early.push(row.text); });
+          if (rows.length > 1 && !rows.at(-2).ended && rows.at(-1).text.replace(/[。，、！？）」]/g, '').trim().length < 2) found.lone.push(rows.at(-2).text + '|' + rows.at(-1).text);
+        }
+        bubble.remove();
+      }
+      return found;
+    }, language);
+    assert.ok(lines > 60, `${language}: ${lines} lines measured`);
+    assert.deepEqual({early, lone}, {early: [], lone: []}, language);
+  }
 });

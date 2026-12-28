@@ -749,8 +749,9 @@
       }
       const busy = model.loading || deferPaint;
       // subtab-swipe.js reads it. A page on its way keeps what the last one said.
-      if (model.items.length) viewport.setAttribute("data-has-cards", "");
-      else if (!busy) viewport.removeAttribute("data-has-cards");
+      // Cards that all fit on one page leave nothing to turn, as no cards do.
+      if (model.items.length && (model.page > 1 || model.canNext)) viewport.setAttribute("data-turns-pages", "");
+      else if (!busy) viewport.removeAttribute("data-turns-pages");
       // Prefetched neighbour data arrives here; prepare its cards too.
       if (!busy) warmNeighbors();
       pager.setAttribute("aria-label", translate("pagination.label"));
@@ -1072,7 +1073,7 @@
     }
 
     const touchEvents = "ontouchstart" in window;
-    // While there are cards, a finger turns their page from every free place of
+    // While there are pages of cards, a finger turns them from every free place of
     // the view: also beside the title, between the controls and below the last row.
     const area = viewport.closest('[role="tabpanel"]') || viewport;
     function startDrag(id, point, target, edgeNavigation) {
@@ -1104,11 +1105,13 @@
     }
     viewport.addEventListener("pointerdown", event => {
       if (!event.isPrimary || event.button !== 0 || (event.pointerType === "touch" && touchEvents)) return;
+      // A mouse changes no tab. On a single page its drag stays here too, so that it does not end as a click.
+      if (event.pointerType !== "mouse" && !viewport.hasAttribute("data-turns-pages")) return;
       startDrag(event.pointerId, event, event.target, event.pointerType !== "mouse");
     }, {passive:true});
     if (touchEvents) {
       area.addEventListener("touchstart", event => {
-        if (!viewport.contains(event.target) && (!viewport.hasAttribute("data-has-cards") || event.target.closest(".result-pager,.source-frame-footer"))) return;
+        if (!viewport.hasAttribute("data-turns-pages") || !viewport.contains(event.target) && event.target.closest(".result-pager,.source-frame-footer")) return;
         if (event.touches.length === 1) startDrag("touch", event.touches[0], event.target, true);
       }, {passive:true});
       // Chromium exposes the first small movement before touchmove's slop

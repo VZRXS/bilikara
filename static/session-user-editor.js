@@ -24,7 +24,8 @@
       if (slot) region.setAttribute("aria-describedby", id);
       bindHelp?.(region);
       return label => {
-        tooltip.textContent = label; button.removeAttribute("title");
+        if (window.BilikaraHelpText) window.BilikaraHelpText.fill(tooltip, label); else tooltip.textContent = label;
+        button.removeAttribute("title");
         if (!slot) region.hidden = button.hidden;
       };
     }

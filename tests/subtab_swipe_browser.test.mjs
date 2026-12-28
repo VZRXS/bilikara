@@ -48,7 +48,7 @@ async function swipe(page,{direction=1,target='',dx,dy=2,cancel=false,multi=fals
   return result;
 }
 
-for (const client of ['host', 'remote']) test(`on the ${client} a swipe keeps the tab while cards or their outlines are shown and changes it without them`, {
+for (const client of ['host', 'remote']) test(`on the ${client} a swipe keeps the tab while there are pages of cards or their outlines and changes it otherwise`, {
   skip: process.platform !== 'linux', timeout: 60000,
 }, async t => {
   const home = mkdtempSync(path.join(tmpdir(), 'bilikara-search-area-'));
@@ -95,7 +95,8 @@ for (const client of ['host', 'remote']) test(`on the ${client} a swipe keeps th
   const answer = {
     empty: [false, route => route.fulfill({json: {ok: true, data: {items: [], matched_count: 0, has_more: false}}})],
     failed: [false, route => route.fulfill({status: 502, json: {ok: false, error: 'no answer'}})],
-    songs: [true, route => route.fulfill({json: {ok: true, data: {items: [song(1), song(2)], matched_count: 2, has_more: false}}})],
+    pages: [true, route => route.fulfill({json: {ok: true, data: {items: Array.from({length: 20}, (_, index) => song(index % 10)), matched_count: 60, has_more: true}}})],
+    'one page': [false, route => route.fulfill({json: {ok: true, data: {items: [song(1), song(2)], matched_count: 2, has_more: false}}})],
   };
   for (const [mode, formId, input] of [['shared', 'shared-search-form', '#shared-search-query'], ['local', 'search-form', '#search-query']]) {
     const open = () => page.evaluate(({remote, mode}) => {
@@ -112,14 +113,15 @@ for (const client of ['host', 'remote']) test(`on the ${client} a swipe keeps th
       // With a finger: its touch ends the guard against a click right after a swipe.
       await page.locator(`#${formId} button[type="submit"]`).tap();
       while (!held.length) await page.waitForTimeout(20);
-      if (mode === 'shared') {
+      // A list that shows results keeps them until the next ones come.
+      if (mode === 'shared' && name !== 'one page') {
         await page.locator('.search-wait-card').first().waitFor();
         const loading = await sweep(formId);
         assert.ok(loading.stays && loading.places > 3, `${mode} outlines ${JSON.stringify(loading)}`);
       }
       await reply(held.pop());
       await page.waitForFunction(id => !document.querySelector(`#${id} button[type="submit"]`).disabled, formId);
-      if (stays) await page.locator(`#${formId} ~ * .search-result-item`).first().waitFor();
+      if (name.includes('page')) await page.locator(`#${formId} ~ * .search-result-item`).first().waitFor();
       const after = await sweep(formId);
       assert.equal(after.stays, stays || after.places === 0, `${mode} ${name} ${JSON.stringify(after)}`);
       assert.ok(stays ? after.places > 3 : remote || after.places, JSON.stringify(after));
@@ -251,7 +253,7 @@ for(const [name,engine]of Object.entries({chromium,webkit}))test(`${name}: intra
   // A leaf that shows cards keeps the tab: its neighbors are then reached by their tabs.
   const kept=new Set();
   const pass=async(direction,expected,view=page,remote=view!==page)=>{
-    const cards=await view.evaluate(()=>[...document.querySelectorAll('.result-page-viewport[data-has-cards]')].some(node=>node.getClientRects().length>0));
+    const cards=await view.evaluate(()=>[...document.querySelectorAll('.result-page-viewport[data-turns-pages]')].some(node=>node.getClientRects().length>0));
     if(!cards)return swipe(view,{remote,direction});
     const stayed=await swipe(view,{remote,direction});assert.equal(stayed.after,stayed.before,JSON.stringify(stayed));kept.add(stayed.before);
     if(remote)return {after:await view.evaluate(key=>{
@@ -305,7 +307,7 @@ for(const [name,engine]of Object.entries({chromium,webkit}))test(`${name}: intra
   // to the outer leaf resolver or use an input/slider as the scope owner.
   await page.evaluate(()=>{
     const area=document.querySelector('[data-search-panel="shared"]');
-    const pager=document.createElement('div');pager.className='result-page-viewport';pager.id='last-page-owner';pager.style.height='60px';pager.dataset.hasCards='';area.append(pager);
+    const pager=document.createElement('div');pager.className='result-page-viewport';pager.id='last-page-owner';pager.style.height='60px';pager.dataset.turnsPages='';area.append(pager);
   });
   assert.equal((await swipe(page,{target:'#last-page-owner'})).after,'request.search.shared');
   await page.locator('#shared-search-query').focus();

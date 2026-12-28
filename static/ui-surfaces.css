@@ -1163,7 +1163,7 @@ button[aria-busy="true"]:disabled, select[aria-busy="true"]:disabled { cursor: p
      roles keep their shape; an invisible layer, centered on the control and
      independent of its border, brings the target to 44px. */
   :root :is(.settings-tool-button, .cache-mode-toggle, .cache-retry-current-button, .cache-update-button, .cache-data-reset-button,
-    .bbdown-login-badge, .presentation-identify-button, .presentation-output-switch, .presentation-refresh-button,
+    .bbdown-login-badge, .presentation-identify-button, .presentation-output-switch, .presentation-refresh-button, .presentation-choose-button,
     .internet-remote-disclosure, .remote-reconnect-button, .song-detail-bilibili-link, .tag-letter-button, .mode-switch .mode-button,
     .pool-config-bulk-actions > button, .volume-adjust-heading > .rating-close, .catalog-advanced > summary) {
     position: relative;
@@ -1179,7 +1179,7 @@ button[aria-busy="true"]:disabled, select[aria-busy="true"]:disabled { cursor: p
     inset: calc(50% - 22px) 0;
   }
   :root :is(.banner-close, .binding-sheet-close, #confirm-close, .rating-close, .song-detail-close, .ktv-close, #play-stats .icon-close,
-    .presentation-refresh-button, .theme-switch .mode-button, .cache-retry-button, .queue-retry-button, .current-cache-retry)::after {
+    .presentation-refresh-button, .presentation-choose-button, .theme-switch .mode-button, .cache-retry-button, .queue-retry-button, .current-cache-retry)::after {
     content: "";
     position: absolute;
     inset: calc(50% - 22px);
@@ -2561,6 +2561,13 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
    and a dialog's own actions break between phrases. */
 :root:lang(ja) :is(.category-browser-card-name, .cast-self-test button) { word-break: keep-all; overflow-wrap: anywhere; }
 :root:lang(ja) :is(h2:not(#current-title), .sc-h, .settings-tool-button, .selection-modal-actions button, .binding-sheet-actions button) { word-break: auto-phrase; }
+/* A tapped button gets no focus in WebKit, so it draws the ring wherever a script puts the focus next: on
+   the close button of a dialog, or on the button that opened it. The Remote has the same rule. */
+:root[data-host-input-modality="pointer"] body :is(button, [role="button"]):is(:focus, :focus-visible) {
+  --field-focus-outline: none;
+  --filled-action-focus-outline: none;
+  --action-focus-outline: none;
+}
 /* Centered guidance shares its words between lines instead of leaving one or
    two characters on the last one, and Japanese breaks between phrases. Engines
    without support keep the plain wrap. The doubled root outranks the rule for
@@ -2570,6 +2577,10 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   .request-session-user-notice, .session-user-empty, .empty-state > p, .ear-monitor-header-status, .presentation-display-empty,
   .selection-modal-actions button, .binding-sheet-actions button, .sc-p) { text-wrap-style: balance; }
 :root:root .cast-self-test button { text-wrap: balance; }
+/* Chinese guidance of one or two lines breaks after a clause, not within a word. */
+:root:lang(zh) :is(.queue-empty, .search-empty, .message-surface, .search-message, .gatcha-desc, .gatcha-message, .gatcha-login-notice,
+  .request-session-user-notice, .session-user-empty, .empty-state > p, .ear-monitor-header-status, .presentation-display-empty,
+  .sc-p) { word-break: keep-all; overflow-wrap: anywhere; }
 :root:lang(ja) :is(.queue-empty, .search-empty, .message-surface, .search-message, .gatcha-desc, .gatcha-message, .gatcha-login-notice,
   .request-session-user-notice, .session-user-empty, .empty-state > p, .ear-monitor-header-status, .presentation-display-empty,
   .sc-p) { word-break: auto-phrase; }
@@ -2580,7 +2591,14 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   [role="status"], [role="alert"], .ktv-dialog p, :is(.ktv-dialog, .cast-card) summary, .cast-receivers h3, .cast-self-test :is(p, legend), .remote-access-copy-title, .remote-access-meta, .settings-switch-name, .queue-title, .song-title, .queue-current-title, .history-title,
   .search-result-title, .song-detail-title, .current-title-text, .player-delay-song-title, .fullscreen-request-toast-title,
   .song-note:not(:lang(ja)), .announcement-markdown :is(p, li), .bbdown-login-message, .cast-card p, .remote-identity-description, .developer-tag-reset-note, .queue-note, .presentation-host-target-summary, [data-i18n="display.detectingDisplays"], [data-i18n="player.idleInviteHint"],
-  [data-i18n="cast.addressConfirmed"], [id="android-remote-confirmation"], [id="user-sync-limit"], [id="user-sync-songs-note"], [id="ktv-menu-recovery"], [id="gatcha-favlist-sheet-text"]) { text-wrap-style: pretty; }
+  [data-i18n="cast.addressConfirmed"], [id="android-remote-confirmation"], [id="user-sync-limit"], [id="user-sync-songs-note"], [id="ktv-menu-recovery"], [id="gatcha-favlist-sheet-text"]) { text-wrap-style: var(--prose-wrap, pretty); }
+/* WebKit evens out the lines of the whole paragraph instead, and in Chinese and Japanese, which break
+   anywhere, most of them then end early. There the lines fill up; help-text.js keeps the last words of a
+   bubble together. Only WebKit knows the property that is asked for. */
+@supports (hanging-punctuation: first) {
+  :root:is(:lang(zh), :lang(ja)) { --prose-wrap: auto; }
+}
+:root .line-end { white-space: nowrap; }
 :root:lang(ja) :is(.confirm-text, .confirm-manual-update, .reorder-confirm-text, .backup-text, .cast-recovery-status, .cast-recovery-note, .licenses-body > p,
   .ear-monitor-status > p, [id="duplicate-request-message"], [role="tooltip"], .cache-panel-hint, .settings-supporting-text, .settings-switch-name,
   [role="status"], [role="alert"], .ktv-dialog p, :is(.ktv-dialog, .cast-card) summary, .cast-receivers h3, .cast-self-test :is(p, legend), .remote-access-copy-title, .remote-access-meta, .announcement-markdown :is(p, li), .bbdown-login-message, .cast-card p, .remote-identity-description, .developer-tag-reset-note, .queue-note, .presentation-host-target-summary, [data-i18n="display.detectingDisplays"], [data-i18n="player.idleInviteHint"],
@@ -2622,7 +2640,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 }
 
 /* Related browse back actions share one role across Host and Remote. */
-:root :is(.tag-browser-back, #follow-browse-back, #favlist-browse-back, #catalog-advanced-back, #sources-follow-back) {
+:root :is(.tag-browser-back, #follow-browse-back, #favlist-browse-back, #sources-follow-back) {
   height: var(--host-control-height, 44px);
   min-height: var(--host-control-height, 44px);
   padding: 0 14px;

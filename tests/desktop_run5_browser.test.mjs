@@ -525,6 +525,9 @@ function presentationStub(displays) {
 async function openDisplays(page) {
   await page.waitForFunction(() => state.presentationDisplayInfo?.displays?.length);
   await page.locator('#presentation-settings-toggle').click();
+  // The screens are folded away once one is chosen.
+  const choose = page.locator('#presentation-choose-button');
+  if (await choose.getAttribute('aria-expanded') !== 'true') await choose.click();
   await page.locator('#presentation-display-list button').first().waitFor({state: 'visible'});
   await frames(page);
 }
