@@ -2604,10 +2604,7 @@ function refreshOpenRatingPrompt(current) {
   const submissionKey = items[tab] ? ratingSubmissionKey(items[tab]) : "";
   if (changed || submissionKey !== state.ratingPromptSubmissionKey) state.ratingPromptScoreDirty = false;
   state.ratingPromptSubmissionKey = submissionKey;
-  if (!state.ratingPromptScoreDirty || !isItemRateable(items[tab])) {
-    state.ratingPromptScore = savedSongRatingScore(items[tab]);
-    state.ratingPromptScoreDirty = false;
-  }
+  if (!state.ratingPromptScoreDirty) state.ratingPromptScore = savedSongRatingScore(items[tab]);
   if (changed) renderRatingPromptContent();
   else syncRatingPromptControls();
 }
@@ -2620,15 +2617,15 @@ function activeRatingPromptItem() {
   );
 }
 
-function renderRatingStars() {
+function renderRatingStars(selected = state.ratingPromptScore) {
   const root = state.ratingPromptElement;
   if (!root) {
     return;
   }
   root.querySelectorAll("[data-rating-score]").forEach((button) => {
     const score = Number(button.dataset.ratingScore || "0");
-    button.classList.toggle("active", score <= state.ratingPromptScore);
-    button.setAttribute("aria-pressed", score === state.ratingPromptScore ? "true" : "false");
+    button.classList.toggle("active", score <= selected);
+    button.setAttribute("aria-pressed", score === selected ? "true" : "false");
   });
 }
 
@@ -2660,7 +2657,9 @@ function syncRatingPromptControls() {
   root.querySelectorAll(".rating-stars, .rating-actions").forEach(node => { node.hidden = Boolean(item) && !item.bvid; });
   const message = root.querySelector("[data-rating-message]");
   if (message) message.textContent = ratingUnavailableText(item);
-  renderRatingStars();
+  // A sending snapshot can arrive after the failure reply. Show what was
+  // sent while read-only, keeping a newer choice for a possible retry.
+  renderRatingStars(rateable ? state.ratingPromptScore : savedSongRatingScore(item));
 }
 
 function renderRatingPromptContent() {
