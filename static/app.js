@@ -7722,7 +7722,7 @@ function openRatingPrompt(item, { manual = false } = {}) {
   document.body.appendChild(root);
   state.ratingPromptElement = root;
   state.ratingTabSwipe = window.BilikaraSubTabSwipe?.dialog(card, {row: ".rating-tabs",
-    moves: "[data-rating-content], .rating-stars, .rating-actions, .rating-message"});
+    moves: "[data-rating-content], .rating-actions, .rating-message", pin: ".rating-stars", travel: 12});
   renderRatingPromptContent();
   // A prompt that opens by itself between songs leaves someone typing alone.
   if (manual || !document.activeElement?.matches?.("input, textarea, [contenteditable]")) closeButton.focus({ preventScroll: true });

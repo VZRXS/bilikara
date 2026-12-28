@@ -442,6 +442,13 @@ img[data-artwork-failed] { visibility: hidden; }
     overflow-y: auto;
     overscroll-behavior: contain;
   }
+
+  /* Leave the pinned stars room inside the moving scrollport. The 12px
+     travel fits both the card padding and the gap beside the cover. */
+  .rating-body .song-detail-hero {
+    margin-inline: -12px;
+    padding-inline: 12px;
+  }
 }
 
 /* Short phone windows, held sideways or in split screen: the picture yields beside

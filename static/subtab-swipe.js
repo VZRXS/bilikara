@@ -102,7 +102,7 @@
   function blocked(root) {
     return blockedByOverlay(root) || Boolean(document.querySelector('[data-source-editing="true"],.source-editor.is-editing'));
   }
-  function bind(root, {scope, tree, current, commit, panel = () => root, content = panel, grip = panel, stage = () => null, fixedZones = () => [], allowed = () => true}) {
+  function bind(root, {scope, tree, current, commit, panel = () => root, content = panel, grip = panel, stage = () => null, fixedZones = () => [], travel, allowed = () => true}) {
     if (!root) return {cancel() {}, destroy() {}};
     let gesture = null, animation = null, animationSignature = '', ticket = 0, suppressUntil = 0, suppressTarget = null, landing = null, committing = false;
     const reduced = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -184,7 +184,8 @@
       if (reduced()) return;
       const direction = dx < 0 ? 1 : -1, beside = side(gesture, direction);
       // The finger holds the page. At the first and last page it only gives way a little.
-      const at = beside.next && beside.twin ? Math.max(-beside.stride, Math.min(beside.stride, dx)) : Math.max(-36, Math.min(36, dx * .2));
+      const limit = travel ?? 36;
+      const at = beside.next && beside.twin ? Math.max(-beside.stride, Math.min(beside.stride, dx)) : Math.max(-limit, Math.min(limit, dx * .2));
       gesture.at = at;
       gesture.node.style.transform = `translateX(${at}px)`;
       for (const [way, other] of Object.entries(gesture.sides)) {
@@ -266,7 +267,7 @@
       const incoming = content();
       if (!incoming?.animate || !window.BilikaraTabMotion || reduced()) return;
       animationSignature = signature();
-      animation = window.BilikaraTabMotion.enter(incoming, direction);
+      animation = window.BilikaraTabMotion.enter(incoming, direction, travel);
       animation.finished.catch(() => {}).finally(() => {if (ticket === pending) animation = null;});
     }
     function enter(row, direction) {
@@ -326,30 +327,41 @@
     bindings.add(binding);
     return binding;
   }
+  // The pinned control inherits the frame's fade, but cancels its horizontal
+  // movement during a drag, a rebound and a tab entrance alike.
+  const opposite = value => !value || value === "none" ? value : `translateX(${-new DOMMatrix(value).m41}px)`;
   // Several parts of one view that move as one node does.
-  const together = nodes => nodes.length < 2 ? nodes[0] : {
-    style: {get transform() { return nodes[0].style.transform; }, set transform(value) { for (const node of nodes) node.style.transform = value; }},
+  const together = (nodes, pin) => !nodes.length || (nodes.length === 1 && !pin) ? nodes[0] : {
+    style: {
+      get transform() { return nodes[0].style.transform; },
+      set transform(value) {
+        for (const node of nodes) node.style.transform = value;
+        if (pin) pin.style.transform = opposite(value);
+      },
+    },
     getBoundingClientRect: () => nodes[0].getBoundingClientRect(),
     contains: other => nodes.some(node => node.contains(other)),
-    animate(...motion) {
-      const animations = nodes.map(node => node.animate(...motion));
+    animate(frames, timing) {
+      const animations = nodes.map(node => node.animate(frames, timing));
+      if (pin) animations.push(pin.animate(frames.map(({transform}) => ({transform: opposite(transform)})), timing));
       return {finished: animations[0].finished, cancel() { animations.forEach(animation => animation.cancel()); }};
     },
   };
   /** A dialog with one row of tabs. Its two views share one place and are drawn
       when they are chosen, so there is no neighbor to show beside: what `moves`
       gives way to the finger, and the swipe presses the tab. */
-  function dialog(node, {row, moves, allowed = () => true}) {
+  function dialog(node, {row, moves, pin, travel, allowed = () => true}) {
     const root = node?.closest('[role="dialog"]') || node?.querySelector('[role="dialog"]') || node;
     if (!root) return {cancel() {}, destroy() {}};
     const tabs = () => [...root.querySelectorAll(`${row} button`)].filter(tab => tab.getClientRects().length);
-    const moving = () => together([...root.querySelectorAll(moves)].filter(node => node.getClientRects().length));
+    const moving = () => together([...root.querySelectorAll(moves)].filter(node => node.getClientRects().length),
+      pin && root.querySelector(pin));
     return bind(root, {
       scope: () => row,
       tree: () => tabs().map((tab, index) => ({id: String(index), disabled: tab.disabled})),
       current: () => String(tabs().findIndex(tab => tab.getAttribute('aria-selected') === 'true')),
       commit: ([index]) => tabs()[index].click(),
-      content: moving, grip: moving,
+      content: moving, grip: moving, travel,
       fixedZones: () => [root.querySelector('.selection-modal-head, .binding-sheet-head, .rating-header')],
       allowed: () => root.isConnected && !root.inert && allowed(),
     });

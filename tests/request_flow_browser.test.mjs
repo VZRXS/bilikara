@@ -382,6 +382,118 @@ test('a blocklist that arrives late leaves the open catalog tool in place, and a
   assert.deepEqual(seen, {first: 'blacklistView', kept: 'maintenanceView', label: true});
 });
 
+async function openRatingPair(page) {
+  await page.evaluate(async () => {
+    state.eventSource?.close(); fetchState = async () => {}; if (typeof pollHostState === 'function') pollHostState = async () => {};
+    const song = {id: 'now', item_id: 'now', bvid: 'BV17x411w7KC', title: 'Song', requester_name: selectedRequesterName()};
+    Object.assign(state.data, {current_item: song, session_played: [{...song, id: 'before', item_id: 'before', threshold_reached: true}],
+      song_ratings: [{play_id: 'before', session_user_name: selectedRequesterName(), status: 'failed', score: 4}]});
+    openRatingPrompt(song, {manual: true});
+    const root = state.ratingPromptElement;
+    await Promise.allSettled(root.getAnimations({subtree: true}).filter(a => a.effect.getTiming().iterations !== Infinity).map(a => a.finished));
+  });
+}
+
+for (const remote of [false, true]) test(`${remote ? 'Remote' : 'Host'} keeps the left edge of the rating text visible while sliding`, {skip, timeout: 60000}, async t => {
+  const {page} = await open(t, chromium, 'android', {remote});
+  await page.setViewportSize({width: 360, height: 780});
+  await openRatingPair(page);
+  const samples = await page.evaluate(async () => {
+    const root = state.ratingPromptElement;
+    const title = root.querySelector('.rating-song-title'), box = title.getBoundingClientRect();
+    // A clipped node still has its full bounding box. Hit-test just inside the left edge.
+    const sample = () => {
+      const visible = ['.rating-song-title', '.rating-owner', '.rating-link'].map(selector => {
+        const node = root.querySelector(selector), r = node.getBoundingClientRect();
+        return node.contains(document.elementFromPoint(r.left + 1, r.top + r.height / 2));
+      });
+      return {dx: root.querySelector('.rating-song-title').getBoundingClientRect().left - box.left, visible};
+    };
+    const touch = (type, dx) => {
+      const points = [{identifier: 1, target: title, clientX: box.left + box.width / 2 + dx, clientY: box.top + box.height / 2}];
+      title.dispatchEvent(Object.assign(new Event(type, {bubbles: true, cancelable: true}), {touches: points, changedTouches: points}));
+    };
+    const result = [];
+    for (const dx of [-48, 48]) {
+      touch('touchstart', 0); touch('touchmove', dx);
+      result.push(sample());
+      touch('touchcancel', dx);
+    }
+    root.querySelector('[data-rating-tab="previous"]').click();
+    await new Promise(requestAnimationFrame);
+    const moving = root.getAnimations({subtree: true}).filter(a => a.effect.target.closest('[data-rating-content]'));
+    for (const ms of [30, 70]) {
+      for (const a of moving) { a.pause(); a.currentTime = ms; }
+      await new Promise(requestAnimationFrame);
+      result.push(sample());
+    }
+    return result;
+  });
+  assert.deepEqual(samples.map(s => Math.sign(s.dx)), [-1, 1, -1, -1], 'the title slides with the song');
+  for (const sample of samples) assert.deepEqual(sample.visible, [true, true, true], JSON.stringify(samples));
+});
+
+for (const remote of [false, true]) test(`${remote ? 'Remote' : 'Host'} leaves the first star clear of the landscape cover`, {skip, timeout: 60000}, async t => {
+  const {page} = await open(t, webkit, 'android', {remote});
+  await page.setViewportSize({width: 780, height: 360});
+  await openRatingPair(page);
+  const point = await page.evaluate(() => {
+    const root = state.ratingPromptElement, title = root.querySelector('.rating-song-title');
+    const cover = root.querySelector('.song-detail-cover'), star = root.querySelector('[data-rating-score="1"]');
+    const edge = cover.getBoundingClientRect().right, left = star.getBoundingClientRect().left;
+    const box = title.getBoundingClientRect();
+    for (const [type, dx] of [['touchstart', 0], ['touchmove', 180]]) {
+      const points = [{identifier: 1, target: title, clientX: box.left + 10 + dx, clientY: box.top + box.height / 2}];
+      title.dispatchEvent(Object.assign(new Event(type, {bubbles: true, cancelable: true}), {touches: points, changedTouches: points}));
+    }
+    const r = star.getBoundingClientRect(), x = r.left + 1, y = r.top + r.height / 2;
+    const right = cover.getBoundingClientRect().right;
+    const clear = right > edge && right <= left && r.left === left && document.elementFromPoint(x, y) === star;
+    title.dispatchEvent(new Event('touchcancel', {bubbles: true}));
+    return {clear, x, y};
+  });
+  assert.ok(point.clear);
+  await page.touchscreen.tap(point.x, point.y);
+  assert.equal(await page.locator('.rating-modal [data-rating-score="1"]').getAttribute('aria-pressed'), 'true');
+});
+
+// Hold the real tab entrance in flight. A press used to cancel two nested
+// translations and move the third star out from under a stationary pointer.
+for (const [engine, platform, width] of [[chromium, 'desktop', 412], [webkit, 'android', 360]]) {
+  for (const remote of [false, true]) test(`${engine.name()} ${remote ? 'Remote' : 'Host'} keeps the pressed star still while the previous song slides in`, {skip, timeout: 60000}, async t => {
+    const {page} = await open(t, engine, platform, {remote});
+    await page.setViewportSize({width, height: 900});
+    const sent = [];
+    await page.route('**/api/rating/submit', async route => {
+      sent.push(route.request().postDataJSON());
+      await route.fulfill({json: {ok: true, data: {success: true}}});
+    });
+    await openRatingPair(page);
+    const point = await page.evaluate(async () => {
+      const root = state.ratingPromptElement;
+      root.querySelector('[data-rating-tab="previous"]').click();
+      await new Promise(requestAnimationFrame);
+      const moving = root.getAnimations({subtree: true}).filter(a => a.effect.target.closest('[data-rating-content]'));
+      for (const animation of moving) { animation.pause(); animation.currentTime = 32; }
+      await new Promise(requestAnimationFrame);
+      const star = root.querySelector('[data-rating-score="3"]'), box = star.getBoundingClientRect();
+      const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      const previous = root.querySelector('[data-rating-score][aria-pressed="true"]').dataset.ratingScore;
+      return {x, y, left: box.x, previous, moving: moving.length, hit: document.elementFromPoint(x, y).closest('button') === star};
+    });
+    assert.equal(point.previous, '4');
+    assert.ok(point.moving && point.hit);
+    if (platform === 'android') await page.touchscreen.tap(point.x, point.y);
+    else await page.mouse.click(point.x, point.y);
+    const star = page.locator('.rating-modal [data-rating-score="3"]');
+    assert.equal(await star.getAttribute('aria-pressed'), 'true');
+    assert.equal((await star.boundingBox()).x, point.left);
+    await page.locator('.rating-modal [data-rating-submit]').click();
+    await page.waitForFunction(() => !state.ratingPendingKeys.size);
+    assert.deepEqual(sent.map(({play_id, score}) => [play_id, score]), [['before', 3]]);
+  });
+}
+
 test('pressing the open rating tab again keeps the stars already picked', {skip, timeout: 90000}, async t => {
   for (const remote of [false, true]) {
     const {page} = await open(t, chromium, 'desktop', {remote});
