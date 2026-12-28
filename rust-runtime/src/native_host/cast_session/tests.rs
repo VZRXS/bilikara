@@ -523,6 +523,8 @@ mod show_control;
 mod show_link;
 #[path = "tests/show_state.rs"]
 mod show_state;
+#[path = "tests/stays_stopped.rs"]
+mod stays_stopped;
 #[path = "tests/tail_start.rs"]
 mod tail_start;
 #[path = "tests/tail_wait.rs"]
@@ -603,6 +605,8 @@ struct ReceiverState {
     stopped_after_seek: usize,
     stopped_polls: usize,
     ignore_pause: bool,
+    /// It answers everything and does not play any more.
+    stays_stopped: bool,
     play_after_paused_poll: bool,
     ignore_resume: bool,
     stop_reading_paused: bool,
@@ -770,6 +774,7 @@ impl Receiver {
             stop_reply_delay: Duration::ZERO,
             set_reply_delay: Duration::ZERO,
             cut_pull: false,
+            stays_stopped: false,
             fixed_rel_time: None,
             clients: 1,
             different_peer: false,
@@ -1003,7 +1008,11 @@ impl Receiver {
                             String::new()
                         }
                         "Play" => {
-                            state.state = "PLAYING";
+                            state.state = if state.stays_stopped {
+                                "STOPPED"
+                            } else {
+                                "PLAYING"
+                            };
                             state.played_at = Some(Instant::now());
                             let skip = state.skip_pulls > 0;
                             state.skip_pulls = state.skip_pulls.saturating_sub(1);
@@ -1535,6 +1544,8 @@ fn device_snapshot_keeps_refusal_during_recovery_and_playback() {
         was_paused: false,
         replay: Default::default(),
         attempt: 1,
+        stopped: false,
+        opening: false,
         deadline: Instant::now() + WAIT_NETWORK_LIMIT,
         wait: None,
     });

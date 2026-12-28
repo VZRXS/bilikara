@@ -436,13 +436,18 @@ fn the_end_is_repeated_once() {
     // The receiver gives up in the repetition as well.
     let (song, starts) = again();
     let from = Instant::now();
-    song.until(60.0, |s| {
+    let over = song.until(60.0, |s| {
         assert_eq!(s["current_item"]["id"], "song-one");
+        assert_ne!(s["cast"]["phase"], "waiting_network");
         if song.tv(|tv| tv.media.as_ref().unwrap().position > 0.7) {
             song.tv(|tv| tv.state = "STOPPED");
         }
-        s["cast"]["phase"] == "waiting_network"
+        s["cast"]["connected"] == false && s["cast"]["auto_reconnect"].is_null()
     });
+    // It answered to the last, so the cast ends and the Host has the song.
+    assert_eq!(over["cast"]["error_code"], "cast_transport_stopped");
+    assert_eq!(over["cast"]["owns_playback"], false);
+    assert_eq!(over["media_output"]["target"], "local");
     let more = song.starts() - starts;
     eprintln!("{more} starts in {:.1}s", from.elapsed().as_secs_f64());
     // The limit of one recovery holds for all of them.

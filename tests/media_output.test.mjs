@@ -208,6 +208,17 @@ test('after an iPhone left the App a lost cast names that reason, once and for a
   }
 });
 
+test('a TV that stayed stopped is named when the cast ends, and not before',()=>{
+  const f=fixture();
+  f.output({target:'local',requested_target:'local',status:'error',authorized:false,last_error:'cast_output_interrupted'});
+  const cast={phase:'recovering',connected:false,error_code:'cast_transport_stopped'};
+  f.sync({player_status:{is_paused:false},cast:{...cast,auto_reconnect:{attempt:3,limit:3}}});
+  assert.equal(f.status(),'cast.autoReconnect');assert.equal(f.node('.media-output-error').hidden,true);
+  f.sync({cast:{...cast,auto_reconnect:null}});
+  assert.equal(f.node('.media-output-error').hidden,false);
+  assert.equal(f.node('.media-output-error').textContent,'cast.error.cast_transport_stopped');
+});
+
 test('a lost TV says where the song plays now, once as a toast and then in the group',()=>{
   const f=fixture(),notices=[],recovery={id:7,phase:'recovering',remaining_ms:9000,retry_available:false};
   f.options.onNotice=message=>notices.push(message);

@@ -3287,7 +3287,9 @@ const castOutputStateNames = Object.freeze({
 });
 function castOutputState() {
   const output = state.data?.media_output, cast = state.data?.cast, session = state.presentationSession;
-  const recovering = Boolean(cast?.auto_reconnect) || ["recovering", "waiting_network"].includes(cast?.phase);
+  // Without a connection or a retry "recovering" is what is left of an output that ended.
+  const recovering = Boolean(cast?.auto_reconnect) || cast?.phase === "waiting_network"
+    || cast?.phase === "recovering" && (cast.connected !== false || Boolean(output?.recovery));
   if (output?.target === "cast" || (output?.requested_target === "cast" && output.status === "waiting")) {
     if (recovering || ["starting", "stopping", "probing"].includes(output.status)) return "connecting";
     return ["error", "unsupported"].includes(output.status) ? "error" : "casting";

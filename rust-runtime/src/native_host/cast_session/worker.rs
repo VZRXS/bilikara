@@ -551,7 +551,7 @@ async fn confirm_reconnected_transport(
     })? {
         return Ok(None);
     }
-    let mut saw_transport = false;
+    let mut last = None;
     let mut pending = None;
     let observe = async {
         loop {
@@ -573,10 +573,10 @@ async fn confirm_reconnected_transport(
             trace.record_operation(Some(connection), Some(output), &op);
             match op.result {
                 Ok(
-                    TransportState::Stopped
+                    transport @ (TransportState::Stopped
                     | TransportState::NoMedia
-                    | TransportState::Transitioning,
-                ) => saw_transport = true,
+                    | TransportState::Transitioning),
+                ) => last = Some(transport),
                 Err(e) if e.is_network() => return Err(error("cast_receiver_unreachable")),
                 Err(e) if e.is_cancelled() => return Err(error("cancelled")),
                 Ok(TransportState::Playing) => return Ok(Some(at)),
@@ -596,12 +596,24 @@ async fn confirm_reconnected_transport(
             poll.elapsed_ms = started.elapsed().as_millis() as u64;
             trace.transport_poll(poll);
         }
-        trace.end_mechanism(if saw_transport {
+        // Slow is not stopped: such a receiver is waited for as before.
+        if last == Some(TransportState::Transitioning) {
+            let _ = with_app(|app| {
+                let state = &mut app.native().cast;
+                if state.operation == id
+                    && let Some(retry) = &mut state.reconnect
+                {
+                    retry.opening = true;
+                }
+                Ok(())
+            });
+        }
+        trace.end_mechanism(if last.is_some() {
             EndMechanism::TransportStopped
         } else {
             EndMechanism::ReceiverSilent
         });
-        Err(error(if saw_transport {
+        Err(error(if last.is_some() {
             "cast_transport_stopped"
         } else {
             "cast_receiver_unreachable"
@@ -943,6 +955,7 @@ fn restore_with_output(
         let local_output_active = app.native().local_output.controller.owns_playback;
         let network_generation = app.native().network.generation();
         let lan_available = app.native().network.lan_available();
+        let offline = network_generation != 0 && !lan_available;
         let app_version = app.native().installed_app_version();
         let state = &mut app.native().cast;
         if state.operation == id {
@@ -952,7 +965,8 @@ fn restore_with_output(
             clear_file_delivery(state);
         }
         let replay = std::mem::take(&mut state.replay);
-        let mut hand_back = state.owns_playback || state.resume.is_some();
+        let had_song = state.owns_playback;
+        let mut hand_back = had_song || state.resume.is_some();
         let mut failure = failure;
         // A restart-surviving summary for the diagnostics export (session_ends).
         let mut persisted: Option<(session_ends::Event, String)> = None;
@@ -1014,6 +1028,8 @@ fn restore_with_output(
                         _ => 0,
                     },
                     replay,
+                    stopped: false,
+                    opening: false,
                     wait: None,
                     deadline: Instant::now() + Duration::from_secs(30),
                 });
@@ -1060,6 +1076,14 @@ fn restore_with_output(
                     let timeout = now >= r.deadline;
                     let transient =
                         transient || (failure.as_deref() == Some("cancelled") && timeout);
+                    // An attempt that only the time limit cut off tells
+                    // nothing: the one before it does. The first loss is no
+                    // attempt; one after an end that was played again is.
+                    let opening = std::mem::take(&mut r.opening);
+                    if r.attempt > 0 && failure.as_deref() != Some("cancelled") {
+                        r.stopped =
+                            failure.as_deref() == Some("cast_transport_stopped") && !opening;
+                    }
                     if r.wait.is_some() && timeout {
                         failure = Some("cast_network_wait_expired".into());
                         persisted = Some((
@@ -1077,6 +1101,16 @@ fn restore_with_output(
                         state.reconnect = Some(r);
                         state.pending = Some(Request::Reconnect);
                         state.cancel = CancellationToken::new();
+                    } else if transient && r.wait.is_none() && r.stopped && !offline {
+                        // The receiver answered to the last and stayed stopped:
+                        // this is no network to wait for. The Host plays on; only
+                        // a show takes the song before its receiver plays.
+                        failure = Some("cast_transport_stopped".into());
+                        hand_back = had_song;
+                        if had_song {
+                            state.position = r.local_progress.unwrap_or(r.position);
+                            state.clear_published_resume();
+                        }
                     } else if transient {
                         let lease = output
                             .or_else(|| state.held_output.take())

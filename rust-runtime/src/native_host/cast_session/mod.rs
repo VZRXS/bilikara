@@ -98,6 +98,11 @@ pub(crate) struct Reconnect {
     was_paused: bool,
     replay: Replay,
     attempt: usize,
+    /// The last attempt that ended by itself found a receiver that answered
+    /// and stayed stopped.
+    stopped: bool,
+    /// The receiver was still opening the running attempt when its time was up.
+    opening: bool,
     deadline: std::time::Instant,
     wait: Option<WaitNetwork>,
 }

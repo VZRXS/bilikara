@@ -351,9 +351,9 @@
         nodes.status.hidden=false;
         nodes.error.hidden=true;
         text(nodes.status,t("mediaOutput.volumeReconnecting"));
-      } else if (host && data.cast?.error_code==="cast_reconnect_exhausted") {
+      } else if (host && (data.cast?.error_code==="cast_reconnect_exhausted" || data.cast?.error_code==="cast_transport_stopped" && output.target!=="cast")) {
         nodes.error.hidden=false;
-        text(nodes.error,t("cast.error.cast_reconnect_exhausted"));
+        text(nodes.error,t(`cast.error.${data.cast.error_code}`));
       }
       if (nodes.connection) {
         // The check of this machine keeps its retry beside its own button.

@@ -38,6 +38,28 @@ async function waitForNetworkExpiry(firstAttempt, description){
   return expired;
 }
 
+// It answers and never plays: no network can bring that back, so there is
+// nothing to wait for. The song stays with the Host.
+async function waitForStoppedEnd(firstAttempt, description){
+  const attempts=new Set([firstAttempt.cast.auto_reconnect.attempt]);
+  const ended=await waitFor(async()=>{
+    const state=await f.state();
+    if(state.cast.auto_reconnect)attempts.add(state.cast.auto_reconnect.attempt);
+    assert.equal(state.cast.waiting_network,null,'a receiver that answers is not waited for');
+    return !state.cast.auto_reconnect&&!state.cast.busy&&state;
+  },description,31000);
+  assert.deepEqual([...attempts],[1,2,3]);
+  assert.equal(ended.cast.error_code,'cast_transport_stopped');
+  assert.equal(ended.cast.connected,false);
+  assert.equal(ended.media_output.recovery,null);
+  assert.equal(ended.media_output.target,'local');
+  assert.equal(ended.current_item.id,firstAttempt.current_item.id);
+  assert.equal(ended.playback_generation,firstAttempt.playback_generation);
+  assert.equal(ended.queue_version,firstAttempt.queue_version);
+  assert.equal((await f.client.api('/api/cast/report')).lifecycle.platform.output_mode,'stopped','the end releases the platform output lease');
+  return ended;
+}
+
 async function verifyStartupDelivery(){
   const before=await f.state();
   const run=async missed=>{
@@ -77,10 +99,14 @@ async function verifyStartupDelivery(){
   assert.equal(handoff.uri_check.result,'equal');
   f.options.pullWhileStopped=true;
   const received=f.media.length;
-  const exhausted=await waitForNetworkExpiry(stalled,'GET without playback cannot renew the reconnect budget');
+  const exhausted=await waitForStoppedEnd(stalled,'GET without playback cannot renew the reconnect budget');
+  const settled=f.actions.length;
   assert.equal(exhausted.playback_generation,before.playback_generation);
   assert.equal(exhausted.cast.resume.is_paused,false);
   assert.equal(f.media.length,received+3,'all three automatic attempts fetched their file but stayed STOPPED');
+  await delay(3500);
+  assert.equal(f.actions.length,settled,'nothing is tried again after the end');
+  assert.equal((await f.state()).playback_generation,before.playback_generation);
   delete f.options.pullWhileStopped;
   await f.disconnect();
   const recovered=await run(1);
