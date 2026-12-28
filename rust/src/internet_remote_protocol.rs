@@ -11,6 +11,8 @@ pub const MAX_CONTROL_MESSAGE_BYTES: usize = 16 * 1024;
 pub const MAX_SAFE_JSON_INTEGER: u64 = 9_007_199_254_740_991;
 pub const MAX_SEARCH_RESULTS: u16 = 80;
 pub const MAX_BROWSE_RESULTS: u16 = 100;
+/// Maximum per category filter group (tags and tag45s) on both Host and public Remote.
+pub const MAX_BROWSE_TAGS: usize = 24;
 pub const MAX_REMOTE_STATE_ITEMS: usize = 10_000;
 
 const MAX_EPOCH_BYTES: usize = 22;
@@ -22,7 +24,6 @@ const MAX_SEARCH_QUERY_BYTES: usize = 400;
 const MAX_SEARCH_QUERY_CHARS: usize = 100;
 const MAX_BROWSE_FILTER_BYTES: usize = 400;
 const MAX_BROWSE_FILTER_CHARS: usize = 100;
-const MAX_BROWSE_TAGS: usize = 10;
 const MAX_GATCHA_EXCLUSIONS: usize = 256;
 const MAX_SELECTED_AUDIO_PAGES: usize = 256;
 const MAX_NUMERIC_ID_BYTES: usize = 24;
@@ -2232,6 +2233,30 @@ mod tests {
             category.request.operation(),
             RemoteOperation::CatalogCategoryBrowse
         );
+    }
+
+    #[test]
+    fn category_browse_bounds_each_tag_group_independently() {
+        let decode = |tags: usize, tag45s: usize| {
+            let values = |count| (0..count).map(|i| format!("tag{i}")).collect::<Vec<_>>();
+            decode_remote_request_v1(
+                &request(
+                    "catalog.category_browse",
+                    json!({
+                        "tags": values(tags), "tag45s": values(tag45s),
+                        "query": "song", "offset": 0, "limit": 100,
+                    }),
+                ),
+                context(RemoteProfile::Viewer),
+            )
+        };
+        assert!(decode(24, 24).is_ok());
+        for (tags, tag45s) in [(25, 1), (1, 25)] {
+            assert!(matches!(
+                decode(tags, tag45s),
+                Err(RemoteProtocolError::InvalidRequestBody)
+            ));
+        }
     }
 
     #[test]

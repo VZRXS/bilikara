@@ -81,8 +81,8 @@ pub use ffi::{
     rust_select_update_asset, rust_select_video_stream, rust_version_sort_key, rust_version_tuple,
 };
 pub use internet_remote_protocol::{
-    INTERNET_REMOTE_PROTOCOL_VERSION, MAX_BROWSE_RESULTS, MAX_CONTROL_MESSAGE_BYTES,
-    MAX_REMOTE_STATE_ITEMS, MAX_SAFE_JSON_INTEGER, MAX_SEARCH_RESULTS,
+    INTERNET_REMOTE_PROTOCOL_VERSION, MAX_BROWSE_RESULTS, MAX_BROWSE_TAGS,
+    MAX_CONTROL_MESSAGE_BYTES, MAX_REMOTE_STATE_ITEMS, MAX_SAFE_JSON_INTEGER, MAX_SEARCH_RESULTS,
     RemoteAudioSupplementReadyV1, RemoteAudioSupplementV1, RemoteAudioVariantV1,
     RemoteAutomaticVolumeV1, RemoteAvDelayActionV1, RemoteCacheDownloadTrackV1,
     RemoteCacheStatusV1, RemoteCapability, RemoteCatalogBrowseKindV1, RemoteHistoryEntryV1,

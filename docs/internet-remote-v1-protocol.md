@@ -109,6 +109,9 @@ Cover URLs are normalized to HTTPS and accepted only from the Bilibili CDN (`hds
 `i.ytimg.com`; the Remote renders them without a referrer. Browsers do not infer the delay lock from
 the effective offset; missing values count as false. Catalog queries use the shared Rust service
 with its own public field projection; see [the catalog service contract](shared-catalog.md).
+For `catalog.category_browse`, `tags` and `tag45s` each accept up to 24 entries.
+The 100-character and 400-byte limits per filter and the 16 KiB envelope limit
+still apply. Older Hosts enforce 10 entries per group before the catalog call.
 
 ## Transport and room security
 

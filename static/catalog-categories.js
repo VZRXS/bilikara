@@ -550,6 +550,14 @@
 
   window.BilikaraCatalogCategories = {
     revealStrip, holdStrip, syncPoolBalance,
+    browseError(status, payload, translate, localize) {
+      // Public Remote wraps Host errors in HTTP 502 but preserves the code.
+      if (status === 400 || ["catalog_parameters", "catalog_invalid_request", "invalid_request"].includes(payload.code)) {
+        const key = "search.categoryUnsupported";
+        return Object.assign(new Error(translate(key)), { categoryErrorKey: key });
+      }
+      return new Error(localize(payload.error) || translate("error.sharedSearchFailed"));
+    },
     shrinkMessage(song, t) {
       switch (song.catalog_reason) {
         case "shrink_rejected": return t("gatcha.shrink_rejected");

@@ -35,6 +35,21 @@ normalization and deduplication. Sheets search matches all case-insensitive
 whitespace-separated tokens against BVID, title, owner MID/name and tags, in snapshot
 order.
 
+## Category browse
+
+The Host accepts up to 24 nonempty values in each of `tag` and `tag45` on
+`/api/d1/category-browse`. Each group includes its plural alias and comma-separated
+values. The Host checks the limit before sorting and deduplicating, then forwards
+both groups together to `/browse-category?format=paged`. A single request keeps
+the global ordering, match count and page offsets intact. The public Remote uses
+the same Rust limit. `tests/category_browse.test.mjs` checks every bundled category
+against both clients' actual request grouping.
+
+Deploy the catalog change first. Older services reject more than 12 distinct
+values per group. On a parameter rejection the clients explain that the filters
+are unsupported and stop automatic reads for that selection. Transient failures
+still offer a retry. Category draws use the local snapshot described below.
+
 ## Search pagination
 
 Search returns `items`, `offset`, `next_offset`, `has_more` and `matched_count`. The
