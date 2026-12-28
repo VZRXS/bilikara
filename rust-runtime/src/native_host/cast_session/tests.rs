@@ -507,6 +507,8 @@ fn purek_pairing_fallback_uses_only_a_selected_or_unambiguous_discovered_receive
 
 #[path = "tests/background.rs"]
 mod background;
+#[path = "tests/ended_on_host.rs"]
+mod ended_on_host;
 #[path = "tests/endpoint.rs"]
 mod endpoint;
 #[path = "tests/live_pause.rs"]

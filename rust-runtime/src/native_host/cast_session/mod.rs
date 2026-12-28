@@ -1071,6 +1071,13 @@ impl State {
         self.reconnect.as_ref().is_some_and(|r| r.wait.is_some())
     }
 
+    /// Whether the Host itself plays this song while its receiver is lost.
+    /// Its end is then the end of the song, not a control for the receiver.
+    pub(crate) fn plays_on_host(&self, generation: u64) -> bool {
+        !self.owns_playback
+            && (self.reconnect.as_ref()).is_some_and(|retry| retry.generation == generation)
+    }
+
     pub(crate) fn prefer_local_playback(&mut self) {
         if self.reconnect.is_some() {
             // Fence a sleeping retry and a connection already awaiting SOAP.

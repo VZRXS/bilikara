@@ -361,6 +361,7 @@ GetTransportInfo 返回不可识别的结果时退避重试。GetPositionInfo �
 **恢复期的操作。** `media_output.recovery` 为 `{id, phase, remaining_ms, retry_available}`，剩余时间只由 Rust 计算。
 
 - 恢复期间的播放控制和下一首返回 `409 cast_recovering`，带 `recovery` 和调用方可见的快照 `data`。前端先按版本守卫接收快照，只为 id 一致且仍在进行的恢复打开说明框。公网 Remote 只收到经校验的 `recovery`，显示只读说明。
+- 恢复期间这首歌在本机继续播。本机把它放完时，Host 页面在 `/api/player/next` 里带 `ended: true`：代次一致、播放仍在本机时接下一首，恢复随这首歌结束，输出关闭。人按的下一首、Remote 和电视正在接手时仍被拒绝。不带 `ended` 的旧页面行为不变。
 - `cast-recovery {action, recovery_id}`：`local` 断开并把原位置和意图交还本机一次；`retry` 只在等待网络时有效。每个 Host 进程的 id 从随机起点开始，重启后旧页面的动作基本不会命中新一轮恢复。
 - 判断恢复期间的暂停拖动时，先等同代次的暂停回报到达交还点附近，之后偏离的更新回报才取消重连并保留新位置。这样，交还前采样的旧位置不会误取消。
 

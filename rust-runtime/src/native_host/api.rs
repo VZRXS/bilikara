@@ -593,6 +593,7 @@ pub(super) fn dispatch(
             }
         }
         let mut command = json!({"schema_version":1,"now":now});
+        let mut played_out = false;
         match path {
             "/api/session-users/add" => {
                 command["command"] = json!("add_session_user");
@@ -651,7 +652,11 @@ pub(super) fn dispatch(
                 command["key"] = json!(key);
             }
             "/api/player/next" => {
-                if let Some(error) = app.native_cast_recovery_error(host) {
+                played_out = host
+                    && body["ended"] == true
+                    && positive(&body, "playback_generation")
+                        .is_ok_and(|generation| app.native().cast.plays_on_host(generation));
+                if !played_out && let Some(error) = app.native_cast_recovery_error(host) {
                     return Err(error);
                 }
                 if app.native().cast.owns_playback {
@@ -808,6 +813,11 @@ pub(super) fn dispatch(
         }
         if path == "/api/session/continue-previous" && result["changed"] != true {
             return Err(ApiError::invalid("没有可继续的上一场记录"));
+        }
+        if played_out {
+            // The recovery belonged to the song that is over.
+            app.native().cast.prefer_local_playback();
+            app.native().revision += 1;
         }
         if path == "/api/player/av-delay-action" {
             let mut decision = json!(app.native_core_snapshot()?.player_settings.av_delay);
