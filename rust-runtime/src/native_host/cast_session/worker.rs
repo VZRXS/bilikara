@@ -1785,6 +1785,8 @@ struct LiveHandback {
     write_marker: u64,
     confirmed: bool,
     proven: bool,
+    /// The receiver named our stream together with a running clock.
+    ours: bool,
 }
 
 struct LiveReading {
@@ -1826,6 +1828,16 @@ impl LiveHandback {
             && !self.had_positive
             && playing.min(self.body_elapsed?) <= CONSUMPTION_IDLE)
             .then_some(sample.position)
+    }
+
+    /// Song time of a reading that came without a usable length, for judging the
+    /// end of the song only. It may still be the clock of the stream before, so
+    /// this one has to be named, to have advanced twice, and to have been sent
+    /// for as long as the receiver claims to have played it.
+    fn for_ending(&mut self, relative: f64, verified: bool, origin: f64) -> Option<f64> {
+        self.ours |= verified && relative > 0.0;
+        (self.ours && self.proven && relative > 0.0 && self.was_sent(relative))
+            .then_some(origin + relative)
     }
 
     fn resume(&mut self, now: Instant, marker: Option<u64>) {
@@ -2258,6 +2270,8 @@ impl Output {
         self.end_progress = EndProgress::default();
         self.tail_start.forget();
         self.consumption.reset();
+        // A clock without an address could be that of the other media now.
+        self.live_handback.ours = false;
     }
 
     fn observe_playback(
@@ -3642,6 +3656,7 @@ async fn play_session(
                 let previous = out.receiver_position.map(|p| p - out.receiver_origin);
                 let mut measured_now = None;
                 let mut handback_only = None;
+                let mut without_length = None;
                 let mut terminal_reset = true;
                 if let Some(result) = position_read {
                     if position_retry_at.is_some() {
@@ -3661,6 +3676,7 @@ async fn play_session(
                                 poll.duration_error = Some("invalid_time");
                                 let relative = relative.as_secs_f64();
                                 poll.receiver_position_s = Some(out.receiver_origin + relative);
+                                without_length = Some(relative);
                                 if !terminal {
                                     // The limit of an intact reply. A time past the end
                                     // would hand the song back as finished.
@@ -3755,6 +3771,14 @@ async fn play_session(
                         age.saturating_sub(transport_observed_at.elapsed())
                     } else { age });
                 }
+                // A broken TrackDuration does not make a confirmed clock wrong.
+                let confirmed = without_length.filter(|_| mode == Mode::Live)
+                    .and_then(|relative| out.live_handback.for_ending(relative, verified, out.receiver_origin));
+                let ending = measured_now.or(confirmed);
+                if terminal && confirmed.is_some() {
+                    // It stopped where it says. What it would have reached since is no end.
+                    terminal_reset = false;
+                }
                 if suppress.load(Ordering::Acquire){continue;}
                 // Freeze on the observation, before reading position or applying
                 // the fallback clock. Keep the last credible position when a TV
@@ -3770,9 +3794,9 @@ async fn play_session(
                 end_duration.source = end_duration.source_for(out.receiver_position);
                 let mut tail_paused = false;
                 if !terminal {
-                    let settled = measured_now.filter(|_| !out.intentional_stop && !out.paused
+                    let settled = ending.filter(|_| !out.intentional_stop && !out.paused
                         && transport_observed_at >= out.seek_settles
-                        && out.last_position.is_some_and(|relative| relative > 0.0));
+                        && (confirmed.is_some() || out.last_position.is_some_and(|relative| relative > 0.0)));
                     let tail = settled.filter(|p| end_duration.in_tail(*p));
                     // Nobody can tell whether the receiver or a person did it,
                     // so it ends nothing. Its first reading is kept as evidence.
@@ -3790,7 +3814,7 @@ async fn play_session(
                 if !terminal && (out.paused || out.intentional_stop) {
                     out.end_progress = EndProgress::default();
                 } else if !terminal {
-                    out.end_progress.observe(sample.state, measured_now, Instant::now());
+                    out.end_progress.observe(sample.state, ending, Instant::now());
                 }
                 if mode == Mode::File {
                     let reopened = endpoint.take_file_reopen(out.generation);
@@ -3880,7 +3904,7 @@ async fn play_session(
                         stopped = 0;
                     }
                     if !out.intentional_stop {
-                        let reading = measured_now.filter(|_| out.last_position.is_some_and(|p| p > 0.0));
+                        let reading = measured_now.filter(|_| out.last_position.is_some_and(|p| p > 0.0)).or(confirmed);
                         if out.paused {
                             let position = with_app(|app| Ok(reading.unwrap_or(app.native().cast.position)))?;
                             out.tail_start.hold(position, out.duration, transport_observed_at);
@@ -3897,10 +3921,10 @@ async fn play_session(
                         let tail = &out.end_progress.tail;
                         // Only a missing/reset terminal clock may borrow the last measured tail.
                         // A new positive RelTime outside the window always takes precedence.
-                        let measured_tail = measured_now.or_else(|| {
+                        let measured_tail = ending.or_else(|| {
                             (terminal && terminal_reset).then(|| tail.recent(transport_observed_at)).flatten()
                         }).filter(|p| end_duration.in_tail(*p));
-                        let receiver = measured_now.or(measured_tail).or(progress.map(|sample| sample.position));
+                        let receiver = ending.or(measured_tail).or(progress.map(|sample| sample.position));
                         let fallback = (terminal && terminal_reset && out.receiver_position.is_none()
                             && out.end_progress.playing_recently(transport_observed_at)).then_some(old_position);
                         let attempt = diagnostics::EndAttempt {
@@ -7812,6 +7836,39 @@ mod tests {
     }
 
     #[test]
+    fn a_clock_without_a_length_ends_a_song_only_when_it_is_confirmed() {
+        let origin = 18.0;
+        let sent = |handback: &mut LiveHandback, seconds| {
+            handback.body_elapsed = Some(Duration::from_secs(seconds));
+        };
+        let mut handback = LiveHandback {
+            proven: true,
+            ..Default::default()
+        };
+        // Nothing sent, nobody named, and no time at all.
+        assert_eq!(handback.for_ending(25.0, true, origin), None);
+        sent(&mut handback, 25);
+        assert_eq!(handback.for_ending(0.0, true, origin), None);
+        assert_eq!(handback.for_ending(25.0, true, origin), Some(43.0));
+        // Named once is enough. A stop often drops the address.
+        assert_eq!(handback.for_ending(25.0, false, origin), Some(43.0));
+        // The clock of the stream before, which this one cannot have reached.
+        sent(&mut handback, 4);
+        assert_eq!(handback.for_ending(25.0, true, origin), None);
+        assert_eq!(handback.for_ending(7.0, true, origin), Some(25.0));
+
+        let mut unnamed = LiveHandback {
+            proven: true,
+            ..Default::default()
+        };
+        sent(&mut unnamed, 25);
+        assert_eq!(unnamed.for_ending(25.0, false, origin), None);
+        let mut constant = LiveHandback::default();
+        sent(&mut constant, 25);
+        assert_eq!(constant.for_ending(25.0, true, origin), None);
+    }
+
+    #[test]
     fn live_handback_unproven_three_resets_on_zero() {
         let start = Instant::now();
         let mut clock = LiveHandback {
@@ -8462,6 +8519,29 @@ mod tests {
                 end.at_end(now, Duration::from_secs(2), delivered),
                 Err(EndCheck::NotAtEnd)
             );
+        }
+    }
+
+    /// Why a stop that names its place is judged by that alone: in a long song
+    /// the time since the last reading reaches the end from further away.
+    #[test]
+    fn a_long_song_that_stops_seconds_before_its_end_is_not_over() {
+        let now = Instant::now();
+        let interval = Duration::from_secs(2);
+        for (length, away) in [(200.0, 6.5), (200.0, 8.0), (300.0, 7.0)] {
+            let mut end = EndPosition {
+                duration: EndDuration::select(length, None),
+                receiver: Some(length - away),
+                playing: None,
+                host_fallback: None,
+            };
+            for delivered in [false, true] {
+                let judged = end.at_end(now, interval, delivered);
+                assert_eq!(judged, Err(EndCheck::NotAtEnd));
+            }
+            end.playing = Some((length - away - 0.5, now - Duration::from_millis(2600)));
+            let judged = end.at_end(now, interval, true).unwrap();
+            assert!(judged.contains(&EndGrace::Extrapolated), "{length} {away}");
         }
     }
 
