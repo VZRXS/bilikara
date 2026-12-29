@@ -1107,6 +1107,7 @@ pub(super) fn write(
     )?;
     lease.stop = Some(context.stop.clone());
     let control = lease.control(context);
+    let permit = catalog_append::permit();
     let operation = network_operation(path, body, &cookie)?;
     let mut result = crate::gatcha_repository::execute_gatcha_controlled(
         &GatchaRepositoryRequest {
@@ -1125,6 +1126,7 @@ pub(super) fn write(
             &context.directory,
             value,
             path == "/api/gatcha/favlist",
+            permit,
             &control,
         )
     {

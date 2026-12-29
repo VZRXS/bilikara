@@ -40,6 +40,7 @@ pub use cast_session::platform_stopped as cast_platform_stopped;
 pub use native_output::background;
 mod catalog;
 mod catalog_append;
+pub(crate) mod catalog_upload;
 mod client;
 mod contributor_key;
 pub use client::{NativeJsonClient, NativeJsonReply, NativeJsonRequest};
@@ -397,6 +398,7 @@ impl Drop for NativeHost {
         self.context.network.wake(network::RefreshReason::Poll);
         network_diagnostics::configure(false);
         let _ = with_app(|app| {
+            app.native().upload.permit.store(false, Ordering::Release);
             app.notify_analysis(true);
             app.native().stats = Default::default();
             app.native().sync_reconcile = None;
@@ -557,6 +559,7 @@ fn start_observed(
     let (saved_cookie, cookie_warning, sync_mid) = login::launch_cookie(&directory, saved_cookie);
     progress.enter(Stage::PreferencesLoad);
     let saved_preferences = preferences::load(&directory, desktop)?;
+    let upload = catalog_upload::Upload::load(&directory);
     let facts = desktop::update_facts();
     let saved_announcements = crate::announcements::State::load(
         &directory,
@@ -646,6 +649,7 @@ fn start_observed(
             session.startup_warning.push(' ');
             session.startup_warning.push_str(notice);
         }
+        session.upload = upload;
         session.cache_policy = saved_preferences.cache;
         session.user_sync_base_url = saved_preferences.user_sync_base_url;
         session.ui_language = saved_preferences.language;

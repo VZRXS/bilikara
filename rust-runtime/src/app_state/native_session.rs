@@ -610,6 +610,7 @@ pub(crate) struct NativeSession {
     pub monthly_refresh_active: bool,
     pub owner_enrichment_attempts: HashMap<String, f64>,
     pub ratings: crate::native_host::ratings::RatingLedger,
+    pub upload: crate::native_host::catalog_upload::Upload,
     pub invalid_catalog_deletions: VecDeque<(String, std::time::Instant)>,
     /// Videos that this run has seen without a mark of licensed or paid content. The
     /// download asks about every other one: a saved queue, a backup, an older version.

@@ -247,6 +247,7 @@ const state = {
   playerFullscreenRevision: 0,
   playerFullscreenInteraction: null,
   presentationSettingsOpen: false,
+  uploadNoticeOpen: false,
   presentationDisplayRefreshTimer: null,
   presentationDisplayRefreshPending: false,
   presentationIdentifiersBusy: false,
@@ -5448,6 +5449,7 @@ function renderHostWorkspaceSelection({ measureNarrowLayout = true } = {}) {
   }
   globalThis.BilikaraHostLayout?.syncVisibility();
   globalThis.syncContributorSettings?.(activeWorkspace === "settings" && !narrowToolSheetClosed);
+  globalThis.BilikaraCatalogUpload?.sync({ settingsOpen: activeWorkspace === "settings" && !narrowToolSheetClosed });
   if (
     previousNarrowToolLayout
     && previousNarrowToolLayout !== nextNarrowToolLayout
@@ -6114,6 +6116,10 @@ function closeOrdinaryPopoverForEscape() {
     state.presentationSettingsOpen = false;
     syncPresentationPanelVisibility();
     elements.presentationSettingsToggle?.focus({ preventScroll: true });
+    return true;
+  }
+  if (state.uploadNoticeOpen) {
+    window.BilikaraCatalogUpload.setOpen(false, { restoreFocus: true });
     return true;
   }
   if (elements.catalogAdvancedMenu?.open) {
@@ -11852,6 +11858,11 @@ function setRemoteQrPinned(pinned, { dismissTransient = false } = {}) {
   }
 }
 
+function dismissRemoteQrPreview() {
+  elements.remoteMiniControl?.classList.add("is-qr-dismissed");
+  syncRemoteQrPreviewLayer();
+}
+
 function syncRemoteQrPreviewLayer() {
   const popup = elements.remoteMiniPopover;
   const control = elements.remoteMiniControl;
@@ -11864,6 +11875,10 @@ function syncRemoteQrPreviewLayer() {
     && control.matches(":hover, :focus-within");
   const sequence = popup.__bilikaraPreviewSequence = (popup.__bilikaraPreviewSequence || 0) + 1;
   if (preview) {
+    // It would cover the opened upload notice; the later of the two stays.
+    window.BilikaraCatalogUpload?.setOpen(false, {
+      restoreFocus: Boolean(document.activeElement?.closest("#catalog-upload-notice-panel")),
+    });
     popup.setAttribute("popover", "manual");
     if (!popup.matches(":popover-open")) popup.showPopover();
   } else {
@@ -11981,6 +11996,8 @@ function compactTopControlPopoverEntries() {
     [elements.remoteMiniTrigger, elements.remoteMiniPopover],
     [elements.presentationSettingsToggle, elements.presentationSettingsPanel],
     [elements.cacheSettingsToggle, elements.cachePanel],
+    // Its line may sit in the caption row: open below the whole toolbar.
+    [document.getElementById("catalog-upload-notice-more"), document.getElementById("catalog-upload-notice-panel"), elements.topbar],
   ];
 }
 
@@ -11990,7 +12007,7 @@ function syncTopControlPopoverPositions() {
   const leftInset = 12 + (parseFloat(rootStyle.getPropertyValue("--ios-safe-left")) || 0);
   const rightInset = 12 + (parseFloat(rootStyle.getPropertyValue("--ios-safe-right")) || 0);
   const popupGap = 8;
-  compactTopControlPopoverEntries().forEach(([trigger, popup]) => {
+  compactTopControlPopoverEntries().forEach(([trigger, popup, above = trigger]) => {
     if (!trigger || !popup) {
       return;
     }
@@ -12016,7 +12033,7 @@ function syncTopControlPopoverPositions() {
     );
     popup.style.left = `${Math.round(left)}px`;
     popup.style.right = "auto";
-    const top = Math.round(triggerRect.bottom + popupGap) + "px";
+    const top = Math.round(above.getBoundingClientRect().bottom + popupGap) + "px";
     popup.style.top = top;
     popup.style.setProperty("--top-control-y", top);
   });
@@ -12090,6 +12107,10 @@ function resetContextualTooltipPosition(info) {
 // The monitoring loop keeps sampling. Only its optional annotation yields
 // to a primary layer. Embedded My settings and the inline tray are page content.
 function networkDetailBlocked() {
+  return state.uploadNoticeOpen || primaryLayerOpen();
+}
+
+function primaryLayerOpen() {
   return state.remoteQrPinned || state.playerFullscreenRemotePinned || state.presentationSettingsOpen
     || (state.cacheSettingsOpen && !elements.cachePanel.closest("#android-settings-slot"))
     || (state.stageControlTrayOpen && !stageControlsAreInline())
@@ -13575,6 +13596,7 @@ function acceptHostStateSnapshot(snapshot) {
   state.data = snapshot;
   globalThis.BilikaraUserSync?.followStats();
   globalThis.BilikaraNetworkDiagnostics?.sync(snapshot.network_diagnostics_enabled);
+  globalThis.BilikaraCatalogUpload?.sync({ available: Boolean(snapshot.capabilities?.native_host) });
   const network = snapshot.network;
   if (Number.isSafeInteger(network?.generation)) {
     globalThis.BilikaraInternetRemoteHost?.syncNetworkGeneration(network.generation);

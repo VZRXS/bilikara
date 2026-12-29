@@ -363,9 +363,22 @@ A performance counts once even when nobody rates it: LAN Remotes send five stars
 songs later. The Host takes the first, under the name of the song's requester, and none when anybody
 rated the song by hand.
 
-Each committed explicit request of a Bilibili song may enqueue its public metadata for the Catalog.
-A full queue or a failed delivery does not undo the request. Login, startup and library import never
-publish in bulk.
+When a Bilibili song request succeeds, the native Host can immediately queue its public
+metadata for the Catalog. Adding an uploader or a favorite folder can contribute all the
+entries fetched. A full queue or a failed delivery does not undo the local operation.
+
+The Host shows a one-time toolbar notice and offers a default-on switch in Settings. Turning
+uploads off cancels unsent song and source contributions and prevents automatic removal of
+missing videos (provider code -404). Requests already sent may finish. Turning uploads back
+on does not replay skipped work, including source pulls still in the queue. If new favorite
+folders from the same uploader join a pending local-only batch after uploads resume, the
+whole batch stays local. Catalog browsing, ratings, account sync and administrator actions
+are independent of the switch.
+
+The Host stores the switch and notice receipt in `catalog-upload.json` beside the unchanged
+checkpoint. A missing file means uploads are on. An unreadable or invalid file turns them
+off. If saving fails, turning uploads off still takes effect for this run. The Host warns
+that the next start will use the setting on disk. Turning uploads on requires a successful save.
 
 Administrator operations need the local Host identity and the administrator secret; LAN and Internet
 Remotes cannot call them, even with the secret. The `catalog_write` and `maintenance` capabilities

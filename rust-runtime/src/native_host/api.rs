@@ -80,6 +80,12 @@ pub(super) fn dispatch(
             )?))
         };
     }
+    if path == "/api/catalog/upload" {
+        return with_app(|app| {
+            app.native_authorize(identity, true)?;
+            catalog_upload::route(app.native(), &context.directory, method, &body)
+        });
+    }
     if path == "/api/catalog/contributor-key" {
         return with_app(|app| {
             app.native_authorize(identity, true)?;
@@ -341,7 +347,7 @@ pub(super) fn dispatch(
     }
     if path == "/api/playlist/add" {
         let url = text(&body, "url")?;
-        let (cookie, session_generation, requester, requester_user_id, default_audio_track) =
+        let (cookie, session_generation, requester, requester_user_id, default_audio_track, permit) =
             with_app(|app| {
                 let requester =
                     app.native_requester(identity, body["requester_name"].as_str().unwrap_or(""))?;
@@ -367,6 +373,7 @@ pub(super) fn dispatch(
                     requester,
                     user.id.clone(),
                     snapshot.player_settings.default_audio_track,
+                    app.native().upload.permit.clone(),
                 ))
             })?;
         let mut request: NativeVideoRequest = serde_json::from_value(json!({
@@ -378,7 +385,7 @@ pub(super) fn dispatch(
         request.default_audio_track = default_audio_track;
         let item = fetch_native_video(&request, &cookie).map_err(|error| {
             if let Some(bvid) = &error.missing_bvid {
-                catalog::delete_invalid(bvid);
+                catalog::delete_invalid(bvid, &permit);
             }
             video_error(error)
         })?;
@@ -430,7 +437,7 @@ pub(super) fn dispatch(
                 catalog_append::accepted_item(app, &item.id)?,
             ))
         })?;
-        catalog_append::enqueue(&context.directory, &accepted_item);
+        catalog_append::enqueue(&context.directory, &accepted_item, permit);
         return Ok(snapshot);
     }
     if path == "/api/cache/audio" {

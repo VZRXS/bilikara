@@ -15,7 +15,17 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::Instant;
 
 pub(super) fn completion(directory: &Path) -> crate::gatcha_refresh::CatalogCompletion {
+    completion_for(directory, permit())
+}
+pub(super) fn permit() -> Arc<AtomicBool> {
+    with_app(|app| Ok(app.native().upload.permit.clone())).unwrap_or_default()
+}
+fn completion_for(
+    directory: &Path,
+    permit: Arc<AtomicBool>,
+) -> crate::gatcha_refresh::CatalogCompletion {
     crate::gatcha_refresh::CatalogCompletion {
+        permit: Some(permit),
         authorization: super::contributor_key::authorization(directory),
         base_url: crate::shared_catalog::CatalogRequest::for_host().base_url,
         user_agent: crate::native_video::USER_AGENT.into(),
@@ -29,16 +39,17 @@ pub(super) fn source_result(
     directory: &Path,
     value: &mut Value,
     favorite: bool,
+    permit: Arc<AtomicBool>,
     control: &RefreshControl,
 ) -> Result<(), GatchaRepositoryError> {
     let entries = value.as_object_mut().and_then(|v| v.remove("entries"));
     let Some(Value::Array(entries)) = entries else {
         return control.check();
     };
-    if entries.is_empty() {
+    if entries.is_empty() || !permit.load(Ordering::Acquire) {
         return control.check();
     }
-    let config = completion(directory);
+    let config = completion_for(directory, permit);
     finish_source(
         value,
         control,
@@ -51,6 +62,7 @@ pub(super) fn source_result(
                 user_agent: config.user_agent,
                 timeout_ms: config.timeout_ms,
                 operation: CloudflareOperation::EnqueueAppend {
+                    permit: config.permit,
                     entries,
                     authorization: config.authorization,
                 },
@@ -99,17 +111,22 @@ fn finish_source(
     Ok(())
 }
 
-fn request(directory: &Path, item: &PlaylistItem) -> Option<CloudflareServiceRequest> {
-    if !item.media_source.is_bilibili() {
+fn request(
+    directory: &Path,
+    item: &PlaylistItem,
+    permit: Arc<AtomicBool>,
+) -> Option<CloudflareServiceRequest> {
+    if !permit.load(Ordering::Acquire) || !item.media_source.is_bilibili() {
         return None;
     }
-    let config = completion(directory);
+    let config = completion_for(directory, permit);
     Some(CloudflareServiceRequest {
         schema_version: 1,
         base_url: config.base_url,
         user_agent: config.user_agent,
         timeout_ms: config.timeout_ms,
         operation: CloudflareOperation::EnqueueAppend {
+            permit: config.permit,
             authorization: config.authorization,
             entries: vec![json!({
                 "mid":if item.owner_mid == 0 {String::new()} else {item.owner_mid.to_string()}, "bvid":item.bvid,
@@ -136,8 +153,8 @@ pub(super) fn accepted_item(
         .ok_or_else(|| ApiError::new(500, "accepted_item_missing", "无法读取已点歌曲"))
 }
 
-pub(super) fn enqueue(directory: &Path, item: &PlaylistItem) {
-    let Some(request) = request(directory, item) else {
+pub(super) fn enqueue(directory: &Path, item: &PlaylistItem, permit: Arc<AtomicBool>) {
+    let Some(request) = request(directory, item, permit) else {
         return;
     };
     // The service normalizes entries and writes through the same /batch-add API.
@@ -247,10 +264,10 @@ mod tests {
             video_id: "YE7VzlLtp-4".into(),
         };
         assert!(
-            request(&directory, &youtube).is_none(),
+            request(&directory, &youtube, Arc::new(AtomicBool::new(true))).is_none(),
             "YouTube must not even construct a D1 append request"
         );
-        let request = request(&directory, &item).unwrap();
+        let request = request(&directory, &item, Arc::new(AtomicBool::new(true))).unwrap();
         assert_eq!(request.base_url, "https://api.kevinx96.icu");
         let CloudflareOperation::EnqueueAppend { entries, .. } = request.operation else {
             panic!()

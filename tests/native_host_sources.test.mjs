@@ -519,6 +519,60 @@ test('real cookie/append/review/cooldown/public Remote source flows preserve ind
   } finally { if (host) await host.close(); await provider.close(); rmSync(home, { recursive: true, force: true }); }
 });
 
+for (const [holdSource, scenario] of [
+  [true, 'a source queued while off stays local when run after opt-in'],
+  [false, 'a queued append revoked before the worker drains it stays local'],
+]) {
+  test(`catalog upload: ${scenario}`, { skip: process.platform !== 'linux' ? 'local TLS trust fixture requires native Linux' : false, timeout: 60000 }, async () => {
+    const { home, data } = seed(), gate = Promise.withResolvers();
+    let host, held = false;
+    const bv = uid => `BVTEST000${uid}`;
+    const provider = await videoFixture(async target => {
+      const url = new URL(target, 'https://api.bilibili.com'), uid = url.searchParams.get('mid');
+      if (url.pathname.endsWith('/nav')) return nav;
+      if (url.pathname.endsWith('/acc/info')) return { code: 0, data: { mid: Number(uid), name: `UP ${uid}`, face: '' } };
+      if (url.pathname.endsWith('/arc/search')) {
+        if (holdSource && uid === '111') { held = true; await gate.promise; }
+        return { code: 0, data: { list: { vlist: [{ bvid: bv(uid), title: `karaoke ${uid}`, author: `UP ${uid}`, length: '1:30' }] } } };
+      }
+      return { code: 0, data: {} };
+    }, undefined, async (request, body) => {
+      if (!holdSource && request.url.endsWith('/batch-add') && body.records[0].bvid === bv('111')) {
+        held = true;
+        await gate.promise;
+      }
+      return { data: { success: true, added: 1 } };
+    });
+    const received = () => provider.posts.flatMap(([, body]) => (body.records || []).map(row => row.bvid));
+    try {
+      host = await RunningHost.start(executable, home, ['--headless', '--port', '0', '--data-dir', data, '--static-dir', path.join(root, 'static')], { ...isolatedEnvironment(home), ...provider.environment, BILIKARA_CF_API_URL: provider.base });
+      await host.api('/api/config/cookie', { sessdata: 'fixture', bili_jct: 'fixture' });
+      await idle(host);
+      const add = uid => host.api('/api/gatcha/uids/add', { uid, queue: holdSource });
+      await add('111');
+      await waitFor(() => held, 'first source or append did not reach the barrier');
+      if (holdSource) {
+        await host.api('/api/catalog/upload', { enabled: false });
+        await add('222');
+        assert.deepEqual((await host.api('/api/state')).gatcha.source_queue.pending.map(job => job.uid), ['222']);
+      } else {
+        // Direct UID imports return after handing the candidates to the busy append worker.
+        await add('222');
+        await host.api('/api/catalog/upload', { enabled: false });
+      }
+      await host.api('/api/catalog/upload', { enabled: true });
+      await add('333');
+      gate.resolve();
+      const final = await idle(host);
+      assert.deepEqual(final.gatcha.source_queue.failed, []);
+      assert.equal((await host.api('/api/gatcha/browse?uid=222')).items[0].bvid, bv('222'));
+      // The last append passes through the same FIFO worker, so no sleep is needed.
+      await waitFor(() => received().includes(bv('333')), 'new source did not contribute after opt-in');
+      assert.deepEqual(received(), holdSource ? [bv('333')] : [bv('111'), bv('333')]);
+    } finally { gate.resolve(); if (host) await host.close(); await provider.close(); rmSync(home, { recursive: true, force: true }); }
+  });
+}
+
 test('busy manual/public additions deduplicate, preserve queue titles/order and continue after retries fail', { skip: process.platform !== 'linux' ? 'local TLS trust fixture requires native Linux' : false, timeout: 60000 }, async () => {
   const { home, data } = seed(), fetched = []; let entered = false, release; const barrier = new Promise(resolve => { release = resolve; });
   const provider = await videoFixture(async target => {
