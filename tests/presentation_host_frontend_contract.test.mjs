@@ -1391,12 +1391,22 @@ const busy = {
   disabled: button.disabled,
   ariaBusy: button.attributes.get("aria-busy") || null,
 };
-process.stdout.write(JSON.stringify({ unavailable, busy }));
+const icon = (cast, recovery = null) => { state.data = { media_output: { target: "local", status: "error", recovery }, cast }; return castOutputState(); };
+const icons = [
+  icon({ phase: "recovering", connected: false, auto_reconnect: { attempt: 1, limit: 3 } }),
+  icon({ phase: "waiting_network", connected: false, auto_reconnect: null }),
+  icon({ phase: "recovering", connected: true, auto_reconnect: null }),
+  icon({ phase: "recovering", connected: false, auto_reconnect: null }, { id: 1, phase: "recovering" }),
+  icon({ phase: "recovering", connected: false, auto_reconnect: null }),
+];
+process.stdout.write(JSON.stringify({ unavailable, busy, icons }));
 `);
 result = (await this.run_node(script));
 assert.deepEqual(result["unavailable"], {["disabled"]: true, ["ariaChecked"]: "false", ["ariaBusy"]: null, ["status"]: "display.presentationNoExternalDisplay", ["tone"]: ""});
 assert.deepEqual(result["busy"]["disabled"], true);
 assert.deepEqual(result["busy"]["ariaBusy"], "true");
+// A retry while waiting for the network is on its way; a cast that ended is not.
+assert.deepEqual(result["icons"], ["connecting", "connecting", "connecting", "connecting", "off"]);
 assert.ok(contains(`.presentation-output-switch:disabled {
   opacity: 0.52;
   cursor: not-allowed;`, styles));

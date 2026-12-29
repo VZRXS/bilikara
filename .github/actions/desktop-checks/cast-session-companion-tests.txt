@@ -21,6 +21,8 @@ native_host::cast_session::tests::android_output::android_purek_output_retains_r
 native_host::cast_session::tests::background::a_locked_phone_sings_on_and_hands_the_song_back
 native_host::cast_session::tests::background::lock_screen_relocked_during_the_return_goes_on_playing
 native_host::cast_session::tests::background::lock_screen_relocked_during_the_return_stays_paused
+native_host::cast_session::tests::ended_on_host::l2_the_host_goes_on_after_a_lost_show
+native_host::cast_session::tests::ended_on_host::the_host_goes_on_after_a_lost_receiver
 native_host::cast_session::tests::endpoint::a_receiver_that_refuses_files_keeps_its_connection
 native_host::cast_session::tests::endpoint::bind_failures_exhaust_retries_and_wait_for_network
 native_host::cast_session::tests::endpoint::clockless_file_loss_keeps_playing_progress
@@ -256,6 +258,11 @@ native_host::cast_session::tests::show_state::l2_output_on_accepts_controls_agai
 native_host::cast_session::tests::show_state::l2_stream_does_not_wait_for_a_commit
 native_host::cast_session::tests::song_change_cancels_a_complete_render_before_its_uri_is_sent
 native_host::cast_session::tests::song_change_cancels_a_keyframe_cut_copy
+native_host::cast_session::tests::stays_stopped::a_receiver_that_answers_when_the_time_is_up_is_waited_for
+native_host::cast_session::tests::stays_stopped::a_receiver_that_plays_again_keeps_the_cast
+native_host::cast_session::tests::stays_stopped::a_slow_receiver_is_waited_for
+native_host::cast_session::tests::stays_stopped::a_stopped_receiver_ends_a_cast_of_pure_media
+native_host::cast_session::tests::stays_stopped::l2_a_stopped_receiver_ends_the_show
 native_host::cast_session::tests::tail_reading_receiver_resumes_a_dsp_restart_from_a_complete_render
 native_host::cast_session::tests::tail_start::a_live_seek_near_the_end
 native_host::cast_session::tests::tail_start::a_receiver_that_begins_late_after_a_seek

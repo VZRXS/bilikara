@@ -104,12 +104,16 @@ await Promise.all([
   handleLocalPlaybackEnded("manual-next"),
 ]);
 await requestNextTrack();
-console.log(JSON.stringify({
+const seen = {
   apiCalls, heldBeforeResponse, renders,
   inFlight: state.localAdvanceInFlight,
   holdItem: state.manualTransitionHoldItemId,
   shouldPlay: state.localShouldBePlaying, nextPayload,
-}));
+};
+// What a person presses never says that the song is over.
+Object.assign(state, {localAdvanceInFlight: false, data: {...state.data, playback_generation: 9}});
+await handleLocalPlaybackEnded("manual-next");
+console.log(JSON.stringify({...seen, pressedPayload: nextPayload}));
 `)));
 assert.deepEqual(result["apiCalls"], 1);
 assert.ok(hasContent(result["heldBeforeResponse"]));
@@ -117,7 +121,8 @@ assert.deepEqual(result["renders"], 1);
 assert.ok(hasContent(result["inFlight"]));
 assert.deepEqual(result["holdItem"], "next");
 assert.ok(!hasContent(result["shouldPlay"]));
-assert.deepEqual(result["nextPayload"], {["playback_generation"]: 9, expected_queue_version: null});
+assert.deepEqual(result["nextPayload"], {["playback_generation"]: 9, expected_queue_version: null, ended: true});
+assert.deepEqual(result["pressedPayload"], {["playback_generation"]: 9, expected_queue_version: null});
 },
 async test_manual_next_zero_delay_mutates_once_without_hold() {
 let advance_functions, hold_functions, result;

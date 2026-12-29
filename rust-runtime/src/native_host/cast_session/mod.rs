@@ -98,6 +98,12 @@ pub(crate) struct Reconnect {
     was_paused: bool,
     replay: Replay,
     attempt: usize,
+    /// The last attempt that ended by itself found a receiver that answered
+    /// and stayed stopped.
+    stopped: bool,
+    /// What the running attempt last read of its receiver was not that it is
+    /// stopped or without media.
+    alive: bool,
     deadline: std::time::Instant,
     wait: Option<WaitNetwork>,
 }
@@ -1069,6 +1075,13 @@ impl State {
     #[cfg(any(target_os = "ios", test))]
     pub(crate) fn in_network_wait(&self) -> bool {
         self.reconnect.as_ref().is_some_and(|r| r.wait.is_some())
+    }
+
+    /// Whether the Host itself plays this song while its receiver is lost.
+    /// Its end is then the end of the song, not a control for the receiver.
+    pub(crate) fn plays_on_host(&self, generation: u64) -> bool {
+        !self.owns_playback
+            && (self.reconnect.as_ref()).is_some_and(|retry| retry.generation == generation)
     }
 
     pub(crate) fn prefer_local_playback(&mut self) {

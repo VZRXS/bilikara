@@ -535,6 +535,23 @@ fn reconnect_current(app: &mut crate::app_state::AppState, r: &Reconnect) -> boo
         && !app.native().cast.self_test.running
 }
 
+/// What the running attempt last read of its receiver, if anything. One that
+/// opens the song is slow, and one that plays or pauses it is not stopped
+/// either: they are waited for, also when the time for all retries is over in
+/// the middle of this one.
+pub(super) fn attempt_saw(id: u64, last: Option<TransportState>) {
+    let Some(last) = last else { return };
+    let _ = with_app(|app| {
+        let state = &mut app.native().cast;
+        if state.operation == id
+            && let Some(retry) = &mut state.reconnect
+        {
+            retry.alive = !matches!(last, TransportState::Stopped | TransportState::NoMedia);
+        }
+        Ok(())
+    });
+}
+
 // A late GET for the same URI proves delivery, even across a retransmission.
 // A receiver that can report transport must also leave STOPPED before we
 // retire the recovery budget. An unsupported monitor keeps its normal fallback.
@@ -551,7 +568,7 @@ async fn confirm_reconnected_transport(
     })? {
         return Ok(None);
     }
-    let mut saw_transport = false;
+    let mut last = None;
     let mut pending = None;
     let observe = async {
         loop {
@@ -571,12 +588,13 @@ async fn confirm_reconnected_transport(
             poll.elapsed_ms = started.elapsed().as_millis() as u64;
             trace.transport_poll(poll);
             trace.record_operation(Some(connection), Some(output), &op);
+            last = op.result.as_ref().ok().copied().or(last);
             match op.result {
                 Ok(
                     TransportState::Stopped
                     | TransportState::NoMedia
                     | TransportState::Transitioning,
-                ) => saw_transport = true,
+                ) => {}
                 Err(e) if e.is_network() => return Err(error("cast_receiver_unreachable")),
                 Err(e) if e.is_cancelled() => return Err(error("cancelled")),
                 Ok(TransportState::Playing) => return Ok(Some(at)),
@@ -587,21 +605,22 @@ async fn confirm_reconnected_transport(
     };
     let observed = tokio::select! {
         biased;
-        _ = cancel.cancelled() => return Err(error("cancelled")),
+        _ = cancel.cancelled() => Ok(Err(error("cancelled"))),
         result = tokio::time::timeout(RECOVERY_WINDOW, observe) => result,
     };
+    attempt_saw(id, last);
     observed.unwrap_or_else(|_| {
         if let Some(started) = pending {
             let mut poll = transport_read(output, None, None, true, false, false);
             poll.elapsed_ms = started.elapsed().as_millis() as u64;
             trace.transport_poll(poll);
         }
-        trace.end_mechanism(if saw_transport {
+        trace.end_mechanism(if last.is_some() {
             EndMechanism::TransportStopped
         } else {
             EndMechanism::ReceiverSilent
         });
-        Err(error(if saw_transport {
+        Err(error(if last.is_some() {
             "cast_transport_stopped"
         } else {
             "cast_receiver_unreachable"
@@ -943,6 +962,7 @@ fn restore_with_output(
         let local_output_active = app.native().local_output.controller.owns_playback;
         let network_generation = app.native().network.generation();
         let lan_available = app.native().network.lan_available();
+        let offline = network_generation != 0 && !lan_available;
         let app_version = app.native().installed_app_version();
         let state = &mut app.native().cast;
         if state.operation == id {
@@ -952,7 +972,8 @@ fn restore_with_output(
             clear_file_delivery(state);
         }
         let replay = std::mem::take(&mut state.replay);
-        let mut hand_back = state.owns_playback || state.resume.is_some();
+        let had_song = state.owns_playback;
+        let mut hand_back = had_song || state.resume.is_some();
         let mut failure = failure;
         // A restart-surviving summary for the diagnostics export (session_ends).
         let mut persisted: Option<(session_ends::Event, String)> = None;
@@ -1014,6 +1035,8 @@ fn restore_with_output(
                         _ => 0,
                     },
                     replay,
+                    stopped: false,
+                    alive: false,
                     wait: None,
                     deadline: Instant::now() + Duration::from_secs(30),
                 });
@@ -1060,6 +1083,14 @@ fn restore_with_output(
                     let timeout = now >= r.deadline;
                     let transient =
                         transient || (failure.as_deref() == Some("cancelled") && timeout);
+                    // An attempt that the time limit cut off leaves the word to
+                    // the one before it, unless its receiver was alive. The
+                    // first loss is no attempt; one after an end that was
+                    // played again is.
+                    let alive = std::mem::take(&mut r.alive);
+                    if r.attempt > 0 && (alive || failure.as_deref() != Some("cancelled")) {
+                        r.stopped = failure.as_deref() == Some("cast_transport_stopped") && !alive;
+                    }
                     if r.wait.is_some() && timeout {
                         failure = Some("cast_network_wait_expired".into());
                         persisted = Some((
@@ -1077,6 +1108,16 @@ fn restore_with_output(
                         state.reconnect = Some(r);
                         state.pending = Some(Request::Reconnect);
                         state.cancel = CancellationToken::new();
+                    } else if transient && r.wait.is_none() && r.stopped && !offline {
+                        // The receiver answered to the last and stayed stopped:
+                        // this is no network to wait for. The Host plays on; only
+                        // a show takes the song before its receiver plays.
+                        failure = Some("cast_transport_stopped".into());
+                        hand_back = had_song;
+                        if had_song {
+                            state.position = r.local_progress.unwrap_or(r.position);
+                            state.clear_published_resume();
+                        }
                     } else if transient {
                         let lease = output
                             .or_else(|| state.held_output.take())
@@ -5846,7 +5887,7 @@ pub(super) fn seek_applied(at: f64, offset: f64, played: f64) -> bool {
 async fn seek_started_file(
     client: &ControlClient,
     track: &mut Track,
-    (trace, connection, output_id): (&SessionTrace, u64, u64),
+    (id, trace, connection, output_id): (u64, &SessionTrace, u64, u64),
     (endpoint, generation): (&CastEndpoint, u64),
     offset: f64,
     sought: &mut Option<Instant>,
@@ -5862,16 +5903,23 @@ async fn seek_started_file(
         }
     };
     let playing_by = Instant::now() + PLAYING_WAIT;
+    let mut last = None;
     loop {
         let op = soap(client.get_transport_info(cancel)).await;
         trace.record_operation(Some(connection), Some(output_id), &op);
-        if matches!(op.result, Ok(TransportState::Playing)) {
+        last = op.result.ok().or(last);
+        if last == Some(TransportState::Playing) {
+            attempt_saw(id, last);
             break;
         }
         if Instant::now() >= playing_by {
+            attempt_saw(id, last);
             return Ok((SeekOutcome::NotPlaying, 0));
         }
-        pause(Duration::from_millis(250)).await?;
+        if let Err(cancelled) = pause(Duration::from_millis(250)).await {
+            attempt_saw(id, last);
+            return Err(cancelled);
+        }
     }
     let mut attempts = 0u8;
     loop {
@@ -6524,7 +6572,7 @@ async fn start_output_once(
         match seek_started_file(
             client,
             &mut track,
-            (trace, connection, output_id),
+            (id, trace, connection, output_id),
             (endpoint, generation),
             target - file_origin,
             &mut sought,
