@@ -256,6 +256,7 @@ native_host::cast_session::tests::show_control::a_receiver_that_is_left_during_a
 native_host::cast_session::tests::show_control::a_receiver_that_stands_still_survives_a_lost_network
 native_host::cast_session::tests::show_control::a_refused_pause_is_drawn_and_learned
 native_host::cast_session::tests::show_control::a_seek_begins_at_its_target_under_a_new_address
+native_host::cast_session::tests::show_control::a_song_that_arrives_late_follows_its_waiting_screen
 native_host::cast_session::tests::show_control::a_song_that_passes_stays_and_the_next_one_begins_without_its_screen
 native_host::cast_session::tests::show_control::an_address_that_nobody_fetches_goes_back_to_the_host_and_is_remembered
 native_host::cast_session::tests::show_control::an_empty_queue_has_its_screen_again_as_soon_as_the_app_is_back
@@ -308,4 +309,5 @@ native_host::cast_session::tests::tail_wait::a_slow_receiver_that_stops_between_
 native_host::cast_session::tests::tail_wait::a_start_near_the_end_that_loads_for_long
 native_host::cast_session::tests::tail_wait::a_stop_between_two_questions_without_a_length
 native_host::cast_session::tests::tail_wait::a_stop_in_the_middle_is_no_end
+native_host::cast_session::tests::tail_wait::another_app_between_two_answers_ends_no_song
 native_host::cast_session::tests::tail_wait::other_orders_of_the_answers_at_the_end

@@ -256,7 +256,7 @@ for (const engine of [chromium, webkit]) test(`${engine.name()}: playback surviv
       state.hostPlaybackSession = session; commitNativeHostPlaybackReady(session); return played; };
     out.ready = [ready(false), ready(true)];
 
-    // A connection that drops twice is asked again; a refusal is not.
+    // A connection that drops twice is asked again; a refusal is not. A song that an output holds is not given up.
     const later = window.setTimeout; window.setTimeout = (run, wait) => later(run, wait > 500 ? 1 : wait);
     const claim = async replies => { let asked = 0, loaded = 0, failed = 0;
       apiPost = async () => { const reply = replies[Math.min(asked++, replies.length - 1)]; if (reply instanceof Error) throw reply; return reply; };
@@ -265,7 +265,8 @@ for (const engine of [chromium, webkit]) test(`${engine.name()}: playback surviv
       state.hostPlaybackSession = session; beginHostPlaybackSessionOwnershipClaim(session);
       await new Promise(resolve => later(resolve, 80)); retireHostPlaybackSession = retire; return [asked, loaded, failed]; };
     out.claim = {lost: await claim([new TypeError('x'), new TypeError('x'), {claimed: true}]), gone: await claim([new TypeError('x')]),
-      refused: await claim([Object.assign(new Error('x'), {status: 409})]), taken: await claim([{claimed: false}])};
+      refused: await claim([Object.assign(new Error('x'), {status: 409})]), taken: await claim([{claimed: false}]),
+      output: await claim([{claimed: false, output: true}])};
     window.setTimeout = later;
 
     // The song stayed because Next failed: its next end advances again.
@@ -286,7 +287,7 @@ for (const engine of [chromium, webkit]) test(`${engine.name()}: playback surviv
     splitPlaybackPairCanStartAutomatically = isActiveSplitPlayer = () => true; commitHostPlaybackSessionReadyPaused(late, late.video, late.audio, {applyIntent: false});
     return out;
   });
-  assert.deepEqual(seen, {ready: [1, 0], claim: {lost: [3, 1, 0], gone: [3, 0, 1], refused: [1, 0, 1], taken: [1, 0, 1]}, end: [false, true],
+  assert.deepEqual(seen, {ready: [1, 0], claim: {lost: [3, 1, 0], gone: [3, 0, 1], refused: [1, 0, 1], taken: [1, 0, 1], output: [1, 0, 0]}, end: [false, true],
     switched: [[12, false], [60, true]], late: true});
 });
 

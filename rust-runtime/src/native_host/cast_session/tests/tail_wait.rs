@@ -49,7 +49,7 @@ fn play_until(song: &Song, mode: &str, left: f64) {
     });
 }
 
-fn attempts() -> Vec<Value> {
+pub(super) fn attempts() -> Vec<Value> {
     recent_outputs()
         .iter()
         .flat_map(|o| o["end_attempts"].as_array().cloned().unwrap_or_default())
@@ -79,7 +79,8 @@ fn a_receiver_that_waits_for_ever_at_the_end() {
         let starts = song.starts();
         play_until(&song, mode, 0.0);
         song.until(3.0, |_| song.tv(|tv| tv.state == "TRANSITIONING"));
-        let from = Instant::now();
+        // When it began, not when this thread saw it.
+        let from = song.tv(|tv| tv.waiting).unwrap();
         // The Host can have sent the last of a live stream a little later.
         song.until(STILL + 9.0, |s| s["current_item"]["id"] == "song-two");
         let waited = from.elapsed().as_secs_f64();
@@ -381,6 +382,34 @@ fn other_orders_of_the_answers_at_the_end() {
             assert_eq!(song.host.snapshot()["current_item"]["id"], "song-two");
             thread::sleep(Duration::from_millis(50));
         }
+    }
+}
+
+/// Its two answers belong to two apps. The end of the other one is no end of
+/// the song, however near that was.
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real transport polling"]
+fn another_app_between_two_answers_ends_no_song() {
+    let _serial = serial();
+    for mode in ["live", "file"] {
+        let song = song(mode, false);
+        song.tv(|tv| {
+            tv.stops_between_reads = true;
+            tv.taken_between = true;
+        });
+        if mode == "file" {
+            song.play_until(4.0);
+        }
+        song.until(END + 10.0, |_| song.tv(|tv| tv.state == "STOPPED"));
+        song.until(12.0, |s| {
+            assert_eq!(s["current_item"]["id"], "song-one");
+            s["cast"]["phase"] == "recovering"
+        });
+        assert!(
+            attempts()
+                .iter()
+                .all(|attempt| attempt["accepted"] == false)
+        );
     }
 }
 

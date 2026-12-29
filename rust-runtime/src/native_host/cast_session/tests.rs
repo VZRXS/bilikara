@@ -532,6 +532,8 @@ mod tail_start;
 #[path = "tests/tail_wait.rs"]
 mod tail_wait;
 
+const OTHER_APP: &str = "http://fixture.invalid/another-app";
+
 /// Media that plays in real time and stops at its end.
 struct Media {
     end: f64,
@@ -549,7 +551,7 @@ impl ReceiverState {
         let Some(media) = &mut self.media else {
             return;
         };
-        if playing && !self.loading.load(Ordering::Acquire) {
+        if playing && !self.stalled && !self.loading.load(Ordering::Acquire) {
             media.position += now.duration_since(media.at).as_secs_f64();
         }
         media.at = now;
@@ -581,6 +583,9 @@ impl ReceiverState {
                 0.0
             };
             self.over_after.get_or_insert(self.actions.len());
+            if self.taken_between {
+                self.track_uri = Some(OTHER_APP.into());
+            }
             self.state = "STOPPED";
         }
         self.position = media.position as u64;
@@ -596,6 +601,8 @@ struct ReceiverState {
     /// It stops after it named its state and before it is asked for the
     /// position, which is zero by then.
     stops_between_reads: bool,
+    /// Another app took it over at that moment and ends right after.
+    taken_between: bool,
     /// It stops with its clock still at the end.
     keeps_time_at_end: bool,
     /// The first question for its state after that gets no answer: "error",
@@ -649,6 +656,10 @@ struct ReceiverState {
     no_pull: bool,
     skip_pulls: usize,
     next_pull_delay: Duration,
+    /// The next one begins to read only when this is let go.
+    next_pull_gate: Option<std::sync::mpsc::Receiver<()>>,
+    /// It says that it plays, and its picture stands still.
+    stalled: bool,
     stop_reply_delay: Duration,
     set_reply_delay: Duration,
     // Keep answering PLAYING even after the first body reader leaves.
@@ -771,6 +782,7 @@ impl Receiver {
             waits_at_end: None,
             waiting: None,
             stops_between_reads: false,
+            taken_between: false,
             keeps_time_at_end: false,
             fails_when_over: None,
             over_after: None,
@@ -804,6 +816,8 @@ impl Receiver {
             no_pull: false,
             skip_pulls: 0,
             next_pull_delay: Duration::ZERO,
+            next_pull_gate: None,
+            stalled: false,
             stop_reply_delay: Duration::ZERO,
             set_reply_delay: Duration::ZERO,
             cut_pull: false,
@@ -1107,6 +1121,7 @@ impl Receiver {
                                         let client = client.clone();
                                         let shared = shared.clone();
                                         let delay = std::mem::take(&mut state.next_pull_delay);
+                                        let gate = state.next_pull_gate.take();
                                         let synchronize = state.synchronize_pulls;
                                         let (ready, received) = std::sync::mpsc::channel();
                                         let (release, read) = std::sync::mpsc::channel();
@@ -1114,6 +1129,9 @@ impl Receiver {
                                         let prefix = state.cut_pull && state.file_uri;
                                         let stopping_read = stopping.clone();
                                         pulls.push(thread::spawn(move || {
+                                            if let Some(gate) = gate {
+                                                let _ = gate.recv_timeout(Duration::from_secs(10));
+                                            }
                                             if !delay.is_zero() {
                                                 thread::sleep(delay);
                                             }
@@ -1336,6 +1354,8 @@ impl Receiver {
                                 .unwrap_or_default()
                         ),
                         "GetPositionInfo" => {
+                            let taken = state.taken_between
+                                && state.track_uri.as_deref() == Some(OTHER_APP);
                             let uri = if std::mem::take(&mut state.stale_once) {
                                 Some("http://fixture.invalid/previous")
                             } else if state.echo_once_after == Some(0) {
@@ -1347,7 +1367,7 @@ impl Receiver {
                                 }
                                 state.track_uri.as_deref()
                             };
-                            format!(
+                            let answer = format!(
                                 "<Track>1</Track>{}<TrackDuration>{}</TrackDuration><RelTime>{}</RelTime>",
                                 uri.map(|uri| format!(
                                     "<TrackURI>{}</TrackURI>",
@@ -1373,7 +1393,11 @@ impl Receiver {
                                         time(state.position)
                                     }
                                 }
-                            )
+                            );
+                            if taken {
+                                state.track_uri = None;
+                            }
+                            answer
                         }
                         "SetDeviceAuthorization" => {
                             if state.gate_confirmation && field(&raw, "Enable") == Some("1") {

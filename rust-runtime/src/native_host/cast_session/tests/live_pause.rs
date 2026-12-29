@@ -49,9 +49,9 @@ fn setup(timeout: u64) -> (Host, Receiver) {
     (host, receiver)
 }
 
-// Compare the samples bracketing the actual HTTP pause boundary. Video
-// reorder can make PTS go backwards briefly, but never by the hold duration.
-pub(super) fn assert_contiguous(ts: &[u8], boundary: usize) {
+/// The clocks of a stream: every PTS of the picture and every PCR, each with
+/// its place in the stream.
+fn timestamps(ts: &[u8], boundary: usize) -> [Vec<(usize, u64)>; 2] {
     let mut pts = Vec::new();
     let mut pcr = Vec::new();
     for (index, p) in ts.chunks_exact(188).enumerate() {
@@ -85,7 +85,24 @@ pub(super) fn assert_contiguous(ts: &[u8], boundary: usize) {
             }
         }
     }
-    for samples in [pts, pcr] {
+    [pts, pcr]
+}
+
+/// The receiver has read on far enough to compare both sides of `boundary`.
+fn read_past(host: &Host, receiver: &Receiver, boundary: u64) {
+    let boundary = boundary as usize;
+    host.wait(|_| {
+        let state = receiver.state.lock().unwrap();
+        timestamps(state.captured_ts.as_ref().unwrap(), boundary)
+            .iter()
+            .all(|clock| clock.last().is_some_and(|(at, _)| *at >= boundary))
+    });
+}
+
+// Compare the samples bracketing the actual HTTP pause boundary. Video
+// reorder can make PTS go backwards briefly, but never by the hold duration.
+pub(super) fn assert_contiguous(ts: &[u8], boundary: usize) {
+    for samples in timestamps(ts, boundary) {
         let cut = samples.partition_point(|(offset, _)| *offset < boundary);
         assert!(
             cut > 0 && cut < samples.len(),
@@ -134,6 +151,7 @@ fn unchanged_stream_after_15_and_74_seconds() {
                 .any(|o| o["live_pause"]["resume_ms"].is_u64())
         });
         thread::sleep(Duration::from_millis(650));
+        read_past(&host, &receiver, bytes);
         assert_contiguous(
             receiver.state.lock().unwrap().captured_ts.as_ref().unwrap(),
             bytes as usize,
@@ -639,6 +657,7 @@ fn review_late_remote_pause_rejoins_without_a_jump() {
     });
     thread::sleep(Duration::from_millis(700));
     assert_eq!(host.snapshot()["cast"]["generation"], first);
+    read_past(&host, &receiver, boundary);
     assert_contiguous(
         receiver.state.lock().unwrap().captured_ts.as_ref().unwrap(),
         boundary as usize,
@@ -966,6 +985,7 @@ fn review_blocked_reader_survives_twenty_seconds_with_host_paused() {
     });
     thread::sleep(Duration::from_millis(700));
     assert_eq!(host.snapshot()["cast"]["generation"], first);
+    read_past(&host, &receiver, bytes);
     assert_contiguous(
         receiver.state.lock().unwrap().captured_ts.as_ref().unwrap(),
         bytes as usize,

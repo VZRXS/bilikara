@@ -421,8 +421,8 @@ impl Stage<'_> {
     }
 
     /// Whether somebody chose another song, and how it gets to the receiver:
-    /// `Some` for a new address. The first song after an empty queue is nobody's
-    /// choice; it follows its waiting screen.
+    /// `Some` for a new address. The first song after an empty queue and one whose
+    /// files arrive only now are nobody's choice; they follow their waiting screen.
     pub async fn follow(&self, r: &mut Running) -> Result<Option<Leave>, ApiError> {
         let shared = r.show.shared.clone();
         let (chosen, one_address) = with_app(|app| {
@@ -430,7 +430,8 @@ impl Stage<'_> {
             let (now, on) = (show::on_now(app)?, shared.on());
             let one_address = app.native().cast.one_address;
             let changed = now.program != on.program;
-            let chosen = changed && !on.song.0.is_empty();
+            let arrived = on.waits && now.song == on.song;
+            let chosen = changed && !on.song.0.is_empty() && !arrived;
             if changed && (!chosen || one_address) {
                 shared.go_on(now);
             } else if changed {

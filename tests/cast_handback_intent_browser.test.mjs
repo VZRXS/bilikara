@@ -477,6 +477,31 @@ test('an unconfirmed handback the local pipeline takes over is not replayed when
     `the remount does not reapply the retired receiver handback (play ${load.play} at ${load.seconds})`);
 });
 
+test('a song that an output takes over while the page claims it plays here again afterwards', {skip, timeout: 180000}, async t => {
+  const host = await startHost(t, alpha, media), page = await androidHostPage(t, host);
+  const output = target => host.api('/api/player/output', {target, ...(target === 'native' ? {experimental: true} : {})});
+  const owned = target => waitFor(async () => (await host.api('/api/state')).media_output.target === target, `playback belongs to ${target}`, 30000);
+  const seen = target => page.waitForFunction(target => state.data?.media_output?.target === target, target, {timeout: 20000});
+  await output('native'); await owned('native'); await seen('native');
+  await page.waitForFunction(() => !__fakeEngine.current(), null, {timeout: 20000});
+  // The song comes back and the page asks for it. Its question arrives only when the output
+  // has the song again, and the answer reaches a page that has not heard of that yet.
+  const claims = await holdRequests(page, '**/api/player/claim-program');
+  await output('local'); await owned('local'); await seen('local');
+  await waitFor(() => claims.count() > 0, 'the page claims the song', 20000);
+  await page.evaluate(() => { window.__accept = acceptHostStateSnapshot; acceptHostStateSnapshot = () => false; });
+  await output('native'); await owned('native');
+  const answered = page.waitForResponse('**/api/player/claim-program');
+  await claims.release();
+  assert.equal((await (await answered).json()).data.claimed, false, 'the output has the song');
+  await page.evaluate(() => { acceptHostStateSnapshot = window.__accept; });
+  await seen('native');
+  const mark = await engineMark(page);
+  await output('local'); await owned('local');
+  await page.waitForFunction(mark => __fakeEngine.log.slice(mark).some(entry => entry.command === 'load'
+    && entry.generation === state.data.playback_generation), mark, {timeout: 20000});
+});
+
 test('an unconfirmed paused handback survives a Host page reload and stays paused at its position', {skip, timeout: 180000}, async t => {
   const host = await startHost(t, alpha, media);
   const tv = await receiver(t);

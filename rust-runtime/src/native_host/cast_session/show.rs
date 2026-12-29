@@ -353,6 +353,9 @@ struct Kept {
 pub(super) struct On {
     pub program: u64,
     pub song: (String, String),
+    /// Its files were not there yet when the show came to it. Their arrival is
+    /// another program of the Host, and nobody's choice.
+    pub waits: bool,
 }
 
 /// Worker <-> generator state.
@@ -1677,6 +1680,7 @@ pub(super) fn on_now(app: &crate::app_state::AppState) -> Result<On, ApiError> {
     Ok(On {
         program: input.program_epoch,
         song: identity_of(input.current_item.as_ref()),
+        waits: (input.current_item.as_ref()).is_some_and(|item| item.cache_status != "ready"),
     })
 }
 

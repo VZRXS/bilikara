@@ -18483,7 +18483,12 @@ function beginHostPlaybackSessionOwnershipClaim(session) {
     .then(
       (result) => {
         if (result?.claimed !== true) {
-          failHostPlaybackOwnershipClaim(session);
+          // An output took the song over and this page has not heard of it yet. A song given
+          // up here could never play on this page again, so it only waits to be claimed anew.
+          if (result?.output === true) {
+            session.ownershipClaimStarted = false;
+            session.ownershipClaimRequest = null;
+          } else failHostPlaybackOwnershipClaim(session);
           return;
         }
         session.ownershipClaimed = true;

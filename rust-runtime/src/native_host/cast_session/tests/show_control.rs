@@ -64,6 +64,12 @@ impl Tv {
     fn set(&self, change: impl FnOnce(&mut ReceiverState)) {
         change(&mut self.receiver.state.lock().unwrap());
     }
+    /// The receiver fetches the next address only when this is dropped.
+    fn hold_next_pull(&self) -> std::sync::mpsc::Sender<()> {
+        let (release, gate) = std::sync::mpsc::channel();
+        self.set(|r| r.next_pull_gate = Some(gate));
+        release
+    }
     fn command(&self, action: &str) -> Value {
         let generation = self.host.snapshot()["playback_generation"].clone();
         press(
@@ -74,10 +80,13 @@ impl Tv {
     }
     /// A request whose download is complete as soon as it is in the list.
     fn add(&self, id: &str) {
+        self.host.queue_song(id, 30);
+        self.download(id);
+    }
+    fn download(&self, id: &str) {
         let made = self.host.context.directory.join("fitting.mp4");
         let sound = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src/native_host/cast_session/fixtures/audio-30s.m4a");
-        self.host.queue_song(id, 30);
         self.host.cache_files(id, false, [&made, &sound]);
     }
     /// The Host is at the target at once, and stays there until it is played.
@@ -105,6 +114,15 @@ impl Tv {
 fn output() -> Value {
     let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
     trace.report().diagnostics()["cast"]["output"].clone()
+}
+/// Every address of this connection and how it ended, for a failure message.
+fn addresses() -> String {
+    let mut outputs = recent_outputs();
+    outputs.push(output());
+    for output in outputs.iter_mut().filter_map(Value::as_object_mut) {
+        output.retain(|_, fact| !fact.is_null() && fact.as_array().is_none_or(|a| a.len() < 9));
+    }
+    json!(outputs).to_string()
 }
 /// Like a finger on a button that is off for a moment.
 fn press(host: &Host, body: Value) {
@@ -429,11 +447,10 @@ fn a_seek_begins_at_its_target_under_a_new_address() {
         let tv = Tv::in_room(picture, true);
         let before = tv.host.snapshot();
         // Fetched late, and nobody plays before that.
-        tv.set(|r| r.next_pull_delay = Duration::from_millis(1_500));
-        let asked = Instant::now();
+        let held = tv.hold_next_pull();
         seek(&tv.host, 21.3);
         let mut seen = Vec::new();
-        while asked.elapsed() < Duration::from_millis(1_400) {
+        for _ in 0..50 {
             let s = tv.host.snapshot();
             seen.push((position(&s), s["player_status"]["is_paused"] == true));
             assert_eq!(s["cast"]["connected"], true);
@@ -447,6 +464,7 @@ fn a_seek_begins_at_its_target_under_a_new_address() {
             seen[at..].iter().all(|(at, waits)| *at == 21.3 && *waits),
             "{seen:?}"
         );
+        drop(held);
         let on = tv.wait_for_sound(21.6);
         assert!(position(&on) < 23.0);
         assert_eq!(tv.told(), NEW_ADDRESS, "{picture}");
@@ -572,13 +590,17 @@ fn a_pause_before_the_receiver_plays_waits_for_it() {
     let _serial = serial();
     for picture in PICTURES {
         let tv = Tv::new(picture);
-        tv.set(|r| r.next_pull_delay = Duration::from_millis(1_500));
+        let held = tv.hold_next_pull();
         tv.seek(20.0);
         let asked = Instant::now();
         let paused = tv.command("pause");
         assert!(asked.elapsed() < Duration::from_millis(700), "{picture}");
         assert_eq!(paused["cast"]["is_paused"], true);
         assert_eq!(position(&paused), 20.0);
+        // Nobody plays before the receiver has read anything.
+        thread::sleep(Duration::from_millis(700));
+        assert_eq!(position(&tv.host.snapshot()), 20.0);
+        drop(held);
         tv.host.wait(|s| s["cast"]["receiver_state"] == "paused");
         assert_eq!(tv.told(), [&NEW_ADDRESS[..], &["Pause"]].concat());
         let point = position(&tv.host.snapshot());
@@ -664,7 +686,7 @@ fn songs_that_follow_each_other_stay_in_one_stream() {
         tv.told();
         tv.host
             .wait(|s| s["current_item"]["id"] == "song-two" && position(s) > 0.5);
-        assert_eq!(tv.told(), [""; 0], "{picture}: no command");
+        assert_eq!(tv.told(), [""; 0], "{picture}: {}", addresses());
         assert_eq!(tv.address(), uri);
         // Pausing the second song is still about the same address.
         tv.command("pause");
@@ -694,8 +716,44 @@ fn the_first_song_after_an_empty_queue_follows_the_waiting_screen() {
     tv.add("late-one");
     tv.host
         .wait(|s| s["current_item"]["id"] == "late-one" && position(s) > 0.3);
-    assert_eq!(tv.told(), [""; 0]);
+    assert_eq!(tv.told(), [""; 0], "{}", addresses());
     assert_eq!(tv.address(), uri);
+}
+
+/// The queue came to it, or the queue was empty: it has nothing on the screen
+/// yet that its arrival could cut off.
+#[test]
+#[ignore = "real composited cast and loopback receiver"]
+fn a_song_that_arrives_late_follows_its_waiting_screen() {
+    let _serial = serial();
+    for picture in PICTURES {
+        let tv = Tv::new(picture);
+        for id in ["song-two", "song-three"] {
+            tv.host
+                .post("/api/playlist/remove", json!({"item_id":id}))
+                .unwrap();
+        }
+        for (id, asked_before) in [("late-one", true), ("late-two", false)] {
+            if asked_before {
+                tv.host.queue_song(id, 30);
+            }
+            seek(&tv.host, 24.0);
+            tv.wait_for_sound(24.2);
+            let uri = tv.address();
+            tv.told();
+            if !asked_before {
+                tv.host.wait(|s| s["current_item"].is_null());
+                tv.host.queue_song(id, 30);
+            }
+            tv.host.wait(|s| s["current_item"]["id"] == id);
+            thread::sleep(Duration::from_millis(1_500));
+            tv.download(id);
+            tv.host
+                .wait(|s| s["current_item"]["id"] == id && position(s) > 0.3);
+            assert_eq!(tv.told(), [""; 0], "{picture} {id}: {}", addresses());
+            assert_eq!(tv.address(), uri);
+        }
+    }
 }
 
 /// Today's rule for a start, and the receiver is known from then on.

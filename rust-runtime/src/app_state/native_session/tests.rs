@@ -996,17 +996,24 @@ fn missing_duration_accepts_status_and_playback_commands_without_history() {
 fn playback_claim_status_and_commands_are_exact_generation_bound() {
     let (mut app, host) = setup();
     let (snapshot, claim) = ready(&mut app);
+    // An output that has the song says so: the page asks again when it comes back.
+    app.native_session.cast.owns_playback = true;
     assert_eq!(
-        app.native_claim(&host, &claim, false).unwrap()["claimed"],
-        true
+        app.native_claim(&host, &claim, false).unwrap(),
+        json!({"claimed":false,"output":true})
+    );
+    app.native_session.cast.owns_playback = false;
+    assert_eq!(
+        app.native_claim(&host, &claim, false).unwrap(),
+        json!({"claimed":true})
     );
     let intruder = Identity {
         client: "another-webview".into(),
         ..host.clone()
     };
     assert_eq!(
-        app.native_claim(&intruder, &claim, false).unwrap()["claimed"],
-        false
+        app.native_claim(&intruder, &claim, false).unwrap(),
+        json!({"claimed":false})
     );
     let status = json!({"item_id":"first","playback_generation":snapshot.playback_generation,"status_sequence":1,"observed_phase":"playing","is_paused":false,"current_time":25.0,"duration":120.0});
     app.native_player_status(&host, &status, 4.0).unwrap();

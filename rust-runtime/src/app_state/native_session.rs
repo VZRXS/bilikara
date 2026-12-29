@@ -2068,7 +2068,8 @@ impl AppState {
         if self.native_session.cast.owns_playback
             || self.native_session.local_output.controller.owns_playback
         {
-            return Ok(json!({"claimed":false}));
+            // The song is not gone for this client: it can ask again once the output gives it back.
+            return Ok(json!({"claimed":false,"output":true}));
         }
         let snapshot = self.native_core_snapshot()?;
         let current = snapshot.playback_program.as_ref();

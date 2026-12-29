@@ -76,10 +76,12 @@ impl Song {
             }
             assert!(
                 Instant::now() < deadline,
-                "cast={} current={} actions={:?}",
+                "cast={} current={} actions={:?} ends={}",
                 snap["cast"],
                 snap["current_item"]["id"],
-                self.tv(|tv| tv.actions.clone())
+                self.tv(|tv| tv.actions.clone()),
+                // Which of the receiver's answers were taken for an end, or why not.
+                json!(super::tail_wait::attempts())
             );
             thread::sleep(Duration::from_millis(20));
         }
@@ -123,7 +125,9 @@ impl Song {
     /// The receiver gets `left` seconds before the end by playing there.
     pub(super) fn play_until(&self, left: f64) {
         self.tv(|tv| tv.media.as_mut().unwrap().position = END - left - 5.0);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while self.tv(|tv| tv.media.as_ref().unwrap().position) < END - left {
+            assert!(Instant::now() < deadline, "it does not play");
             thread::sleep(Duration::from_millis(10));
         }
     }
@@ -234,12 +238,9 @@ fn receivers_near_the_end() {
             let mut rest = left;
             if case == "buffers" {
                 thread::sleep(Duration::from_millis(1200));
-                let position = song.tv(|tv| tv.media.as_ref().unwrap().position);
-                let from = Instant::now();
-                while from.elapsed() < Duration::from_secs(4) {
-                    song.tv(|tv| tv.media.as_mut().unwrap().position = position);
-                    thread::sleep(Duration::from_millis(20));
-                }
+                song.tv(|tv| tv.stalled = true);
+                thread::sleep(Duration::from_secs(4));
+                song.tv(|tv| tv.stalled = false);
             } else if case == "earlier picture" {
                 rest += 2.5;
             }
@@ -558,12 +559,20 @@ fn an_end_that_was_interrupted() {
             song.tv(|tv| tv.state = between);
             if between == "STOPPED" {
                 thread::sleep(Duration::from_millis(2900));
-                // Playing again, but nobody knows where.
-                song.tv(|tv| {
+                // Playing again, but nobody knows where. The Host has to hear it.
+                let asked = song.tv(|tv| {
                     tv.state = "PLAYING";
                     tv.no_position = true;
+                    tv.stalled = true;
+                    tv.actions.len()
                 });
-                thread::sleep(Duration::from_millis(700));
+                song.until(6.0, |_| {
+                    song.tv(|tv| {
+                        let since = tv.actions[asked..].iter();
+                        let mut since = since.skip_while(|action| *action != "GetTransportInfo");
+                        since.any(|action| action == "GetPositionInfo")
+                    })
+                });
             } else {
                 thread::sleep(Duration::from_millis(3500));
             }
