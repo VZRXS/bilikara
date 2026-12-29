@@ -373,4 +373,12 @@ test('Discover keeps touch momentum through the last frame and excludes programm
   scroll(3101,1300);
   assert.equal(positions.at(-1),1100,'a script write after scrollend is ignored immediately');
   assert.equal(nearBottom.length,4);
+  // With passive wheel listeners the compositor can already be at the bottom
+  // when the wheel event arrives, before the corresponding scroll event.
+  owner.scrollTop = 1140;
+  workspace.fire('wheel',owner,{deltaY:40});
+  assert.equal(nearBottom.length,4,'wheel alone is not a scroll');
+  scroll(3110,1140);
+  scroll(3111,1140);
+  assert.deepEqual(nearBottom.slice(4),[1140],'the first scroll can load another category page exactly once');
 });

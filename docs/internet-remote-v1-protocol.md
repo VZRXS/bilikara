@@ -110,6 +110,15 @@ Cover URLs are normalized to HTTPS and accepted only from the Bilibili CDN (`hds
 the effective offset; missing values count as false. Catalog queries use the shared Rust service
 with its own public field projection; see [the catalog service contract](shared-catalog.md).
 
+The initial `state.get` snapshot advertises `category_browse_tag_limit: 24`
+for each of `tags` and `tag45s` in `catalog.category_browse`. On each connection
+the public page uses at most 24, falling back to 10 if the field is missing or
+invalid. An older Host treats larger requests as fatal protocol errors, so the
+page returns a local `400 catalog_category_limit` and suggests updating the Host
+or choosing another category before sending anything. Older pages ignore the new
+field and already send both groups in full. Rust still validates both groups,
+the 100-character and 400-byte limits per filter and the 16 KiB envelope limit.
+
 ## Transport and room security
 
 The signaling Worker is a separate private repository. One opaque room is one Durable Object with

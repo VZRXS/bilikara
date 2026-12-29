@@ -485,6 +485,7 @@ fn expected_revision(request: &RemoteRequestV1) -> Option<u64> {
 
 pub(crate) fn project_remote_state(snapshot: &AppSnapshot) -> RemoteStateV1 {
     RemoteStateV1 {
+        category_browse_tag_limit: Some(bilikara_rust::MAX_BROWSE_TAGS),
         queue_mutation_version: snapshot.queue_mutation_version,
         audio_supplements: snapshot
             .audio_supplements
@@ -969,6 +970,12 @@ mod tests {
         );
         assert!(safe_cover_url("https://user@i1.hdslb.com/test.jpg").is_empty());
         assert!(safe_cover_url("https://example.com/test.jpg").is_empty());
+    }
+
+    #[test]
+    fn public_state_advertises_the_category_request_limit() {
+        let projected = project_remote_state(&empty_snapshot());
+        assert_eq!(projected.category_browse_tag_limit, Some(24));
     }
 
     #[test]

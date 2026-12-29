@@ -22,6 +22,24 @@
     button.innerHTML = icon;
   }
 
+  // What a category search may hold: the public Remote protocol takes 100
+  // characters, the Host's own route 120. Both count Unicode characters, which
+  // maxlength does not. An emoji of several characters stays whole or goes.
+  const categoryQueryLimit = 100;
+  function categoryQuery(value) {
+    const text = String(value || "").trim();
+    if (Array.from(text).length <= categoryQueryLimit) return text;
+    const parts = typeof Intl.Segmenter === "function"
+      ? Array.from(new Intl.Segmenter().segment(text), part => part.segment) : Array.from(text);
+    let kept = "", used = 0;
+    for (const part of parts) {
+      used += Array.from(part).length;
+      if (used > categoryQueryLimit) break;
+      kept += part;
+    }
+    return kept.trim();
+  }
+
   function createField(input, form) {
     const field = document.createElement("div");
     field.className = "search-input-wrap";
@@ -187,6 +205,8 @@
         if (!options.loading) open();
         return;
       }
+      // The field shows what is searched for.
+      if (options.limitQuery) input.value = options.limitQuery(input.value);
       draft = input.value;
       input.blur();
     }, true);
@@ -255,6 +275,7 @@
   }
 
   root.BilikaraBrowseSearch = {
+    categoryQuery,
     // The initial letters stay the same buttons whatever else changes: one drawn
     // again between press and release would swallow the click and lose the focus.
     letters(box, letters, { active, disabled }) {

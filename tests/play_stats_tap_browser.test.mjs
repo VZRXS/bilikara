@@ -40,7 +40,11 @@ async function open(t, kind, width, {reducedMotion = 'no-preference', height = 8
   });
   host = await RunningHost.start(alpha, home, [home, path.join(root, 'static')], isolatedEnvironment(home), true);
   await host.api('/api/session-users/add', {name: 'Singer'});
-  browser = await chromium.launch({headless: true});
+  // An old WebView's engine snaps in its own way: set this to run the deck in one.
+  const executablePath = process.env.BILIKARA_TEST_WEBVIEW_CHROMIUM;
+  // On Windows the headless shell often stops a released swipe between two cards,
+  // even on a bare page of snapping boxes. The full browser does not.
+  browser = await chromium.launch({headless: true, executablePath, channel: !executablePath && process.platform === 'win32' ? 'chromium' : undefined});
   const context = await browser.newContext({viewport: {width, height}, hasTouch: true, isMobile: true, deviceScaleFactor: 2, reducedMotion});
   if (kind === 'host') await context.addCookies([...host.cookies].map(([name, value]) => ({name, value, url: host.base})));
   await context.addInitScript(() => localStorage.setItem('bilikara.update.automatic', 'false'));
@@ -102,6 +106,20 @@ async function touch(page, cdp, points, delay = 16) {
     await page.waitForTimeout(delay);
   }
   await cdp.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
+}
+// A swipe of a fixed duration, after which the finger may rest before it lifts and
+// so leaves no momentum. The browser reckons the finger's speed from the times of
+// the events, so each has the time it is due and none waits for the answer to the
+// one before, however busy the machine is.
+async function timedSwipe(cdp, points, {duration, rest}) {
+  const start = Date.now(), sent = [];
+  for (let i = 0; i <= points.length; i++) {
+    const due = start + duration * i / points.length + (i === points.length ? rest : 0);
+    await new Promise(resolve => setTimeout(resolve, Math.max(0, due - Date.now())));
+    const type = i === points.length ? 'touchEnd' : i ? 'touchMove' : 'touchStart';
+    sent.push(cdp.send('Input.dispatchTouchEvent', {type, touchPoints: points.slice(i, i + 1), timestamp: due / 1000}));
+  }
+  await Promise.all(sent);
 }
 const line = (from, to, steps) => Array.from({length: steps + 1}, (_, i) => ({x: from.x + (to.x - from.x) * i / steps, y: from.y + (to.y - from.y) * i / steps}));
 
@@ -346,19 +364,85 @@ test('small text on the summary keeps the color made for its surface, and the po
   }
 });
 
+// A card becomes active while the finger or the snap still moves the deck.
+// Chromium up to 120 snapped back to the old card when that changed the box of
+// a snap target; newer ones ignore it, so the box itself is checked as well.
+// Every swipe starts from a deck at rest and has fixed event times; if one fails,
+// its touches and frames are printed.
+for (const kind of ['host', 'remote']) test(`${kind} one stats swipe moves straight to the next card and marks it`, {skip, timeout: 120000}, async t => {
+  const {page, cdp} = await open(t, kind, 393);
+  // The sheet itself grows a little while it opens.
+  await page.locator('#play-stats').evaluate(node => Promise.allSettled(node.getAnimations().map(a => a.finished)));
+  const box = await page.locator('#play-stats .sc.is-active').boundingBox(), y = box.y + box.height * 0.6;
+  const at = fraction => ({x: box.x + box.width * fraction, y});
+  // A drag moves the deck about three quarters of a card and rests before it is
+  // let go; a flick moves it little more than half of one and keeps its momentum.
+  // Momentum after a long way, or a faster flick, takes a current Chromium past
+  // a card in spite of scroll-snap-stop, on a bare page of snapping boxes as well.
+  const DRAG = {ends: [at(0.92), at(0.07)], duration: 400, rest: 150}, FLICK = {ends: [at(0.85), at(0.2)], duration: 400, rest: 0};
+  await page.evaluate(() => {
+    const deck = document.querySelector('#play-stats .deck');
+    window.swipeFrames = []; window.swipeTouches = [];
+    let scrolling = false, lastScroll = -Infinity;
+    deck.addEventListener('scroll', () => { scrolling = true; lastScroll = performance.now(); });
+    deck.addEventListener('scrollend', () => { scrolling = false; });
+    // Before 114 Chromium has no scrollend.
+    const moving = () => 'onscrollend' in window ? scrolling : performance.now() - lastScroll < 300;
+    const animated = () => [...deck.children].filter(card => card.getAnimations().some(animation => animation.playState === 'running')).length;
+    window.deckAtRest = () => !moving() && !animated();
+    for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel', 'pointercancel']) window.addEventListener(type, event => window.swipeTouches.push(
+      {type, now: performance.now(), sent: event.timeStamp, x: event.changedTouches?.[0].clientX, at: deck.scrollLeft}), {capture: true, passive: true});
+    const frame = () => {
+      // Rendered against laid out, both without rounding: 1 means no transform.
+      const scale = Math.min(...[...deck.children].map(card => card.getBoundingClientRect().width / parseFloat(getComputedStyle(card).width)));
+      window.swipeFrames.push({now: performance.now(), at: deck.scrollLeft, scale, moving: moving(), animated: animated(), snap: getComputedStyle(deck).scrollSnapType, card: [...deck.children].findIndex(card => card.matches('.is-active'))});
+      requestAnimationFrame(frame);
+    };
+    frame();
+  });
+  let from = 0;
+  for (const [direction, steps, way] of [[1, 10, DRAG], [1, 6, DRAG], [1, 10, DRAG], [1, 6, DRAG], [1, 10, DRAG], [-1, 6, DRAG], [-1, 10, DRAG], [-1, 6, FLICK]]) try {
+    const to = from + direction, label = `${CARDS[from]} to ${CARDS[to]}, ${steps} moves${way === FLICK ? ', flick' : ''}`;
+    await page.waitForFunction(() => window.deckAtRest());
+    await page.evaluate(() => { window.swipeFrames.length = window.swipeTouches.length = 0; });
+    await timedSwipe(cdp, line(...(direction > 0 ? way.ends : [...way.ends].reverse()), steps), way);
+    await landed(page, CARDS[to]);
+    // A late snap would still move it.
+    await page.waitForTimeout(400);
+    const seen = await page.evaluate(() => {
+      const deck = document.querySelector('#play-stats .deck'), cards = [...deck.children];
+      return {frames: window.swipeFrames.slice(), step: cards[1].offsetLeft - cards[0].offsetLeft, count: document.querySelector('#play-stats .sr-only[aria-live]').textContent,
+        active: cards.map(card => card.matches('.is-active')), open: cards.map(card => !card.hasAttribute('inert') && card.getAttribute('aria-hidden') === 'false'),
+        played: cards.map(card => card.matches('.play')), current: [...document.querySelectorAll('#play-stats [data-go]')].map(button => button.getAttribute('aria-current') === 'true')};
+    });
+    const places = seen.frames.map(frame => frame.at), marks = seen.frames.map(frame => frame.card);
+    const back = Math.max(...places.slice(1).map((value, i) => (places[i] - value) * direction));
+    assert.ok(back < 2, `${label}: the deck went back by ${back}px ${JSON.stringify(places)}`);
+    assert.ok(Math.abs(places.at(-1) - to * seen.step) < 1.5, `${label}: rests on the next card ${JSON.stringify({rest: places.at(-1), step: seen.step})}`);
+    assert.deepEqual([...marks.filter((card, i) => card !== marks[i - 1])], [from, to], `${label}: the mark changes once`);
+    const scale = Math.min(...seen.frames.map(frame => frame.scale));
+    assert.ok(scale > 0.999, `${label}: a snap target keeps its box, not ${scale}`);
+    const only = CARDS.map((_, i) => i === to);
+    assert.deepEqual([seen.active, seen.open, seen.current, seen.count, seen.played[to]], [only, only, only, `${to + 1} / 6`, true], label);
+    from = to;
+  } catch (error) {
+    console.log('swipe failed', JSON.stringify({kind, from: CARDS[from], direction, steps, flick: way === FLICK, ...await page.evaluate(() => ({touches: window.swipeTouches, frames: window.swipeFrames}))}, (key, value) => typeof value === 'number' ? +value.toFixed(2) : value));
+    throw error;
+  }
+});
+
 test('the six-card fixture renders the expected deck order', {skip, timeout: 60000}, async t => {
   const {page} = await open(t, 'remote', 390);
   assert.deepEqual(await page.locator('#play-stats .deck > .sc').evaluateAll(cards => cards.map(card => card.dataset.card)), CARDS);
-  // Read in the same task as the scroll: the card is still inactive and scaled,
-  // and no later layout has had a chance to correct its snap position.
+  // Read in the same task as the scroll: the card is still inactive, and no
+  // later layout has had a chance to correct its snap position.
   const place = await page.locator('#play-stats .deck').evaluate(deck => {
     const card = deck.children[1], want = card.offsetLeft - deck.children[0].offsetLeft;
-    const scaled = getComputedStyle(card).transform;
     deck.scrollTo({left: want, behavior: 'instant'});
-    return {scaled, want, got: deck.scrollLeft};
+    return {active: card.matches('.is-active'), want, got: deck.scrollLeft};
   });
-  assert.notEqual(place.scaled, 'none', 'the target card is still scaled');
-  assert.ok(Math.abs(place.got - place.want) < 1, `a scaled card snaps at its own place ${JSON.stringify(place)}`);
+  assert.equal(place.active, false, 'the target card is not active yet');
+  assert.ok(Math.abs(place.got - place.want) < 1, `an inactive card snaps at its own place ${JSON.stringify(place)}`);
 });
 
 // Every card filled, so each line a star or the moon could touch is present.

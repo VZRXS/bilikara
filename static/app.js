@@ -8071,7 +8071,7 @@ async function fetchD1CategoryBrowse({ tags = [], query = "", offset = 0, limit 
   });
   const payload = await response.json();
   if (!response.ok || !payload.ok) {
-    throw new Error(localizedApiMessage(payload.error) || t("error.sharedSearchFailed"));
+    throw window.BilikaraCatalogCategories.browseError(response.status, payload, t, localizedApiMessage);
   }
   return payload.data || {
     tags: normalizedTags,
@@ -9215,7 +9215,7 @@ function androidBrowseOptions(container, items, emptyText) {
     loading = state.categoryBrowseLoading;
     const query = {tags:category?.tags || [], query:state.categoryBrowseQuery};
     key = JSON.stringify([query, state.categoryBrowseSeq]);
-    load = page => fetchD1CategoryBrowse({...query, ...page});
+    if (!state.categoryBrowseError) load = page => fetchD1CategoryBrowse({...query, ...page});
   } else if (owner === "followed" || owner === "favorites") {
     const favorites = owner === "favorites";
     data = (favorites ? state.favlistBrowseData : state.followBrowseData) || {};
@@ -10554,12 +10554,12 @@ function renderCategoryBrowseView(appending = false) {
   }
   if (results) {
     renderDiscoverResultItems(results, state.categoryBrowseItems, t(state.categoryBrowseLoading ? "search.browseItemsLoading"
-      : state.categoryBrowseError ? "search.loadFailed" : "search.sharedNoResults"));
+      : state.categoryBrowseError || "search.sharedNoResults"));
   }
   if (message) message.textContent = "";
   window.BilikaraBrowseSearch?.sync(view.querySelector("[data-category-browse-search]"), nav, {
     key: selected.id, title: selected.name, query: state.categoryBrowseQuery,
-    loading: state.categoryBrowseLoading, translate: t,
+    loading: state.categoryBrowseLoading, translate: t, limitQuery: window.BilikaraBrowseSearch.categoryQuery,
   });
   // After the search bar has wrapped the strip, so the strip has its final width.
   window.BilikaraCatalogCategories?.revealStrip(tabs, selected.id);
@@ -10580,12 +10580,12 @@ async function loadCategoryBrowse({ categoryId = state.categoryBrowseSelectedId,
   state.categoryBrowseSeq = searchSeq;
   state.categoryBrowseLevel = "detail";
   state.categoryBrowseSelectedId = category.id;
-  state.categoryBrowseQuery = String(query || "").trim();
+  state.categoryBrowseQuery = window.BilikaraBrowseSearch.categoryQuery(query);
   state.categoryBrowseError = "";
   if (!append) {
     state.categoryBrowseItems = [];
     state.categoryBrowseOffset = 0;
-    state.categoryBrowseHasMore = true;
+    state.categoryBrowseHasMore = false;
     state.categoryBrowseMatchedCount = null;
     state.categoryBrowseLoaded = false;
     state.categoryBrowseScrollPositions.detail = 0;
@@ -10612,7 +10612,8 @@ async function loadCategoryBrowse({ categoryId = state.categoryBrowseSelectedId,
     state.categoryBrowseLoaded = true;
   } catch (error) {
     if (state.categoryBrowseSeq === searchSeq) {
-      state.categoryBrowseError = error.message;
+      state.categoryBrowseError = error.categoryErrorKey || "search.loadFailed";
+      if (error.categoryErrorKey) state.categoryBrowseHasMore = false;
       setAppMessage(error.message, true);
     }
   } finally {
@@ -27495,6 +27496,10 @@ function bindDiscoverScroll(workspace) {
       gesture = {owner, restoreToken:state.requestScrollRestoreToken, expansion:state.requestWorkspaceExpansion,
         pointerId:null, touching:false, top:owner.scrollTop};
     }
+    // A passive wheel listener may already see the new scrollTop. Let the
+    // corresponding scroll event check for the next category page once.
+    if (event.type === "wheel" && event.deltaY > 0 && state.discoverMode === "categories"
+      && state.categoryBrowseLevel === "detail") gesture.top = null;
     if (event.type === "pointerdown") gesture.pointerId = event.pointerId;
     if (event.type === "touchstart" || event.type === "touchmove") gesture.touching = true;
     gesture.until = performance.now() + 350;

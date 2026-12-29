@@ -4101,7 +4101,7 @@ async function fetchD1CategoryBrowse({ tags = [], query = "", offset = 0, limit 
   });
   const payload = await response.json();
   if (!response.ok || !payload.ok) {
-    throw new Error(localizedApiMessage(payload.error) || t("error.sharedSearchFailed"));
+    throw window.BilikaraCatalogCategories.browseError(response.status, payload, t, localizedApiMessage);
   }
   return payload.data || {
     tags: normalizedTags,
@@ -4632,7 +4632,7 @@ function remoteResultPaginationOptions(container, items, emptyText) {
     loading = state.categoryBrowseLoading;
     const query = { tags: category?.tags || [], query: state.categoryBrowseQuery };
     key = JSON.stringify([query, state.categoryBrowseSeq]);
-    load = page => fetchD1CategoryBrowse({ ...query, ...page });
+    if (!state.categoryBrowseError) load = page => fetchD1CategoryBrowse({ ...query, ...page });
   } else if (owner === "shared" || owner === "local") {
     const search = owner === "shared" ? canonicalBilikaraSearch : localLibrarySearch;
     key = JSON.stringify([owner, search.seq]);
@@ -5298,12 +5298,12 @@ function renderCategoryBrowseView() {
   if (results) {
     renderSearchResultItems(results, state.categoryBrowseItems,
       t(state.categoryBrowseLoading ? "search.browseItemsLoading"
-        : state.categoryBrowseError ? "search.loadFailed" : "search.sharedNoResults"));
+        : state.categoryBrowseError || "search.sharedNoResults"));
   }
   if (message) message.textContent = "";
   window.BilikaraBrowseSearch?.sync(view.querySelector("[data-category-browse-search]"), nav, {
     key: selected.id, title: selected.name, query: state.categoryBrowseQuery,
-    loading: state.categoryBrowseLoading, translate: t,
+    loading: state.categoryBrowseLoading, translate: t, limitQuery: window.BilikaraBrowseSearch.categoryQuery,
   });
   // After the search bar has wrapped the strip, so the strip has its final width.
   window.BilikaraCatalogCategories?.revealStrip(tabs, selected.id);
@@ -5323,12 +5323,12 @@ async function loadCategoryBrowse({ categoryId = state.categoryBrowseSelectedId,
   const searchSeq = state.categoryBrowseSeq + 1;
   state.categoryBrowseSeq = searchSeq;
   state.categoryBrowseSelectedId = category.id;
-  state.categoryBrowseQuery = String(query || "").trim();
+  state.categoryBrowseQuery = window.BilikaraBrowseSearch.categoryQuery(query);
   state.categoryBrowseError = "";
   if (!append) {
     state.categoryBrowseItems = [];
     state.categoryBrowseOffset = 0;
-    state.categoryBrowseHasMore = true;
+    state.categoryBrowseHasMore = false;
     state.categoryBrowseMatchedCount = null;
   }
   state.categoryBrowseLoading = true;
@@ -5350,7 +5350,8 @@ async function loadCategoryBrowse({ categoryId = state.categoryBrowseSelectedId,
     state.categoryBrowseOffset = Number(data.next_offset ?? (append ? state.categoryBrowseOffset + nextItems.length : nextItems.length)) || state.categoryBrowseItems.length;
   } catch (error) {
     if (state.categoryBrowseSeq === searchSeq) {
-      state.categoryBrowseError = error.message;
+      state.categoryBrowseError = error.categoryErrorKey || "search.loadFailed";
+      if (error.categoryErrorKey) state.categoryBrowseHasMore = false;
       setAppMessage(error.message, true);
     }
   } finally {

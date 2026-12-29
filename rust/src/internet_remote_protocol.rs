@@ -11,6 +11,8 @@ pub const MAX_CONTROL_MESSAGE_BYTES: usize = 16 * 1024;
 pub const MAX_SAFE_JSON_INTEGER: u64 = 9_007_199_254_740_991;
 pub const MAX_SEARCH_RESULTS: u16 = 80;
 pub const MAX_BROWSE_RESULTS: u16 = 100;
+/// Maximum per category filter group (tags and tag45s) on both Host and public Remote.
+pub const MAX_BROWSE_TAGS: usize = 24;
 pub const MAX_REMOTE_STATE_ITEMS: usize = 10_000;
 
 const MAX_EPOCH_BYTES: usize = 22;
@@ -22,7 +24,6 @@ const MAX_SEARCH_QUERY_BYTES: usize = 400;
 const MAX_SEARCH_QUERY_CHARS: usize = 100;
 const MAX_BROWSE_FILTER_BYTES: usize = 400;
 const MAX_BROWSE_FILTER_CHARS: usize = 100;
-const MAX_BROWSE_TAGS: usize = 10;
 const MAX_GATCHA_EXCLUSIONS: usize = 256;
 const MAX_SELECTED_AUDIO_PAGES: usize = 256;
 const MAX_NUMERIC_ID_BYTES: usize = 24;
@@ -1810,6 +1811,9 @@ pub struct RemoteAudioSupplementV1 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RemoteStateV1 {
+    /// Per group. Hosts predating this field reject more than ten entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category_browse_tag_limit: Option<usize>,
     #[serde(default)]
     pub queue_mutation_version: u32,
     #[serde(default)]
@@ -2232,6 +2236,38 @@ mod tests {
             category.request.operation(),
             RemoteOperation::CatalogCategoryBrowse
         );
+    }
+
+    #[test]
+    fn category_browse_bounds_each_tag_group_independently() {
+        let decode = |tags: usize, tag45s: usize| {
+            let values = |count| (0..count).map(|i| format!("tag{i}")).collect::<Vec<_>>();
+            decode_remote_request_v1(
+                &request(
+                    "catalog.category_browse",
+                    json!({
+                        "tags": values(tags), "tag45s": values(tag45s),
+                        "query": "song", "offset": 0, "limit": 100,
+                    }),
+                ),
+                context(RemoteProfile::Viewer),
+            )
+        };
+        // gameAdapted, longRunning and both independent group ceilings.
+        for (full, fourth) in [(12, 1), (21, 0), (24, 24)] {
+            let RemoteRequestV1::CatalogCategoryBrowse { tags, tag45s, .. } =
+                decode(full, fourth).unwrap().request
+            else {
+                panic!("expected a category browse request");
+            };
+            assert_eq!((tags.len(), tag45s.len()), (full, fourth));
+        }
+        for (tags, tag45s) in [(25, 1), (1, 25)] {
+            assert!(matches!(
+                decode(tags, tag45s),
+                Err(RemoteProtocolError::InvalidRequestBody)
+            ));
+        }
     }
 
     #[test]
@@ -2778,6 +2814,7 @@ mod tests {
     #[test]
     fn remote_state_shape_has_no_local_paths_urls_or_maintenance_state() {
         let state = RemoteStateV1 {
+            category_browse_tag_limit: Some(MAX_BROWSE_TAGS),
             queue_mutation_version: 1,
             audio_supplements: Default::default(),
             automatic_volume: None,
@@ -2843,6 +2880,17 @@ mod tests {
             }),
         };
         let mut wire = serde_json::to_value(&state).unwrap();
+        let mut legacy = wire.clone();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("category_browse_tag_limit");
+        assert_eq!(
+            serde_json::from_value::<RemoteStateV1>(legacy)
+                .unwrap()
+                .category_browse_tag_limit,
+            None
+        );
         assert_eq!(
             wire["current_item"].get("requester_user_id"),
             Some(&Value::Null)

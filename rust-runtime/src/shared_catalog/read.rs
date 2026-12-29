@@ -94,16 +94,17 @@ fn plan(path: &str, query: &str) -> Result<Query, CatalogError> {
                     _ => continue,
                 };
                 for part in value.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                    if part.chars().count() > 120 || target.len() >= 20 {
+                    if part.chars().count() > 120 || target.len() >= bilikara_rust::MAX_BROWSE_TAGS
+                    {
                         return Err(CatalogError::invalid("分类条件过多或过长"));
                     }
-                    if !target.contains(&part.to_owned()) {
-                        target.push(part.to_owned());
-                    }
+                    target.push(part.to_owned());
                 }
             }
             tags.sort();
+            tags.dedup();
             extra.sort();
+            extra.dedup();
             params.append_pair("offset", &offset.to_string());
             if !keyword.is_empty() {
                 params.append_pair("q", &keyword);
@@ -517,6 +518,24 @@ mod tests {
                 .contains("format=paged")
         );
     }
+    #[test]
+    fn category_browse_bounds_each_group_before_deduplication() {
+        let path = "/api/d1/category-browse";
+        let group = (0..24)
+            .map(|i| format!("tag{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let both = format!("tags={group}&tag45s={group}&q=song");
+        let query = plan(path, &both).unwrap();
+        for key in ["tags", "tag45s"] {
+            assert_eq!(query.defaults[key].as_array().unwrap().len(), 24);
+        }
+        for key in ["tag", "tag45"] {
+            assert!(plan(path, &format!("{both}&{key}=tag0")).is_err());
+            assert!(plan(path, &format!("{key}={}", "字".repeat(121))).is_err());
+        }
+    }
+
     #[test]
     fn preserves_search_metadata_tags_pagination_and_errors() {
         let q = plan("/api/lark/search", "q=高达").unwrap();

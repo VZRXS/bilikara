@@ -34,6 +34,7 @@ import './blacklist_review_integration_contract.test.mjs';
 import './controller_frontend_contract.test.mjs';
 import './copy_i18n_contract.test.mjs';
 import './d1_browse_frontend_contract.test.mjs';
+import './category_browse.test.mjs';
 import './diagnostics_copy_contract.test.mjs';
 import './network_diagnostics.test.mjs';
 import './performance_recording.test.mjs';

@@ -611,20 +611,75 @@ function attachRemoteLanes(owner) {
   return frames;
 }
 
-async function authorizeRemoteFixture(owner) {
+async function authorizeRemoteFixture(owner, snapshot = {revision:1}) {
   owner.state.overlay = {classList:{add(){},remove(){}}};
   owner.state.identity = 'Fixture';
   owner.state.password = 'test-only';
   const frames = attachRemoteLanes(owner);
   owner.handleDataMessage({type:'auth.ok'}); await tick();
   const initial = frames.find(frame => frame.envelope?.kind === 'state.get');
-  owner.handleDataMessage({type:'response',request_id:initial.envelope.id,accepted:true,data:{revision:1}});
+  owner.handleDataMessage({type:'response',request_id:initial.envelope.id,accepted:true,data:snapshot});
   await tick();
   const identity = frames.find(frame => frame.envelope?.kind === 'session.set_identity');
   owner.handleDataMessage({type:'response',request_id:identity.envelope.id,accepted:true,data:{name:'Fixture'}});
   await tick();
   assert.equal(owner.state.sessionReady, true);
+  return frames;
 }
+
+test('public category filters respect the current Host limit before sending a bulk request', async () => {
+  const {owner, sandbox} = ownerFixture('remote');
+  const group = size => Array.from({length:size}, (_, i) => 'tag' + i);
+  // category_browse.test.mjs verifies these shapes against the real definitions.
+  const game = [group(12), ['fourth']], long = [group(21), []];
+  let frames = await authorizeRemoteFixture(owner);
+  async function browse([tags, tag45s], allowed) {
+    const params = new URLSearchParams({q:'Song', offset:'18', limit:'18'});
+    for (const tag of tags) params.append('tag', tag);
+    for (const tag of tag45s) params.append('tag45', tag);
+    const before = frames.length;
+    const reply = sandbox.fetch('/api/d1/category-browse?' + params);
+    await tick();
+    assert.equal(frames.length - before, allowed ? 1 : 0, 'oversized filters could disconnect an older Host');
+    if (allowed) {
+      const {envelope} = frames.at(-1);
+      assert.equal(envelope.kind, 'catalog.category_browse');
+      assert.equal(envelope.lane, 'bulk');
+      assert.deepEqual(envelope.body, {tags, tag45s, query:'Song', offset:18, limit:18});
+      owner.handleDataMessage({type:'response', request_id:envelope.id, accepted:true, data:{items:[]}});
+      assert.equal((await reply).status, 200);
+    } else {
+      const response = await reply;
+      assert.equal(response.status, 400);
+      assert.equal((await response.json()).code, 'catalog_category_limit');
+    }
+    assert.equal(owner.state.pending.size, 0);
+    assert.equal(owner.state.sessionReady, true);
+  }
+  await browse(game, false);
+  await browse(long, false);
+  await browse([group(10), group(10)], true);
+  owner.resetPeer();
+  const joining = authorizeRemoteFixture(owner, {revision:1, category_browse_tag_limit:24});
+  // Authentication precedes the snapshot. A read during reconnect must wait for the new limit.
+  const query = new URLSearchParams(long[0].map(tag => ['tag', tag]));
+  const early = sandbox.fetch('/api/d1/category-browse?' + query);
+  frames = await joining;
+  const read = frames.find(frame => frame.envelope?.kind === 'catalog.category_browse');
+  assert.deepEqual(read?.envelope.body.tags, long[0]);
+  owner.handleDataMessage({type:'response', request_id:read.envelope.id, accepted:true, data:{items:[]}});
+  assert.equal((await early).status, 200);
+  await browse(game, true);
+  await browse(long, true);
+  await browse([group(24), group(24)], true);
+  await browse([group(25), []], false);
+  await browse([[], group(25)], false);
+  owner.resetPeer();
+  frames = await authorizeRemoteFixture(owner);
+  await browse(game, false);
+  await browse([[], group(11)], false);
+  owner.resetPeer();
+});
 
 test('room credentials are isolated, capped and retired on rejection, terminal close, expiry and native exit', async () => {
   const prefix='bilikara.internetRemote.room.', key=prefix+'R'.repeat(27);
