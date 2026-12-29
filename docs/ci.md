@@ -29,7 +29,7 @@ repository has the same branch and commit; Release and explicit Full calls never
 ## Full matrix and Gate
 
 One static matrix in `ci.yml` has desktop checks on Linux, Windows and macOS, mobile checks for
-Android and iOS, and nine Linux suites: libav, companion, cast 1/2 and 2/2, native business, shared
+Android and iOS, and ten Linux suites: libav, companion, cast 1/3 to 3/3, native business, shared
 1/4 to 4/4. Every row starts from its own checkout and no row depends on another's output; each
 Linux suite builds or restores its own verified FFmpeg libraries. The matrix has fail-fast disabled.
 

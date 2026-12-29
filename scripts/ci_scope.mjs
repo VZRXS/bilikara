@@ -75,7 +75,7 @@ export async function resolveCiPlan({github, context, requested = 'fast', warn =
   }
 }
 
-const shardCounts = {cast: 2, shared: 4};
+const shardCounts = {cast: 3, shared: 4};
 function shardRows(suite) {
   const count = shardCounts[suite];
   return Array.from({length: count}, (_, index) => {

@@ -15,7 +15,8 @@ manifest=.github/actions/desktop-checks/cast-session-companion-tests.txt
 cargo_test=(cargo test --manifest-path rust-runtime/Cargo.toml --locked --target host-tuple --lib --features native-host --)
 "${cargo_test[@]}" native_host::cast_session:: --ignored --list | sed -n 's/: test$//p' | LC_ALL=C sort > "$work/actual"
 diff -u "$manifest" "$work/actual"
-# Alternating sorted names leave the two longest cases on different runners.
+# Every n-th sorted name: the long cases of one topic are neighbours and land on
+# different runners.
 chunks=()
 for ((part=1; part<=parts; part++)); do
   awk -v part="$part" -v parts="$parts" '(NR - 1) % parts + 1 == part' "$manifest" > "$work/$part"
