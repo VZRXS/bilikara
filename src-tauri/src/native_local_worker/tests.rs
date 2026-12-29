@@ -12,6 +12,8 @@ use std::cell::Cell;
 #[derive(Default)]
 struct World {
     stage_active: bool,
+    /// The picture's layer refuses everything until the next reset.
+    stage_failed: bool,
     token: u64,
     delivered: u64,
     duration: i64,
@@ -40,6 +42,7 @@ impl StageOps for FakeStage {
     fn reset(&self, _enabled: bool) -> u64 {
         let mut world = lock(&self.0);
         world.token += 1;
+        world.stage_failed = false;
         world.delivered = 0;
         world.token
     }
@@ -47,7 +50,7 @@ impl StageOps for FakeStage {
         lock(&self.0).stage_active
     }
     fn failed(&self) -> bool {
-        false
+        lock(&self.0).stage_failed
     }
     fn delivered(&self) -> u64 {
         lock(&self.0).delivered
@@ -548,6 +551,44 @@ fn a_seek_while_the_stage_is_inactive_settles_and_prerolls_on_return() {
         .find(|v| v["observation"]["type"] == "playing")
         .unwrap();
     assert!(resumed["observation"]["position"].as_f64().unwrap() >= 10.0);
+}
+
+#[test]
+fn a_layer_that_failed_while_the_app_was_away_does_not_end_the_song() {
+    let world = world(30);
+    let mut bridge = bridge(&world);
+    let mut inbox = Inbox::new();
+    send(&mut bridge, load("a", true, 0.));
+    inbox.observed(&mut bridge, "a", "playing");
+    {
+        let mut world = lock(&world);
+        world.stage_active = false;
+        world.stage_failed = true;
+    }
+    inbox.until(&mut bridge, "suspended sink", |_| {
+        lock(&world).sinks_open == 0
+    });
+    let before = inbox.kinds("a").iter().filter(|k| *k == "playing").count();
+    lock(&world).stage_active = true;
+    inbox.until(&mut bridge, "resumed playback", |m| {
+        m.iter()
+            .filter(|v| {
+                v["observation"]["type"] == "playing" && v["observation"]["execution_id"] == "a"
+            })
+            .count()
+            > before
+    });
+    assert!(inbox.kinds("a").iter().all(|k| k != "error"));
+    // On the screen the same failure still ends it.
+    lock(&world).stage_failed = true;
+    inbox.observed(&mut bridge, "a", "error");
+    let error = inbox
+        .0
+        .iter()
+        .rev()
+        .find(|v| v["observation"]["type"] == "error")
+        .unwrap();
+    assert_eq!(error["observation"]["code"], "native-render-failed");
 }
 
 #[test]

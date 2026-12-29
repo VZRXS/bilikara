@@ -228,6 +228,11 @@ parent-child boundary described under [Windows](#windows-native-local-playback).
   allows it, see [iOS Host](ios-host.md). An interruption without permission to resume or a
   media-services reset clears play intent and waits for a new Play action.
   macOS does not suspend playback on ordinary focus changes.
+- iOS fails the picture's layer while the app may not decode, and freezes the page with it.
+  Neither is a failure of the player: the worker looks at the layer only while the app is on
+  the screen, after the reset that flushes it, and the page's deadlines count only the time in
+  which it ran (`deadline` in `static/native-playback.js`). The code of a real fallback is in
+  the diagnostics as `native_fallback`.
 
 Frame orientation and color, audio clock behavior, interruptions and route changes, stage
 transparency, whether the layer keeps its image across screens, and long sessions need

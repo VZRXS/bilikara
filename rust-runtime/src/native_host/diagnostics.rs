@@ -184,6 +184,15 @@ fn browser_playback(value: &Value) -> Value {
     }) {
         safe["chrome_platform"] = json!(platform);
     }
+    // Why the page gave the native player up: a fixed code, never a text.
+    if let Some(reason) = value["native_fallback"].as_str().filter(|reason| {
+        (1..=64).contains(&reason.len())
+            && reason
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    }) {
+        safe["native_fallback"] = json!(reason);
+    }
     safe
 }
 

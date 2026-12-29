@@ -229,6 +229,16 @@ test('native session executes claimed programs while Rust AppState owns every tr
     // Switch back, then an unrecoverable native failure falls back once.
     await page.evaluate(()=>changeMediaEnginePreference('gstreamer'));
     await page.waitForFunction(g=>state.hostPlaybackSession?.engine==='gstreamer'&&state.hostPlaybackSession.playbackGeneration===g&&state.hostPlaybackSession.readyCommitted,before,{timeout:30000});
+    // An engine chosen while a TV plays takes over when the song comes back, not
+    // only with the next one. Meanwhile no engine plays, and the setting names none.
+    await page.evaluate(()=>changeMediaEnginePreference('legacy'));
+    await page.waitForFunction(()=>state.hostPlaybackSession?.video instanceof HTMLVideoElement&&state.hostPlaybackSession.readyCommitted);
+    await page.evaluate(async()=>{const real=networkOutputOwnsPlayback;window.__casting=true;networkOutputOwnsPlayback=()=>window.__casting||real();render();
+      await changeMediaEnginePreference('gstreamer');});
+    const casting=await page.evaluate(()=>({engine:activeMediaEngine(),text:document.getElementById('playback-engine-status').textContent}));
+    assert.deepEqual(casting,{engine:'legacy',text:''});
+    await page.evaluate(()=>{window.__casting=false;render();});
+    await page.waitForFunction(g=>state.hostPlaybackSession?.engine==='gstreamer'&&state.hostPlaybackSession.playbackGeneration===g&&state.hostPlaybackSession.readyCommitted,before,{timeout:30000});
     await page.evaluate(()=>__fakeEngine.setFailLoad(true));
     await page.evaluate(()=>{const s=state.hostPlaybackSession;__fakeEngine.emit(s.mediaBackend.program,'error',{code:'pipeline-error',fatal:true,detail:'test'});});
     await page.waitForFunction(g=>state.mediaEngineFallback&&state.hostPlaybackSession?.engine!=='gstreamer'&&state.hostPlaybackSession?.playbackGeneration===g,before,{timeout:30000});

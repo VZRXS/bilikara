@@ -47,6 +47,29 @@
 
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+  // A deadline counts only the time in which the page ran. iOS freezes the page with
+  // the App that left the screen, and a plain timer is overdue at the return, before
+  // the player could report anything. Hidden there, it plays nothing to wait for.
+  const DEADLINE_STEP_MS = 500;
+  const FROZEN_GAP_MS = 2500;
+  const resting = () => globalThis.document?.hidden === true
+    && globalThis.document.documentElement?.dataset?.hostPlatform === "ios";
+  const ran = gap => resting() ? 0 : Math.min(Math.max(0, gap), FROZEN_GAP_MS);
+  function deadline(late, ms) {
+    let left = ms, at = Date.now(), timer = null;
+    const step = () => {
+      timer = setTimeout(() => {
+        const now = Date.now();
+        left -= ran(now - at);
+        at = now;
+        if (left > 0) step();
+        else late();
+      }, Math.min(DEADLINE_STEP_MS, left));
+    };
+    step();
+    return () => clearTimeout(timer);
+  }
+
   function newDocumentId() {
     return globalThis.crypto?.randomUUID?.() || (Date.now() + "-" + Math.random());
   }
@@ -179,7 +202,7 @@
     if (iosBridge?.platform === platform) return iosBridge;
     const pending = new Map();
     const early = new Map();
-    let timer = null, polling = false, admission = Promise.resolve(), failingSince = 0;
+    let timer = null, polling = false, admission = Promise.resolve(), failedAt = 0, failingFor = 0;
     const schedule = () => {
       if (timer !== null || polling || (!pending.size && !observers.size)) return;
       timer = setTimeout(poll, 60);
@@ -191,7 +214,7 @@
       try {
         const response = await platform.nativeMedia("poll", null);
         if (!Array.isArray(response?.messages)) throw failure("native-invalid-poll");
-        failingSince = 0;
+        failedAt = 0;
         for (const message of response.messages) {
           if (message.observation) {
             for (const listener of [...observers]) {
@@ -201,7 +224,7 @@
             const request = pending.get(message.ticket);
             if (request) {
               pending.delete(message.ticket);
-              clearTimeout(request.timeout);
+              request.cancel();
               request.resolve(message.result);
             } else {
               if (early.size >= 32) early.delete(early.keys().next().value);
@@ -213,9 +236,10 @@
         // Commands own their deadlines; a sustained failure while observers
         // depend on the poll is a lost engine for the active execution.
         const now = Date.now();
-        if (!failingSince) failingSince = now;
-        else if (now - failingSince >= TRANSPORT_LOSS_MS) {
-          failingSince = now;
+        failingFor = failedAt ? failingFor + ran(now - failedAt) : 0;
+        failedAt = now;
+        if (failingFor >= TRANSPORT_LOSS_MS) {
+          failingFor = 0;
           transportLost("native-transport-lost");
         }
       }
@@ -245,11 +269,11 @@
           return reply;
         }
         return new Promise((resolve, reject) => {
-          const timeout = setTimeout(() => {
+          const cancel = deadline(() => {
             pending.delete(ticket);
             reject(failure("native-command-timeout"));
           }, COMMAND_TIMEOUT_MS);
-          pending.set(ticket, {resolve, timeout});
+          pending.set(ticket, {resolve, cancel});
           schedule();
         });
       },
@@ -574,7 +598,7 @@
     };
 
     const quiet = () => {
-      if (silence !== null) clearTimeout(silence);
+      silence?.();
       silence = null;
     };
     // Report a lost engine or transport exactly like a fatal engine error;
@@ -599,7 +623,7 @@
     const watch = () => {
       quiet();
       if (state.disposed || !state.playing || state.settledSeekId < state.lastSeekId) return;
-      silence = setTimeout(() => lost("native-observation-timeout"), OBSERVATION_SILENCE_MS);
+      silence = deadline(() => lost("native-observation-timeout"), OBSERVATION_SILENCE_MS);
     };
 
     function accept(observation) {
@@ -815,11 +839,11 @@
             if (state.settledSeekId >= result.seek_id) return state.settledSeekId === result.seek_id;
             return new Promise((resolve) => {
               const waiter = { id: result.seek_id };
-              const timer = setTimeout(() => {
+              const cancel = deadline(() => {
                 state.waiters = state.waiters.filter(entry => entry !== waiter);
                 resolve(false);
               }, SEEK_SETTLE_TIMEOUT_MS);
-              waiter.resolve = (value) => { clearTimeout(timer); resolve(value); };
+              waiter.resolve = (value) => { cancel(); resolve(value); };
               state.waiters.push(waiter);
             });
           });

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const read = p => readFileSync(new URL('../'+p, import.meta.url), 'utf8');
 const source = read('static/native-playback.js');
+// Deadlines run in steps of this length; no test here waits for one to pass.
+const DEADLINE_STEP_MS = Number(source.match(/const DEADLINE_STEP_MS = (\d+);/)[1]);
 const program = {
   playback_generation: 7, item_id: 'windows', item_incarnation_id: 'inc',
   selected_audio_variant_id: 'audio', artifact_set_id: 'set',
@@ -17,7 +19,7 @@ function fixture({ unavailable = false } = {}) {
   // Run the next poll or retirement backoff; command and seek deadlines stay pending.
   async function tick() {
     await flush();
-    const item = [...tasks].find(([, value]) => value.delay > 0 && value.delay <= 1000);
+    const item = [...tasks].find(([, value]) => value.delay > 0 && value.delay <= 1000 && value.delay !== DEADLINE_STEP_MS);
     if (!item) return false;
     tasks.delete(item[0]);
     await item[1].fn();

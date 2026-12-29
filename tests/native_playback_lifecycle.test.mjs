@@ -29,8 +29,10 @@ function clock() {
     now = end;
     await flush();
   }
+  // The system stopped the page for so long: what was due meanwhile runs right afterwards.
+  const freeze = ms => { now += ms; };
   class FakeDate extends Date { static now() { return now; } }
-  return {set, clear, flush, advance, FakeDate, performance: {now: () => now}};
+  return {set, clear, flush, advance, freeze, FakeDate, performance: {now: () => now}};
 }
 
 function load(context, globals) {
@@ -44,7 +46,7 @@ function load(context, globals) {
 }
 
 /* Poll transport shared by iOS, macOS and Windows. */
-function pollFixture() {
+function pollFixture(globals = {}) {
   let ticket = 0;
   const commands = [], messages = [];
   const replies = new Map();
@@ -71,7 +73,7 @@ function pollFixture() {
       return {accepted: true};
     },
   };
-  const fixture = load({commands, messages, replies, state}, {BilikaraIosPlatform: platform});
+  const fixture = load({commands, messages, replies, state}, {BilikaraIosPlatform: platform, ...globals});
   fixture.observe = observation => messages.push({observation});
   return fixture;
 }
@@ -201,6 +203,39 @@ test('observation silence while playing is reported as a lost engine', async () 
   await f.advance(14_000);
   assert.equal(seen.some(o => o.type === 'error'), false);
   await f.advance(1_500);
+  assert.equal(seen.find(o => o.type === 'error')?.code, 'native-observation-timeout');
+});
+
+test('time in which iOS had stopped the page is nobody\'s silence', async () => {
+  const document = {hidden: false, documentElement: {dataset: {hostPlatform: 'ios'}}};
+  const f = pollFixture({document});
+  const {controller, seen, base} = await loaded(f);
+  const failed = () => seen.some(o => o.type === 'error') || controller.failure();
+  f.observe({...base, seq: 1, type: 'playing', position: 1});
+  await f.advance(100);
+  // The App left the screen while the song played, and came back an hour later.
+  f.freeze(3_600_000);
+  await f.advance(3_000);
+  assert.ok(!failed(), 'the player gets the time to report again');
+  f.observe({...base, seq: 2, type: 'paused', position: 2});
+  await f.advance(100);
+  // A song given to the player in the background is answered after the return.
+  document.hidden = true;
+  f.replies.delete('seek');
+  let applied = null;
+  void controller.seek(5, true).then(value => { applied = value; });
+  await f.advance(40_000);
+  assert.equal(applied, null, 'hidden on an iPhone it plays nothing and is not waited for');
+  document.hidden = false;
+  const ticket = f.commands.find(c => c.body.op === 'seek').ticket;
+  f.messages.push({ticket, result: {accepted: true, seek_id: 1}});
+  f.observe({...base, seq: 3, type: 'seek-settled', seek_id: 1, position: 5});
+  await f.advance(200);
+  assert.equal(applied, true);
+  // On the screen a player that says nothing any more is lost as before.
+  f.observe({...base, seq: 4, type: 'playing', position: 5});
+  await f.advance(100);
+  await f.advance(15_600);
   assert.equal(seen.find(o => o.type === 'error')?.code, 'native-observation-timeout');
 });
 

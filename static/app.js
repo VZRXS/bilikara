@@ -3380,15 +3380,14 @@ function renderPresentationOutputControl() {
   setTextContent(elements.presentationOutputMeta, metaText);
   button.disabled = disabled;
   setElementAttribute(button, "aria-checked", String(session.phase !== "inactive"));
-  // Without a screen there is nothing to switch on: its place offers to look again, as
-  // the wireless section above offers to connect. Looking again keeps the row as it is.
+  // Without a screen the switch has nothing to switch on: before it stands the offer to look
+  // again, as the wireless section above offers to connect. Looking again keeps the row as it is.
   const detect = elements.presentationDetectButton;
   if (detect) {
     const missing = session.phase === "inactive" && !networkRenderer && discovery !== "unsupported"
       && !presentationScreens().length;
     const focused = document.activeElement === (missing ? button : detect);
     detect.hidden = !missing;
-    button.hidden = missing;
     detect.disabled = state.presentationDisplayBusy || state.presentationControlBusy;
     detect.toggleAttribute("aria-busy", false);
     if (state.presentationDisplayBusy) detect.setAttribute("aria-busy", "true");
@@ -19243,10 +19242,10 @@ function renderMediaEngineSettings() {
     text = t("playbackEngine.fallbackStatus")
       .replace("{engine}", engineName(configured === "legacy" ? platformEngine : configured))
       .replace("{reason}", mediaEngineReason(state.mediaEngineFallback.reason));
-  } else if (configured !== "legacy" && active !== configured) {
-    text = (networkOutputOwnsPlayback() ? t("playbackEngine.networkOutputStatus")
-      : state.hostPlaybackSession ? t("playbackEngine.pendingStatus")
-        : t("playbackEngine.selectedStatus")).replace("{engine}", engineName(configured));
+  } else if (configured !== "legacy" && active !== configured && !networkOutputOwnsPlayback()) {
+    // While a TV plays the song no engine does; the chosen one is back with it.
+    text = t(state.hostPlaybackSession ? "playbackEngine.pendingStatus" : "playbackEngine.selectedStatus")
+      .replace("{engine}", engineName(configured));
   }
   if (detail.textContent !== text) detail.textContent = text;
   if (detail.hidden !== !text) detail.hidden = !text;
@@ -19597,12 +19596,19 @@ function renderPlayer(currentItem, playbackMode) {
     renderPresentationHostSurface();
     return;
   }
+  const handedBack=Boolean(state.networkOutputHoldingLocal);
   if(state.networkOutputHoldingLocal) {
     state.networkOutputHoldingLocal=false;
   }
   const reconciliation = reconcileHostPlaybackSession(currentItem);
   if (reconciliation.kind !== "mounted") {
     const retained=reconciliation.session;
+    // An engine that was chosen while a TV played takes over with the song's return.
+    if (handedBack && !retained?.native && shouldMountNativeHostPlayback(retained)
+      && isCurrentHostPlaybackSession(retained, retained.video, retained.audio)) {
+      remountCurrentHostPlaybackSession(retained, { reason: "switch" });
+      return;
+    }
     if (["android", "ios", "macos", "windows"].includes(retained?.engine) && selectedMediaEngine() === "legacy" && retained.native) {
       remountCurrentHostPlaybackSession(retained, { reason: "presentation" });
       return;
@@ -23063,6 +23069,7 @@ function diagnosticPlayerInfo() {
     state_poll_in_flight: Boolean(state.statePollInFlight),
     native_http: state.hostHttpTransport ? {...state.hostHttpTransport} : {kind:"web"},
     native_output:state.nativeOutputPreview?.diagnostics()||null,
+    native_fallback: state.mediaEngineFallback?.reason || null,
     has_valid_state_response: Boolean(state.hasValidStateResponse),
     ready_committed: Boolean(session?.readyCommitted),
     current_pair: Boolean(session && isCurrentHostPlaybackSession(session, video, audio)),

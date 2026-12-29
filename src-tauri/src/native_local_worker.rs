@@ -628,9 +628,6 @@ impl<B: Backend> Playback<B> {
         } else if pause {
             self.pause_output()?;
         }
-        if self.stage().failed() {
-            return Err("native-render-failed");
-        }
         if !self.stage().active() {
             if !self.suspended {
                 self.refresh_clock()?;
@@ -649,6 +646,12 @@ impl<B: Backend> Playback<B> {
             if !self.ended {
                 self.reset(self.position)?;
             }
+        }
+        // iOS fails the picture's layer while the App may not decode. That is no error
+        // of the song: the reset above flushes the layer, and only a failure of an App
+        // on the screen counts.
+        if self.stage().failed() {
+            return Err("native-render-failed");
         }
         if self.ended {
             return Ok(());
