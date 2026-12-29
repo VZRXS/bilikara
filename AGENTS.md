@@ -813,6 +813,7 @@ Choose a component by its role and reuse the shared definition. How to choose em
   after an input and chooses nothing. At rest a selected tab paints its own background; nothing is measured
   and no block exists. Scroll a row to a tab by its place in the layout (`reveal`), never by its box: while it
   comes in it stands elsewhere, and on iOS the row would stay there.
+- In the rating dialog, the stars fade with the song but stay in place horizontally during drags and tab changes.
 - The outgoing desktop workspace keeps its layout, size and scroll position.
 - A row menu that opens on a page which still slides ends that motion first: the page would carry the menu.
 - The iOS back gesture in Settings follows the finger and can be cancelled; a click at a threshold is not
