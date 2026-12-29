@@ -75,6 +75,7 @@ open class MainActivity : TauriActivity() {
   override fun onResume() {
     super.onResume()
     HostMediaPlayback.foreground = true
+    HostEndingService.watch(this)
     hostLocalPlayback.foreground(true)
     hostPresentation.setForeground(true)
   }

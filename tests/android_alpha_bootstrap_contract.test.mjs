@@ -308,3 +308,14 @@ test("Android cast stop reasons share one table with Rust and the Host documenta
   assert.match(service, /onTaskRemoved[\s\S]*stopOutput\(HostMediaPlayback\.STOP_TASK_REMOVED, servedLease\)/);
   assert.match(service, /gate\.end\(lease\)/);
 });
+test("a swiped task leaves the Host the time to end and to empty its cache", () => {
+  const manifest = readFileSync(path.join(TAURI, "gen/android/app/src/main/AndroidManifest.xml"), "utf8");
+  const declared = manifest.match(/<service android:name="\.HostEndingService"[^>]*>/)?.[0];
+  assert.match(declared, /android:exported="false"/);
+  // stopWithTask would end the service before it is told that the task is gone.
+  assert.doesNotMatch(declared, /stopWithTask|foregroundServiceType/);
+  const source = readFileSync(path.join(TAURI, "gen/android/app/src/main/java/com/bilikara/app/HostEndingService.kt"), "utf8");
+  const kept = Number(source.match(/LONGEST_MS = ([\d_]+)L/)[1].replaceAll("_", ""));
+  const drain = Number(readFileSync(path.join(TAURI, "src/android_exit.rs"), "utf8").match(/DRAIN_TIMEOUT: Duration = Duration::from_secs\((\d+)\)/)[1]);
+  assert.ok(kept > drain * 1000, "the process has to outlive the end of the Host");
+});

@@ -92,6 +92,8 @@ fn initialize(app: &tauri::App) -> Result<NativeHost, Failure> {
         }
         failure
     })?;
+    // Songs are loaded again when they are needed; a backup of the phone has no use for them.
+    crate::ios_export::keep_out_of_backups(&directory.join("media"));
     if let Err(error) = host.set_app_version(&app.package_info().version.to_string()) {
         drop(host);
         let _ = execute_app_state(AppStateRequest::Shutdown { schema_version: 1 });

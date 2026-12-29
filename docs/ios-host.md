@@ -87,8 +87,10 @@ provisioning profile, so its artifact expires after seven days and is not publis
 status requests never start another one.
 
 Data lives in Tauri's `app_data_dir` (`Library/Application Support/<bundle identifier>`), prepared
-exports in the app's cache directory. The media cache is not yet excluded from backups, and no
-special file protection class is set. Finished cache directories are published with `renamex_np` and
+exports in the app's cache directory. The media cache is excluded from iCloud and computer backups
+(`keep_out_of_backups` in `ios_export.rs`); it cannot stay in `Library/Caches`, which the system may
+empty while songs wait. iOS does not tell a suspended app that it is ended, so a start removes the
+songs left by the previous run. No special file protection class is set. Finished cache directories are published with `renamex_np` and
 `RENAME_EXCL`: publication fails if the destination exists in any form or the file system lacks the
 call. There is no overwrite and no check-then-rename fallback.
 

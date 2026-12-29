@@ -158,6 +158,23 @@ fn owned_directory(name: &str) -> bool {
                 && id.parse::<u32>().is_ok()
         })
 }
+/// Marks a directory, and with it everything inside, as not part of iCloud and computer backups.
+pub(crate) fn keep_out_of_backups(directory: &Path) {
+    let Some(path) = directory.to_str() else {
+        return;
+    };
+    let url = NSURL::fileURLWithPath(&objc2_foundation::NSString::from_str(path));
+    // SAFETY: the value of this key is a boolean number.
+    if let Err(error) = unsafe {
+        url.setResourceValue_forKey_error(
+            Some(&objc2_foundation::NSNumber::numberWithBool(true)),
+            objc2_foundation::NSURLIsExcludedFromBackupKey,
+        )
+    } {
+        eprintln!("ios_media_backup_exclusion_failed {}", error.code());
+    }
+}
+
 pub(crate) fn clean_stale(cache: &Path) {
     let Ok(entries) = std::fs::read_dir(cache) else {
         return;

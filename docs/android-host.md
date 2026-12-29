@@ -19,6 +19,10 @@ engines](media-backend.md#android-native-local-playback), [casting](cast-media-o
 - A **new session** archives the songs played in the previous one and clears its singers, queue and
   session records. Archives are never deleted silently; the export list offers each of them. Rust
   renders the exports, the shell only saves the finished file through the system save window.
+- The media cache is emptied when the Host ends, and again by the next start. `HostEndingService`
+  keeps the process for a few seconds after the task is swiped from Recents, so that the Host can end as
+  it does on Back. It is a best effort: Android stops it once the App has been in the background for a
+  while, and some vendors end every process at once.
 - Diagnostics report App, Android, device, ABI and WebView. On API 30+ an export also says why the
   previous main process ended, as enumerated names and numbers, never the system description or
   process name. Only an export asks for it, and Rust checks every value again.
