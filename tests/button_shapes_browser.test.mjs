@@ -37,12 +37,17 @@ const OTHER_ROLES = [
 ];
 
 const read = others => {
-  const result = {buttons: [], keys: [], triggers: [], switches: [], fields: [], tags: {}, pushed: []};
+  const result = {buttons: [], keys: [], triggers: [], switches: [], fields: [], tags: {}, pushed: [], backs: []};
   const outlined = style => parseFloat(style.borderTopWidth) > 0 && !/^(transparent|rgba\(.*, 0\))$/.test(style.borderTopColor);
   // Keys of a value: the steps of delay, volume and pitch, and the reset beside them.
   for (const node of document.querySelectorAll('[class*="-step-button"], [class*="-reset-button"]:not(.cache-data-reset-button), [data-volume-step], [data-volume-reset]')) {
     const style = getComputedStyle(node);
     result.keys.push({name: node.id || node.className, text: node.textContent.trim(), outlined: outlined(style), size: style.fontSize, weight: style.fontWeight});
+  }
+  // One level up: the same circle everywhere, in a path and in the Settings of a phone.
+  for (const node of document.querySelectorAll('.tag-browser-back, #follow-browse-back, #favlist-browse-back, #sources-follow-back, html[data-host-layout="portrait"] .android-settings-back')) {
+    const {width, height, borderTopLeftRadius} = getComputedStyle(node);
+    result.backs.push(`${width} ${height} ${borderTopLeftRadius}`);
   }
   // An icon alone is in the middle: the room for a label beside it would push it aside.
   for (const node of document.querySelectorAll('.ui-icon:empty')) {
@@ -105,7 +110,8 @@ test('every text button is a square or a pill', {skip: process.platform !== 'lin
   browser = await chromium.launch({headless: true});
   const pill = button => button.radius === '999px';
   const tag = height => `${height} | 0px 8px | 12px 400 | 999px | 0px | none | auto`;
-  const check = (place, {buttons, keys, triggers, switches, fields, tags, pushed}) => {
+  const check = (place, {buttons, keys, triggers, switches, fields, tags, pushed, backs}) => {
+    assert.deepEqual(backs.filter(back => back !== '44px 44px 50%'), [], `${place}: one level up is a 44px circle`);
     assert.deepEqual(pushed, [], `${place}: an icon without a label is in the middle of its button`);
     assert.deepEqual(tags, {row: tag('26px'), alone: tag('26px'), dock: tag('18px')}, `${place}: the tag of a singer is information, not a button`);
     const odd = buttons.filter(button => pill(button)

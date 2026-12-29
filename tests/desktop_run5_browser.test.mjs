@@ -469,7 +469,7 @@ for (const kind of ['phone', 'remote']) {
   test(`09 ${kind} pool weights and counts fit narrow sheets in every language`, {skip, timeout: 120000}, async t => {
     const {page} = await open(t, kind, {width: 360, height: 760});
     const dialog = await openPool(page, kind);
-    for (const width of [360, 390, 412]) {
+    for (const width of [320, 360, 390, 412]) {
       await page.setViewportSize({width, height: 800});
       for (const language of LANGUAGES) {
         await page.evaluate(language => setLanguage(language), language);
@@ -477,9 +477,11 @@ for (const kind of ['phone', 'remote']) {
         const g = await poolGeometry(dialog);
         const detail = JSON.stringify({kind, width, language, ...g});
         assert.equal(g.overflow || g.clash, false, detail);
-        // The two shares are the tabs that choose which list shows.
+        // Each share stands at its end of the slider; the tabs only name the lists.
+        assert.ok(g.uid.width > 0 && Math.abs(g.uid.left - g.slider.left) <= 1 && g.favlist.width > 0 && Math.abs(g.favlist.right - g.slider.right) <= 1, detail);
+        assert.ok(g.sides.every(side => /\d+%$/.test(side)), detail);
         const tabs = dialog.locator('.pool-config-sides [role="tab"]');
-        assert.deepEqual(await tabs.allTextContents(), g.sides, detail);
+        assert.deepEqual(await tabs.allTextContents(), ['UID', {zh: '收藏夹', en: 'Favorites', ja: 'お気に入り'}[language]], detail);
         for (const [index, tab] of (await tabs.all()).entries()) {
           await tab.click();
           const shown = await poolGeometry(dialog);

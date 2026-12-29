@@ -4083,16 +4083,6 @@ body.remote-identity-modal-open {
   user-select: none;
 }
 
-.contextual-info-glyph {
-  width: 18px;
-  height: 18px;
-  border: 1px solid currentColor;
-  border-radius: 50%;
-  display: inline-grid;
-  place-items: center;
-  font: italic 700 11px/1 Georgia, serif;
-}
-
 .remote-info-button:focus-visible {
   outline: var(--action-focus-outline, 1px solid var(--accent));
   outline-offset: var(--field-focus-outline-offset, -1px);
@@ -4969,7 +4959,6 @@ html { scroll-padding-bottom: calc(80px + max(12px, env(safe-area-inset-bottom, 
   cursor: pointer;
 }
 .ear-monitor-switch input:disabled { cursor: not-allowed; }
-.ear-monitor-switch input:disabled + .cache-preview-switch { opacity: .55; }
 
 #remote-ear-monitor select {
   /* The native picker and option DOM retain the complete track label. */
@@ -5871,13 +5860,6 @@ html.remote-modal-scroll-locked {
 }
 
 
-/* Pointer/touch actions must not inherit a keyboard ring through modal autofocus.
-   Keep actual borders (notably the header menu) and keyboard focus cues intact. */
-:root[data-remote-input-modality="pointer"] body :is(button, [role="button"]):is(:focus, :focus-visible) {
-  --field-focus-outline: none;
-  --filled-action-focus-outline: none;
-  --action-focus-outline: none;
-}
 :root[data-remote-input-modality="pointer"] .playback-dock:focus {
   box-shadow: var(--rest-shadow);
 }

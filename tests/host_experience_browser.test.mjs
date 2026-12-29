@@ -1343,6 +1343,33 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
     assert.equal(requests,1);
   });
 
+  test(`${name} fullscreen says that the song is paused for as long as it is`, { skip: nativeLimit, timeout: 60000 }, async t => {
+    const { page } = await open(t, engine);
+    const card = page.locator('#presentation-feedback [data-feedback-category="playback"].is-visible');
+    await page.evaluate(() => {
+      fetchState = async () => {}; state.eventSource?.close(); setLanguage('zh');
+      const item = { id: 'song', item_incarnation_id: 'song', display_title: 'Song', cache_status: 'ready' };
+      state.data.current_item = item; shouldHoldCurrentItemForTransition = () => false; networkOutputOwnsPlayback = () => false;
+      window.pausedSession = { readyCommitted: true, phase: 'paused', logicalPlayIntent: false };
+      Object.defineProperty(state, 'hostPlaybackSession', { configurable: true, get: () => window.pausedSession, set() {} });
+      renderPlayer = () => {};
+      renderPresentationFeedback();
+    });
+    // Paused before the picture filled the screen, and nobody presses anything there.
+    await page.evaluate(() => { elements.playerPanel.classList.add('is-tauri-fullscreen'); handleFullscreenChange(); });
+    await card.waitFor(); assert.equal(await card.locator('.presentation-feedback-label').textContent(), '已暂停');
+    await page.waitForTimeout(2600); assert.equal(await card.isVisible(), true, 'longer than any other card');
+    // A seek has its place for its time, and then the pause is back.
+    await page.evaluate(() => showPresentationOperationFeedback({ kind: 'seek', value: '1:00' }));
+    await page.waitForFunction(() => document.querySelector('#presentation-feedback .presentation-feedback-value')?.textContent === '1:00');
+    await page.waitForFunction(text => document.querySelector('#presentation-feedback .is-visible .presentation-feedback-label')?.textContent === text, '已暂停', { timeout: 5000 });
+    // Resumed, it leaves with the card of the play.
+    await page.evaluate(() => { Object.assign(pausedSession, { phase: 'playing', logicalPlayIntent: true, presentationFeedbackPlayPending: true }); renderPresentationFeedback(); });
+    assert.equal(await card.isVisible(), true, 'until the song is heard');
+    await page.evaluate(() => { pausedSession.presentationFeedbackPlayPending = false; showPresentationOperationFeedback({ kind: 'play', value: '' }); });
+    await page.waitForFunction(() => !document.querySelector('#presentation-feedback .is-visible'), null, { timeout: 5000 });
+  });
+
   test(`${name} fullscreen feedback follows acknowledged operations without controls, focus theft or replay`, {
     skip: nativeLimit, timeout: 90000,
   }, async t => {

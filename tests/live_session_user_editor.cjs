@@ -136,7 +136,8 @@ const [exe, directory, executablePath] = process.argv.slice(2);
     await host.locator('#session-user-rename-input').fill('Unsent draft');
     await second.evaluate(async()=>applyRemoteIdentity(await apiPost('/api/remote-identity/rename',
       {name:'Synced',user_id:state.remoteIdentity.userId,expected_name:state.remoteIdentity.name})));
-    await host.locator('.session-user-rename-panel').waitFor({state:'hidden'});
+    // The editor before this one may still be on its way out.
+    await host.waitForFunction(()=>!document.querySelector('.session-user-rename-panel'));
     await host.waitForFunction(()=>state.data.session_users.includes('Synced'));
     checks.push("external rename dismisses a stale editor without submitting its draft");
     // Canceling a drag must not reorder. An SSE edit cancels an in-flight drag.

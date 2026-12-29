@@ -116,8 +116,8 @@ for(const engine of [chromium,webkit])for(const platform of ['desktop','android'
       // Heading and action share the panel's inset, as the external screen's switch does.
       const geometry=await host.locator('#cast-settings').evaluate(section=>{
         const box=selector=>section.querySelector(selector).getBoundingClientRect(),panel=section.closest('#presentation-settings-panel').getBoundingClientRect();
-        const icon=box('.presentation-output-icon'),title=box('#cast-title'),scan=box('#cast-open'),external=section.parentElement.querySelector('#presentation-output-button').getBoundingClientRect();
-        return {left:icon.left-panel.left,right:panel.right-scan.right,external:external.right-scan.right,separate:title.right<=scan.left,level:scan.top+scan.height/2-icon.top-icon.height/2};
+        const icon=box('.presentation-output-icon'),title=box('#cast-title'),scan=box('#cast-open'),own=box('.cache-preview-switch'),external=section.parentElement.querySelector('#presentation-output-button').getBoundingClientRect();
+        return {left:icon.left-panel.left,right:panel.right-own.right,external:external.right-own.right,separate:title.right<=scan.left&&scan.right<own.left,level:scan.top+scan.height/2-icon.top-icon.height/2};
       });
       assert.ok(Math.abs(geometry.left-geometry.right)<=1&&Math.abs(geometry.level)<=1&&Math.abs(geometry.external)<=1&&geometry.separate,JSON.stringify(geometry));
     }
@@ -978,7 +978,8 @@ for(const [engine,nativeOutput] of [[chromium,false],[webkit,false],[chromium,tr
     assert.ok(pending.session.request_id);
     assert.equal(await page.locator('#ktv-scanner').isVisible(),false);
     await host.locator('#cast-modal').waitFor({state:'visible'});
-    assert.equal(await host.locator("#ktv-host-reject").isVisible(),true);
+    // The dialog may still be open from before; the request appears in it.
+    await host.locator('#ktv-host-reject').waitFor({state:'visible'});
     assert.equal(await host.locator("#ktv-host-cancel").isVisible(),false);
     await shot(host,`host-scan-approval-${engine.name()}`);
     await host.locator('#ktv-host-approve').click();
@@ -1032,9 +1033,13 @@ for(const [engine,nativeOutput] of [[chromium,false],[webkit,false],[chromium,tr
   await page.locator('#remote-menu-toggle').click();await page.locator('#ktv-menu-toggle').click();
   await page.locator('#ktv-menu-scan').waitFor({state:'hidden'});
   await openCastMenu(host);await host.locator('#cast-open').scrollIntoViewIfNeeded();
-  await host.waitForFunction(()=>document.querySelector('#cast-open').textContent===t('cast.disconnect'));
-  await shot(host,`host-device-disconnect-${engine.name()}`);
+  // The menu manages the device; Disconnect is in the dialog.
+  await host.waitForFunction(()=>document.querySelector('#cast-open').textContent===t('cast.menuManage'));
   await host.locator('#cast-open').click();
+  const disconnect=host.locator('#cast-modal button:visible',{hasText:await host.evaluate(()=>t('cast.disconnect'))});
+  await disconnect.waitFor();
+  await shot(host,`host-device-disconnect-${engine.name()}`);
+  await disconnect.click();
   await page.locator('#ktv-menu-scan').waitFor({state:'visible'});
   assert.equal(await page.locator('#ktv-menu-scan').isEnabled(),true,'Host disconnect reopens the Remote entry through SSE');
   await page.locator('#ktv-menu-scan').click();await approve();

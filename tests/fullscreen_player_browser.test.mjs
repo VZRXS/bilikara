@@ -63,6 +63,7 @@ test('Edge/Chromium fullscreen keeps entry quiet and restores real pointer, keyb
     ${section('function requestElementFullscreen(', 'function clearPlayerFrameClickTimer(')}
     ${section('function clearLocalPlayerControlsHideTimer()', 'function mountedLocalVideoElement()')}
     ${section('function hidePlayerControls(', 'function toggleMountedLocalPlayback()')}
+    function syncPausedFeedback() {}
     ${section('function handleFullscreenChange()', 'async function deferCurrentSong(')}
     ${section('state.playerFullscreenInteraction =', 'elements.playerFullscreenButton?.addEventListener("click"')}
     ${section('  ["pointerenter", "pointermove", "pointerdown", "touchstart", "focus"].forEach', '  addMountedPlayerListener(video, "ended",')}

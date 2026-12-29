@@ -519,7 +519,7 @@ Choose a component by its role and reuse the shared definition. How to choose em
 | Top-bar triggers, actions on the full-screen picture and the audience window | 44px, 14px bold | 14px corners |
 | Compact preference selects | 34px, 12px bold, 44px touch target | Fully round |
 | Dialog close; refresh and regenerate | 32px, 44px touch target | Circle |
-| One level up inside a browse path (category, name, artist, UP, favorites) | 44px, chevron only | Circle |
+| One level up: inside a browse path (category, name, artist, UP, favorites) and in the phone's Settings | 44px, chevron only | Circle |
 | Request tabs, rating and scope tabs | 48px track | Shared segments, `request-tabs.css` |
 | Page arrows; page number | 44px in a 52px slot; 32px field | Same parts on both clients |
 | Remote seek and next; play | 44px; 48px | Circles on one line |
@@ -601,6 +601,9 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - Explanations go into a help button directly behind the text they explain, before any control of that row.
   Only the button answers, not the text, the row or the blank beside it.
 - The target grows away from the text, never covers a control and never makes a title taller.
+- Where a text may take two lines, the button follows the end of the last one: put both into a `.help-label`
+  (`ui-surfaces.css`). A flex row leaves it behind an empty rest of the longest line.
+- Its icon is an upright i in a circle, drawn by one rule in `ui-surfaces.css` and not by a font.
 - Help is a short written statement, not conversation. Several choices stand one per line as "Name: what it
   does". No italics and no accent color in a bubble.
 - Keep prerequisites, errors with a way out, privacy text and confirmations visible instead.
@@ -632,11 +635,18 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - The Cast devices menu holds both ways to a big screen, casting above and the external screen below, with
   one layout: icon, title with help, one state line, switch, tools. Settings → Casting and headphones holds
   what is rarely changed. Never build a second controller for either.
-- The switch only turns the output on and off. Without a device one Connect action stands in its place, without
-  an external screen one Detect action.
-- The screens are details of the external screen's row: a chevron after the switch unfolds Identify, refresh, the
-  shapes and the list. They unfold by themselves only while no screen is chosen, and without a screen there is no
-  chevron. What to do about a missing screen stands in the help.
+- The switch only turns the output on and off. It always ends its row, dimmed while there is nothing to switch
+  on, so that nothing moves when a device or a screen comes or goes. Before it stands one action: Connect without
+  a device and Manage with one, Detect without an external screen. Disconnect is in the device dialog alone: in
+  the menu it looks like the switch, which keeps the device. How a delay is applied is an option of the connected
+  device there, only while its live output runs.
+- Name and state of both rows are one size (`help`). The state is green while a device is connected or plays and in
+  the danger color when something is wrong, else muted, also in a pause and on the way from one state to another. A
+  long name ends in an ellipsis before a state does. The state of account sync in its heading has the same three.
+- The screens are details of the external screen's row: a chevron before the switch unfolds the row "Choose screen"
+  with Identify and refresh, the shapes and the list, so that both switches of the menu stand at one edge. They
+  unfold by themselves only while no screen is chosen, and without a screen there is no chevron. What to do about
+  a missing screen stands in the help.
 - Every successful connection turns the output on once, whatever formats the receiver declares; off by hand
   stays off. An AirPlay screen says nothing about DLNA.
 - Turning the output off keeps connection, platform lease and Pure K registration and restores local
@@ -658,6 +668,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - State, its buttons and what went wrong stand together above the list, so that nobody has to look for one below
   the devices. Only a typed address is answered at its form, and a scan under its picture. A name without a state
   or an action is not repeated below the list.
+- After a test that found everything usable, its verdict and the row of the device name the composited picture and
+  where to choose it, until it is chosen. Automatic never takes it.
 - A receiver out of reach keeps its error, and one muted line below says that another network is tried by itself,
   with its own Cancel; searching and other devices stay one press away. On the Remote that scanned, the Cancel of
   the session ends it. It is not shown as connecting.
@@ -705,9 +717,11 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - The color follows the theme and the actual surface; on a filled action it is the action's own foreground,
   inside the fill. A check box and a radio button carry the line outside. Correct contrast by color, never by
   a wider line. Focus changes nothing else: no size, position, fill or resting shadow.
-- Keep keyboard focus visible, also after a dialog closes. A pointer press leaves no ring, also not on the
-  button to which a script moves the focus after a tap, and does not suppress later keyboard focus. Leave room for the halo at scroll edges; solve clipping there, not with an
-  inset shadow for a whole client.
+- Keep keyboard focus visible, also after a dialog closes. After a press, and before the first key, only text
+  fields and selects show their focus: no button, dialog, heading, link, list or switch to which a script moves it.
+  One rule in `ui-surfaces.css` does this for both clients; the first key brings every ring back. Typing into a field
+  by touch is no such key, nor is the Done of that keyboard (`typedOnScreen` in `export-guard.js`). Leave room for
+  the halo at scroll edges; solve clipping there, not with an inset shadow for a whole client.
 - An update that repaints a list leaves the focus on the row action it was on.
 - Escape ends one thing at a time: the candidates of an input method, a selection or an edit, then the layer.
 - The legacy WebView keeps its fallback.
@@ -731,7 +745,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
   move. An open one has a stronger accent outline, a pressed one a darker surface.
 - Close icons change color only; they never move or grow.
 - The system's tap highlight is off, so `ui-surfaces.css` tints every enabled action while it is pressed. A
-  component with a pressed surface of its own sets `--press-tint` to transparent.
+  component with a pressed surface of its own, or whose box is larger than the shape it shows, sets `--press-tint` to
+  transparent.
 - Menus open by click, Enter or Space. The hover preview of the phone QR code is separate: opening the full
   menu replaces it at once, and closing the menu must not flash it.
 - A label may toggle its switch within its own row, never over a neighbor. The guide-vocal switch shows no
@@ -847,7 +862,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
   and breaks Japanese between phrases; a new text joins it. WebKit would even out every line of Chinese and
   Japanese with it, so their lines fill up there, and `help-text.js` keeps the end of a bubble's text together.
   Short centered guidance in Chinese breaks after a clause. In `i18n.json` a no-break space joins a number to
-  its Japanese counter, a zero-width space marks where a category name may break. No line starts with a small
+  its Japanese counter, a word joiner after the hyphen keeps "Wi-Fi" in one piece, a zero-width space marks where a
+  category name may break. No line starts with a small
   kana or a long vowel mark.
 - The confirming button names its action (`CONFIRM_ACTION_KEYS` in `static/app.js`).
 - The Remote asks in its own page, never with the browser's `confirm()`: a web view without dialogs answers
@@ -1048,7 +1064,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - Cards at the right of the fullscreen picture report confirmed operations only: volume, delay, pitch, play,
   pause, seek, next. No loads, defaults, reordering, progress or edits of users; Host toasts own those.
 - At most two cards, the newer below. The same kind keeps its place and starts its time again; a third kind
-  replaces the oldest without a queue. Replays and translations do not extend them. They take no input and
+  replaces the oldest without a queue. A pause alone keeps its card until the song goes on, so that nobody takes
+  a still picture for a fault, and never gives way to another kind. Replays and translations do not extend them. They take no input and
   no focus, and cast no shadow, which would darken the card beside them.
 
 **Remote page in two columns**

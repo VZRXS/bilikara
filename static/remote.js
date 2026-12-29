@@ -7,17 +7,19 @@ let playbackRestartMenu = null;
 let playbackSheetGesture = null;
 // Modal autofocus can inherit :focus-visible from an input or keyboard action.
 // Track explicit pointer use without blurring controls or disrupting focus traps.
+// Before the first key nobody needs the ring, also not on a dialog that opened by itself.
+document.documentElement.dataset.remoteInputModality = "pointer";
 document.addEventListener("pointerdown", () => {
   document.documentElement.dataset.remoteInputModality = "pointer";
 }, true);
 // Assistive activation can arrive as a trusted click without a preceding key.
 document.addEventListener("click", (event) => {
-  if (event.isTrusted && event.detail === 0 && !event.pointerType) {
+  if (event.isTrusted && event.detail === 0 && !event.pointerType && !globalThis.BilikaraExportGuard?.typedOnScreen(event)) {
     document.documentElement.dataset.remoteInputModality = "keyboard";
   }
 }, true);
 document.addEventListener("keydown", (event) => {
-  if (!event.altKey && !event.ctrlKey && !event.metaKey) {
+  if (!event.altKey && !event.ctrlKey && !event.metaKey && !globalThis.BilikaraExportGuard?.typedOnScreen(event)) {
     document.documentElement.dataset.remoteInputModality = "keyboard";
   }
 }, true);

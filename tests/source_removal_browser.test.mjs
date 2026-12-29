@@ -1188,7 +1188,8 @@ for(const android of [false,true])test(`${android?'touch portrait shared Android
   await settleSourceFit(page);
   assert.deepEqual(new Set(read(data,'gatcha_uids.json').uids),new Set(ids.filter(id=>!selected.has(id))));
   assert.match(await footer.locator('.source-selection-count').textContent(),/0/u);
-  assert.equal(await grid.getAttribute('inert'),null,'grid releases pending guard');
+  // The renewed list may load once more, and is inert for as long.
+  await waitFor(async()=>await grid.getAttribute('inert')===null,'grid releases pending guard');
   await settleSourceCompletion(page,host);
   await exitSelection(footer,android);
   await page.locator('[data-sources-mode="favorites"]').click();

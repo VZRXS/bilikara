@@ -59,6 +59,8 @@ const KEY_HANDLERS = {
   // handlers are bubbling document listeners: the dispatcher captures first and
   // stops the event whenever a layer is open.
   'remote.js': 6,
+  // Handles no key: it tells a real one from the keyboard on the screen.
+  'export-guard.js': 1,
   // Element listeners on the surface itself, behind the dispatcher's document
   // capture listener; they act only on Host or when no dispatcher is passed.
   'song-detail.js': 2,

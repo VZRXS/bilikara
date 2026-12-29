@@ -284,6 +284,13 @@ for (const [role, platform, width, height] of [['host', 'desktop', 1440, 900], [
       held(await places(), tall, view);
     }
     assert.ok(tall.card[1] <= height && tall.actions[1] <= tall.card[1], JSON.stringify(tall));
+    if (width === 851) {
+      await tab(page, 'pool').click();
+      await page.setViewportSize({width, height: height - 40});
+      const low = await places();
+      assert.ok(low.card[1] <= height - 40 && low.actions[1] <= low.card[1] && low.overflow <= 0, JSON.stringify(low));
+      await page.setViewportSize({width, height});
+    }
     // The sentence about a long name takes two lines; a short one gives the second back to the list.
     await tab(page, 'category').click();
     const chosen = await page.evaluate(() => { setLanguage('en'); const name = [...document.querySelectorAll('[data-gatcha-scope-tabs] ~ .gatcha-scope-panel .gatcha-scope-card')].sort((a, b) => b.textContent.length - a.textContent.length)[0]; name.click(); return document.querySelector('.gatcha-scope-summary strong').textContent; });
@@ -300,6 +307,24 @@ for (const [role, platform, width, height] of [['host', 'desktop', 1440, 900], [
     if (width === 744) assert.ok(again.card[1] - again.card[0] < tall.card[1] - tall.card[0] - 60, JSON.stringify([again, tall]));
   });
 }
+
+// The dialog keeps the height of its tallest view; a short list used to hand the rest to the rows above it.
+for (const [role, platform] of [['host', 'ios'], ['host', 'android'], ['remote', 'desktop']]) test(`${role} ${platform} a short pool keeps its rows together after the categories`, {skip, timeout: 60000}, async t => {
+  const {page} = await open(t, role, {platform, sources: 1, viewport: {width: 390, height: 844}});
+  const read = () => page.evaluate(() => {
+    const box = selector => document.querySelector(selector).getBoundingClientRect(), list = box('#gatcha-pool-uid-options'), tools = box('#gatcha-pool-uid-select-all');
+    return {body: box('.pool-config-body').height, caption: box('#gatcha-pool-weight-slider').top - box('.pool-weight-scale').top, tabs: box('.pool-config-sides').top - box('.pool-weight-scale').top,
+      segment: box('.pool-config-sides').height, tools: list.top - tools.bottom};
+  });
+  const views = page.locator('[data-gatcha-scope-tabs] [data-scope-view]');
+  const before = await read();
+  await views.nth(1).click(); await page.locator('[data-gatcha-scope-panel]').waitFor({state: 'visible'});
+  await views.nth(0).click(); await page.locator('#gatcha-pool-weight-slider').waitFor({state: 'visible'});
+  const after = await read(), detail = JSON.stringify({before, after});
+  assert.ok(after.body > before.body + 40, 'the dialog kept the height of the categories ' + detail);
+  assert.deepEqual({...after, body: 0}, {...before, body: 0}, detail);
+  assert.ok(after.segment <= 50 && after.tools <= 14, detail);
+});
 
 test('a pool dialog that turns narrow shows the source list the keyboard is in', {skip, timeout: 90000}, async t => {
   const {page} = await open(t, 'remote');

@@ -21,7 +21,9 @@
 /* The answers to a question keep the ordinary size and start under its text. */
 .user-sync-answers { margin:6px 0 0; }
 #user-sync-dialog input { width:100%; box-sizing:border-box; }
+/* The button is the 44px target around the pill, which alone shows a press. */
 #user-sync-settings .user-sync-tools > button {
+  --press-tint:transparent;
   display:inline-flex; align-items:center; min-height:44px; padding:0;
   background:transparent; border:0; border-radius:999px; cursor:pointer;
 }
@@ -30,11 +32,11 @@
    keeps its distance. */
 #user-sync-actions { margin-bottom:-6px; }
 #remote-names-setting, #user-sync-actions:not([hidden]) + #remote-names-setting[hidden] ~ #user-sync-message { margin-top:6px; }
-/* Like the switch above it, this one stands behind its name. Its row is always 44px. */
-#account-share-setting { justify-content:flex-start; gap:7px; margin-bottom:-7px; line-height:var(--text-caption-line); }
-/* A name of two lines keeps its help level with the first one. */
-#account-share-setting .settings-switch-name { align-items:flex-start; }
-#account-share-label { padding-block:calc((var(--info-target) - var(--text-caption-line)) / 2); }
+/* Both switches end their rows, as in the other cards. The second row is always 44px. */
+#remote-names-setting { justify-content:space-between; width:100%; box-sizing:border-box; }
+#account-share-setting { gap:7px; margin-bottom:-7px; line-height:var(--text-caption-line); }
+/* The rest of the help's target lies between its icon and the switch. */
+#account-share-setting .settings-switch-name { padding-inline-end:calc(var(--info-target) - 25px); }
 @media (hover: none), (pointer: coarse) {
   #remote-names-setting { margin-bottom:-7px; }
 }
@@ -59,8 +61,11 @@
 #user-sync-member-label:not([hidden]) { display:grid; gap:8px; margin-top:var(--panel-header-content-gap); }
 #user-sync-privacy { font-size:var(--text-passage); line-height:var(--text-passage-line); }
 #user-sync-status[data-sync-status="signedOut"] { color:var(--accent-text); font-size:var(--text-help); line-height:var(--text-help-line); font-weight:700; }
+/* As the state of an output: green while it works, red when something is wrong, else quiet. */
+#user-sync-status[data-sync-status="ready"] { color:var(--green); }
+#user-sync-status[data-sync-status="retry"] { color:var(--danger-text, var(--red)); }
 #user-sync-status[data-sync-status="conflict"] {
-  color:var(--ink); font-size:var(--text-body); line-height:var(--text-body-line); font-weight:700;
+  color:var(--danger-text, var(--red)); font-size:var(--text-body); line-height:var(--text-body-line); font-weight:700;
 }
 #user-sync-settings .user-sync-tools[hidden] { display:none; }
 #user-sync-dialog .toolbar-button:not(.settings-tool-button) { font:inherit; line-height:1; }

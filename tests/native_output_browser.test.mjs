@@ -64,7 +64,7 @@ for(const engine of [chromium,webkit])test(`${engine.name()} real standalone L1 
  // pipeline. The explicit standalone test has its own row in Settings (AGENTS §5.3).
  const group=page.locator('#cast-settings'),target=group.locator('.media-output-targets'),pipeline=page.locator('#cast-pipeline-row .media-output-pipeline-test');
  await group.waitFor({state:'visible'});
- assert.equal(await target.isVisible(),false,'no device: the menu offers connecting instead of the DLNA switch');
+ assert.equal(await target.isVisible(),true,'no device: the switch keeps its place');
  assert.equal(await target.locator('input').isDisabled(),true,'no device: the DLNA switch is disabled');
  assert.equal(await target.locator('input').isChecked(),false);
  const kind=await page.evaluate(()=>BilikaraNativeOutput.decoderKind());

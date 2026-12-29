@@ -356,6 +356,7 @@
     if (androidDisplay) setRemoteQrPinned(false);
     requestNotice.hide();
     actionFeedback.hide();
+    state.actionFeedbackKey = "";
     state.video?.pause();
     state.failedClosed = true;
     state.session = null;

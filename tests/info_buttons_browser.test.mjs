@@ -1,8 +1,8 @@
 // Help buttons stand in one place and answer in one area on every client
-// (AGENTS.md §5.3): 13px behind the text they explain, level with its first
-// line, 32px targets for a mouse and 44px for touch, free of other controls.
+// (AGENTS.md §5.3): 13px behind the end of the text they explain, level with
+// that line, 32px targets for a mouse and 44px for touch, free of other controls.
 import assert from 'node:assert/strict';
-import {mkdirSync, mkdtempSync, rmSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import path from 'node:path';
 import test, {before} from 'node:test';
 import {chromium, webkit} from 'playwright';
@@ -40,6 +40,12 @@ const measure = () => [...document.querySelectorAll('.cache-advanced-info-button
   // Half behind an open menu or dialog is not on screen either.
   const panel = node => node?.closest('dialog, [role="dialog"], .selection-modal, #remote-mini-popover');
   if (corners.some(([x, y]) => panel(document.elementFromPoint(x, y)) !== panel(button))) return [];
+  // Another control under this target would lose a part of its own.
+  const lost = [...document.querySelectorAll('button, a[href], select, input:not([type="hidden"]), .cache-preview-switch')].filter(node => {
+    if (node === button || panel(node) !== panel(button) || !node.getClientRects().length || getComputedStyle(node).visibility === 'hidden') return false;
+    const other = node.getBoundingClientRect(), seen = document.elementFromPoint(other.left + other.width / 2, other.top + other.height / 2);
+    return node.contains(seen) && Math.min(box.right, other.right) - Math.max(box.left, other.left) > .6 && Math.min(box.bottom, other.bottom) - Math.max(box.top, other.top) > .6;
+  }).map(node => node.id || node.className);
   let text = null;
   for (let row = button.parentElement; row && !text; row = row.parentElement) {
     const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
@@ -51,7 +57,8 @@ const measure = () => [...document.querySelectorAll('.cache-advanced-info-button
     }
   }
   return [{help: button.getAttribute('aria-describedby') || button.id, text: text?.words, gap: text && Math.round((icon.left - text.right) * 10) / 10,
-    level: text && Math.round((icon.top + icon.height / 2 - text.middle) * 10) / 10, size: [box.width, box.height],
+    level: text && Math.round((icon.top + icon.height / 2 - text.middle) * 10) / 10, size: [box.width, box.height], lost,
+    look: (own => [own.width, own.height, own.borderTopWidth, own.borderRadius, own.fontSize, getComputedStyle(glyph, '::before').borderTopWidth, getComputedStyle(glyph, '::after').height].join(' '))(getComputedStyle(glyph)),
     free: corners.every(([x, y]) => own(x, y))}];
 });
 
@@ -67,8 +74,9 @@ test('help buttons keep one distance, level and target on every client', {skip, 
   host = await RunningHost.start(alphaBinary || await buildNativeAlpha(), home, [home, path.join(root, 'static')], isolatedEnvironment(home), true);
   await host.api('/api/session-users/add', {name: 'Singer'});
   browser = await chromium.launch({headless: true});
-  const seen = {desktop: 0, android: 0, remote: 0}, odd = [];
-  await Promise.all([['/', 'desktop', HOST, {width: 1280, height: 800}], ['/', 'android', HOST, {width: 390, height: 844}], ['/remote', 'remote', REMOTE, {width: 390, height: 844}]]
+  const seen = {desktop: 0, android: 0, remote: 0}, odd = [], looks = new Set();
+  await Promise.all([['/', 'desktop', HOST, {width: 1280, height: 800}], ['/', 'android', HOST, {width: 390, height: 844}], ['/remote', 'remote', REMOTE, {width: 390, height: 844}],
+    ['/', 'android', HOST, {width: 320, height: 844}], ['/remote', 'remote', REMOTE, {width: 320, height: 844}]]
     .flatMap(([url, platform, places, viewport]) => Object.entries(places).map(async ([place, code]) => {
       const touch = platform !== 'desktop', context = await browser.newContext({viewport, hasTouch: touch, isMobile: touch, reducedMotion: 'reduce'});
       await context.addCookies([...host.cookies].map(([name, value]) => ({name, value, url: host.base})));
@@ -81,18 +89,48 @@ test('help buttons keep one distance, level and target on every client', {skip, 
       await page.waitForFunction(() => typeof state !== 'undefined' && state.data);
       const name = page.locator('#remote-identity-input');
       if (platform === 'remote' && await name.isVisible()) {
-        await name.fill('Phone ' + place); await page.keyboard.press('Enter');
+        await name.fill(`Phone ${place} ${viewport.width}`); await page.keyboard.press('Enter');
         await page.locator('#remote-identity-modal').waitFor({state: 'hidden'});
       }
-      await page.evaluate(code => { setLanguage('zh'); (0, eval)(code); document.activeElement?.blur(); }, code);
+      await page.evaluate(([code, language]) => { setLanguage(language); (0, eval)(code); document.activeElement?.blur(); document.getElementById('account-share-setting')?.removeAttribute('hidden'); }, [code, viewport.width < 340 ? 'en' : 'zh']);
       await page.waitForFunction(() => document.getAnimations().every(animation => animation.playState !== 'running' || animation.effect.getTiming().iterations === Infinity));
       const buttons = await page.evaluate(measure), target = touch ? 44 : 32;
-      seen[platform] += buttons.length;
-      odd.push(...buttons.filter(button => !(button.free && button.size.every(side => Math.abs(side - target) < .1) && button.gap >= 12 && button.gap <= 14 && Math.abs(button.level) <= 1.5)).map(button => ({where: `${platform} ${place}`, ...button})));
+      seen[platform] += buttons.length; buttons.forEach(button => looks.add(button.look));
+      odd.push(...buttons.filter(button => !(button.free && !button.lost.length && button.size.every(side => Math.abs(side - target) < .1) && button.gap >= 12 && button.gap <= 14 && Math.abs(button.level) <= 1.5)).map(button => ({where: `${platform} ${viewport.width} ${place}`, ...button})));
       await context.close();
     })));
   assert.deepEqual(odd, []);
+  assert.equal(looks.size, 1, `one drawing of the i on every client: ${[...looks]}`);
   assert.ok(Object.values(seen).every(count => count >= 7), JSON.stringify(seen));
+});
+
+// Every width that a phone or a window leaves to a setting, in both engines: the button never stands alone
+// on a line, nor in the middle beside two of them, nor behind an empty rest.
+test('a help button follows the end of its text, also where that takes two lines', {skip, timeout: 60000}, async () => {
+  const css = readFileSync(path.join(root, 'static/ui-surfaces.css'), 'utf8');
+  for (const engine of [chromium, webkit]) {
+    const browser = await engine.launch({headless: true});
+    try {
+      const page = await browser.newPage({viewport: {width: 500, height: 400}});
+      await page.setContent(`<style>${css}</style><style>.cache-advanced-info-button{width:44px;height:44px;border:0;padding:0;display:inline-grid;align-items:center}body{font:700 12px/16px sans-serif}</style>
+        <div id="room" class="remote-access-meta" style="position:relative"><div class="help-label settings-switch-name"><span id="text"></span>
+        <span class="cache-advanced-info"><button class="cache-advanced-info-button"><span class="contextual-info-glyph">i</span></button></span></div></div>`);
+      const {seen, odd, wrapped} = await page.evaluate(() => {
+        const room = document.getElementById('room'), text = document.getElementById('text'), glyph = document.querySelector('.contextual-info-glyph'), range = document.createRange(), odd = [];
+        let seen = 0, wrapped = 0;
+        for (const words of ['Automatically switch between access points', 'Casting', 'Dim the screen while casting', '无线投屏', 'キャスト中はダウンロードを控える']) for (let width = 95; width <= 420; width++) {
+          room.style.width = width + 'px'; text.textContent = words; range.selectNodeContents(text);
+          const lines = [...range.getClientRects()].filter(line => line.width > 2), last = lines.at(-1), icon = glyph.getBoundingClientRect();
+          const gap = icon.left - last.right, level = icon.top + icon.height / 2 - last.top - last.height / 2;
+          seen++; if (lines.length > 1) wrapped++;
+          if (Math.abs(gap - 13) > 1 || Math.abs(level) > 1.6) odd.push([words, width, gap, level]);
+        }
+        return {seen, odd, wrapped};
+      });
+      assert.deepEqual(odd, [], engine.name());
+      assert.ok(seen > 1500 && wrapped > 200, `${engine.name()}: ${wrapped} of ${seen} take several lines`);
+    } finally { await browser.close(); }
+  }
 });
 
 // `text-wrap: pretty` of WebKit evens out a whole paragraph: most Chinese lines ended early there.

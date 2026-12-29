@@ -82,6 +82,15 @@
     });
   }
 
+  // The keyboard on the screen sends keys too, and its Done submits like a press
+  // without a pointer. Whoever types into a field with it looks for no focus line
+  // on what opens next; Tab, Escape and the arrows come from real keys.
+  const NAVIGATION = ["Tab", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"];
+  function typedOnScreen(event) {
+    return Boolean(window.matchMedia?.("(pointer: coarse)").matches) && !NAVIGATION.includes(event.key)
+      && Boolean(document.activeElement?.matches?.('textarea, [contenteditable="true"], input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="button"], [type="submit"])'));
+  }
+
   // A waiting label is often shorter than the action it replaces, and disabling
   // the button drops its focus. The button keeps the width it was pressed at,
   // so its neighbors stay where they are. A key press takes an unclaimed focus
@@ -108,5 +117,5 @@
     }).observe(root, { attributes: true, attributeFilter: ["aria-busy"], subtree: true });
   }
 
-  return { createExportGuard, bindBackdropDismiss, keepBusyPlace };
+  return { createExportGuard, bindBackdropDismiss, keepBusyPlace, typedOnScreen };
 }));

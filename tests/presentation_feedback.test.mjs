@@ -65,6 +65,30 @@ test('recent relay retains two distinct categories, merges repeated adjustments 
   assert.deepEqual(plain(next.entries.map(n => n.key)), ['3', '4']);
   assert.equal(api.recent(next, [], 3000), null);
 });
+test('the card of a pause stays until a list lacks it, and never gives its place to another kind', () => {
+  const f = fixture(), view = f.api.create(f.element, key => key);
+  const other = (key, kind, expiresAt = 3000) => ({ key, kind, value: key, expiresAt }), pause = { key: 'p', kind: 'pause', value: '', expiresAt: 3000, stays: true };
+  const shown = () => f.element.children.filter(node => node.classList.contains('is-visible')).map(node => node.dataset.feedbackCategory).sort();
+  let list = f.api.recent(null, [pause], 1000);
+  view.show(list); f.paint(); f.advance(60000); f.paint();
+  assert.deepEqual(shown(), ['playback'], 'a minute later');
+  // Two others: the older of them leaves, and the pause does not.
+  for (const [key, kind] of [['1', 'volume'], ['2', 'delay']]) {
+    list = f.api.recent(list, [other(key, kind, 63000)], 61000); view.show(list); f.paint(); f.advance(120); f.paint();
+  }
+  assert.deepEqual(plain(list.entries.map(entry => entry.key)), ['p', '2']);
+  assert.deepEqual(shown(), ['delay', 'playback']);
+  f.advance(5000); f.paint(); assert.deepEqual(shown(), ['playback']);
+  // A page that comes back shows it again; the end of the pause ends it.
+  view.hide(); f.advance(120); view.show(list.entries[0]); f.paint(); assert.deepEqual(shown(), ['playback']);
+  view.show(null); f.advance(120); assert.deepEqual(shown(), []);
+  assert.equal(f.element.classList.contains('hidden'), true);
+  // "Play" takes its place in the same card.
+  view.show(pause); f.paint(); const card = f.card('playback');
+  view.show(f.api.recent({ entries: [pause] }, [other('g', 'play', 80000)], 78000)); f.paint();
+  assert.equal(f.card('playback'), card); assert.equal(card.children[1].textContent, 'presentation.feedback.play');
+  f.advance(20000); assert.deepEqual(shown(), []);
+});
 test('two cards coalesce in place, retain exiting nodes and rapid reopening cancels owned exit timers', () => {
   const f = fixture(), view = f.api.create(f.element, key => key);
   const notice = (key, kind, value = key, expiresAt = 3000) => ({ key, kind, value, expiresAt });

@@ -2,7 +2,8 @@
 // Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
 // Copied, translated or ported code keeps this notice and NOTICE.
 
-/* Passive confirmed-operation feedback; two recent categories, stable slots, no waiting queue. */
+/* Passive confirmed-operation feedback; two recent categories, stable slots, no waiting queue. A notice that
+   `stays` has no end of its own: it leaves with the first list that lacks it. */
 (function (root) {
   "use strict";
   const durationMs = 2000, exitMs = 120, maxVisible = 2;
@@ -48,12 +49,12 @@
   }
   function change(previous, next) { return changes(previous, next)[0] || null; }
   function recent(existing, additions, now = Date.now()) {
-    const entries = (existing?.entries || (existing?.key ? [existing] : [])).filter(item => item.expiresAt > now);
+    const entries = (existing?.entries || (existing?.key ? [existing] : [])).filter(item => item.stays || item.expiresAt > now);
     for (const notice of additions) {
       const old = entries.findIndex(item => category(item.kind) === category(notice.kind));
       if (old >= 0) entries.splice(old, 1);
       entries.push(notice);
-      if (entries.length > maxVisible) entries.shift();
+      if (entries.length > maxVisible) entries.splice(entries.findIndex(item => !item.stays), 1);
     }
     const latest = entries.at(-1);
     return latest ? { ...latest, entries } : null;
@@ -95,7 +96,12 @@
       // Hold the other card in its slot until this one has finished fading.
       element.classList.toggle("is-visible", [...cards.values()].some(item => item.active));
     }
-    function hide() { for (const card of cards.values()) dismiss(card); }
+    function hide() {
+      for (const card of cards.values()) {
+        if (card.notice.stays) seen.delete(card.notice.key);
+        dismiss(card);
+      }
+    }
     function content(card, notice) {
       const changedKind = card.kind && card.kind !== notice.kind;
       card.label.textContent = translate(`presentation.feedback.${notice.kind}`);
@@ -121,7 +127,7 @@
       }
     }
     function one(notice) {
-      const now = Date.now(), remaining = Math.min(durationMs, Number(notice?.expiresAt) - now);
+      const now = Date.now(), remaining = notice?.stays === true ? Infinity : Math.min(durationMs, Number(notice?.expiresAt) - now);
       if (!notice?.key || !(remaining > 0) || !Object.hasOwn(icons, notice.kind) || typeof notice.value !== "string"
         || (notice.kind === "delay-lock" && !["locked", "unlocked"].includes(notice.value))) return false;
       for (const [key, deadline] of seen) if (deadline <= now) seen.delete(key);
@@ -137,7 +143,7 @@
       if (!wasActive) {
         // Limit visible categories without keeping stale controls in a backlog.
         const active = [...cards.values()].filter(item => item.active);
-        if (active.length >= maxVisible) dismiss(active.sort((a, b) => a.order - b.order)[0]);
+        if (active.length >= maxVisible) dismiss(active.filter(item => !item.notice.stays).sort((a, b) => a.order - b.order)[0]);
       }
       if (!card) {
         // Each bounded category retains its geometry through its exit. Rapid
@@ -154,16 +160,21 @@
       card.active = true; card.notice = notice; card.order = ++order;
       if (!wasActive) card.placementOrder = ++placementOrder;
       content(card, notice); element.classList.remove("hidden"); position();
-      card.timer = setTimeout(() => dismiss(card), remaining);
+      if (remaining < Infinity) card.timer = setTimeout(() => dismiss(card), remaining);
       return true;
     }
     function show(notice) {
-      const entries = Array.isArray(notice?.entries) ? notice.entries : [notice];
+      const entries = Array.isArray(notice?.entries) ? notice.entries : notice ? [notice] : [];
       let changed = false;
       for (const entry of entries.slice(-maxVisible)) changed = one(entry) || changed;
+      for (const card of cards.values()) {
+        if (!card.active || !card.notice.stays || entries.some(entry => entry.key === card.notice.key)) continue;
+        // Shown again it comes back at once.
+        seen.delete(card.notice.key); dismiss(card);
+      }
       return changed;
     }
     return { show, hide };
   }
-  root.BilikaraPresentationFeedback = { snapshot, change, changes, recent, create, durationMs, maxVisible, isRestartPair };
+  root.BilikaraPresentationFeedback = { snapshot, change, changes, recent, create, category, durationMs, maxVisible, isRestartPair };
 })(globalThis);

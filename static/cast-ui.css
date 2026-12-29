@@ -7,29 +7,32 @@
 .cast-settings { position: relative; }
 .cast-settings::after { content: ""; position: absolute; bottom: 0; left: var(--panel-inset, 20px); right: var(--panel-inset, 20px); border-bottom: 1px solid var(--line); }
 .cast-heading h3 { margin: 0; }
+.cast-heading .presentation-panel-heading-main > div { min-width: 0; }
 .cast-heading .media-output-targets { flex: none; margin: 0; }
 .cast-heading .media-output-targets > span:first-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .cast-output { display: flex; flex-wrap: wrap; gap: 0 8px; margin: 0; overflow-wrap: anywhere; }
+.cast-output > [role="status"] { flex: none; max-width: 100%; }
 .cast-output > [hidden] { display: none; }
-#cast-output-name { min-width: 0; color: var(--ink); font-weight: 700; }
-.cast-menu-body { padding: 0 20px 14px; }
-.cast-menu-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-/* The delay setting ends the row of tools, or takes the next one when a
-   language or a narrow phone leaves too little room. */
-.cast-menu-tools > .media-output-mode { flex: 0 1 auto; max-width: 100%; margin-inline-start: auto; }
-.cast-settings.is-idle :is(.media-output-targets, .cast-menu-tools) { display: none; }
-.cast-settings.is-idle .cast-menu-body { padding-block: 0; }
+/* As wide as the state leaves it: a long name ends in an ellipsis, so that the menu keeps
+   its height when the output goes on or off. Below four characters the state takes a line
+   of its own, and so does a long message. */
+#cast-output-name { flex: 1 1 4em; min-width: 0; max-width: max-content; overflow: hidden; color: var(--ink); font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.cast-menu-body { padding: 0 20px; }
 .cast-heading > .cast-scan-tool { flex: none; min-height: 44px; }
-.cast-menu-body > .media-output-card:not(.is-empty) { margin-top: 12px; }
-html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-body { padding: 0 14px 8px; }
+.cast-menu-body > .media-output-card:not(.is-empty) { margin-block: 12px 14px; }
+html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-body { padding: 0 14px; }
+/* Two controls end a row, and a title of six Japanese characters stays on one line. */
+html:is([data-host-platform="ios"], [data-host-platform="android"]) #presentation-settings-panel .presentation-panel-heading { column-gap: 10px; }
 @media (max-width: 340px) {
   html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-body { padding-inline: 10px; }
+  /* A title, its help, a button and the switch stay on one line. */
+  html:is([data-host-platform="ios"], [data-host-platform="android"]) #presentation-settings-panel .presentation-panel-heading { column-gap: 5px; }
+  /* The button behind the title is near: the help's target reaches over the title instead. */
+  html:is([data-host-platform="ios"], [data-host-platform="android"]) #presentation-settings-panel .help-label > .cache-advanced-info { margin-inline-start: -37px; }
+  html:is([data-host-platform="ios"], [data-host-platform="android"]) #presentation-settings-panel .help-label .contextual-info-glyph { margin-inline-start: 19px; }
+  html:is([data-host-platform="ios"], [data-host-platform="android"]) #presentation-settings-panel .presentation-output-icon { flex-basis: 28px; width: 28px; height: 28px; margin-top: 8px; border-radius: 10px; }
 }
 @media (hover: none), (pointer: coarse) {
-  /* The 44px targets of the tools bring the room around them. Without tools the
-     state line ends the section and keeps its own. */
-  .topbar .cast-settings:not(.is-idle) .cast-heading { padding-bottom: 0; }
-  .cast-menu-tools { gap: 0 8px; }
   .cast-menu-body > .media-output-card:not(.is-empty) { margin-top: 5px; }
 }
 /* Rows of the settings group: a line only between two that show. */

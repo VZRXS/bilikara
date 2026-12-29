@@ -5237,7 +5237,8 @@ test('playback feedback waits for the current observed pair, ignores retries/sta
 const notices = [];
 elements.presentationFeedback = {};
 window.BilikaraPresentationFeedback = {
-  durationMs: 2000, recent(_previous, next) { return next.at(-1); },
+  durationMs: 2000, category: kind => ["play", "pause"].includes(kind) ? "playback" : kind,
+  recent(_previous, next) { return {...next.at(-1), entries: next}; },
   create() { return { show(notice) { notices.push(notice.kind); } }; },
 };
 isAudiencePlayerSurface = () => true;
@@ -5263,7 +5264,9 @@ session.presentationFeedbackPlayPending = true; session.readyCommitted = false;
 setSplitPlaybackIntent(video, audio, false);
 const cancelledPending = session.presentationFeedbackPlayPending;
 console.log(JSON.stringify({ beforeObserved, incomplete, stale, played, paused, cancelledPending }));
-`, instance.program_equality_source, instance.sync_source, instance.startup_source);
+`, instance.program_equality_source, instance.sync_source, instance.startup_source,
+    await instance._slice("function castCompositedActive()", "function castOverlayText("),
+    await instance._slice("function presentationPaused()", "function showPresentationOperationFeedback("));
   assert.deepEqual(result, { beforeObserved: [], incomplete: [], stale: [], played: ['play'], paused: ['play', 'pause'], cancelledPending: false });
 });
 test("SplitPlayerSyncTest.test_video_starvation_pauses_audio_without_seeking_video", async () => { const instance = Object.create(SplitPlayerSyncTest); await instance.setUpClass(); await instance.test_video_starvation_pauses_audio_without_seeking_video(); });

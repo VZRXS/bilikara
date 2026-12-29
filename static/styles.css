@@ -1064,9 +1064,13 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   line-height: var(--hint-line);
   overflow-wrap: anywhere;
 }
-@media (hover: none), (pointer: coarse) { #app-remote-hint { --hint-below: 26px; } }
-#app-remote-hint > :is(svg, .cache-advanced-info) { flex: none; }
-#app-remote-hint > .cache-advanced-info { position: relative; width: var(--info-target); height: var(--hint-line); }
+@media (hover: none), (pointer: coarse) {
+  #app-remote-hint { --hint-below: 26px; }
+  /* In a row of its own it may take two lines and has room above: less of the target reaches down to the next section. */
+  .is-hint-below > #app-remote-hint { --hint-below: 22px; }
+}
+#app-remote-hint > svg { flex: none; }
+#app-remote-hint .cache-advanced-info { width: var(--info-target); height: var(--hint-line); }
 #app-remote-hint .cache-advanced-info-button { position: absolute; bottom: calc(0px - var(--hint-below)); box-sizing: border-box; align-items: end; padding-bottom: var(--hint-below); }
 /* Beside the QR code, first line at its top and last at its foot. On a narrow
    phone the code gives up to 32px of its width to the column, so that the two
@@ -1574,16 +1578,6 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) #remote-mini
   opacity: 0.78;
 }
 
-.contextual-info-glyph {
-  width: 18px;
-  height: 18px;
-  border: 1px solid currentColor;
-  border-radius: 50%;
-  display: inline-grid;
-  place-items: center;
-  font: italic 700 11px/1 Georgia, serif;
-}
-
 .cache-advanced-info-button:focus-visible {
   outline: var(--action-focus-outline, 1px solid var(--accent));
   outline-offset: var(--field-focus-outline-offset, -1px);
@@ -1967,8 +1961,8 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) #remote-mini
 .diagnostic-network:not([hidden]) + .diagnostic-panel-actions { flex: 1 0 100%; }
 /* A setting with a switch: its name and help on the left, the switch at the right edge. */
 .settings-switch-row:not([hidden]) { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; }
-.settings-switch-name { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--muted); font-size: var(--text-caption); font-weight: 700; }
-.settings-switch-name > .cache-advanced-info, .settings-switch-row > .cache-preview-field { flex: none; }
+.settings-switch-name { min-width: 0; color: var(--muted); font-size: var(--text-caption); font-weight: 700; }
+.settings-switch-row > .cache-preview-field { flex: none; }
 #performance-diagnostics-row:not([hidden]) {
   flex-wrap: wrap;
   border-top: 1px solid var(--line);
@@ -5603,18 +5597,21 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   align-items: flex-start;
   padding: 16px 20px 12px;
 }
-.presentation-panel-heading .presentation-panel-heading-main,
-.presentation-panel-heading .presentation-panel-label-row { align-items: flex-start; }
-.presentation-panel-heading .presentation-panel-label-row > .cache-advanced-info { display: inline-flex; align-items: center; height: 24px; }
+.presentation-panel-heading .presentation-panel-heading-main { align-items: flex-start; }
+.presentation-panel-label-row { --help-line: 24px; }
 .presentation-panel-heading .cache-panel-hint { margin: 4px 0 0; font-size: var(--text-help); line-height: var(--text-help-line); }
+/* The state of an output: in use or connected, or something is wrong. Everything else
+   is as quiet as other help. */
+:is(#presentation-output-status, .cast-output > span)[data-tone="on"] { color: var(--green); }
+:is(#presentation-output-status, .cast-output > span)[data-tone="error"] { color: var(--danger-text, var(--red)); }
 .presentation-panel-heading .presentation-output-icon { margin-top: 4px; }
 .presentation-panel-heading > .presentation-output-switch { margin-top: 7px; }
-/* Only what can be used now stands at the end of the row: the switch, or the way to
-   look again, and the button that unfolds the screens. */
+/* The switch always ends the row, dimmed while there is nothing to switch on. Before it
+   stands the one thing to do then, or the button that unfolds the screens. */
 :is(.presentation-output-switch, .presentation-detect-button, .presentation-choose-button)[hidden] { display: none; }
 .presentation-detect-button { flex: none; margin-top: 6px; }
 .presentation-panel-heading > .presentation-panel-heading-main { flex: 1 1 auto; }
-.presentation-choose-button { flex: none; display: grid; place-items: center; width: 32px; min-width: 32px; height: 32px; min-height: 32px; margin: 7px -8px 0 -2px; padding: 0; border: 0; border-radius: 50%; background: transparent; box-shadow: none; color: var(--muted); cursor: pointer; }
+.presentation-choose-button { flex: none; display: grid; place-items: center; width: 32px; min-width: 32px; height: 32px; min-height: 32px; margin: 7px -8px 0; padding: 0; border: 0; border-radius: 50%; background: transparent; box-shadow: none; color: var(--muted); cursor: pointer; }
 .presentation-choose-button svg { width: 18px; height: 18px; transition: transform 180ms ease; }
 .presentation-choose-button[aria-expanded="true"] svg { transform: rotate(180deg); }
 @media (prefers-reduced-motion: reduce) { .presentation-choose-button svg { transition: none; } }
@@ -5630,17 +5627,6 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   display: flex;
   align-items: center;
   gap: 12px;
-}
-
-.presentation-panel-label-row {
-  display: flex;
-  width: fit-content;
-  align-items: center;
-  gap: 6px;
-}
-
-.presentation-panel-label-row .cache-advanced-info {
-  flex: 0 0 auto;
 }
 
 .presentation-output-icon {
@@ -5682,9 +5668,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
 .presentation-target-actions {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
-  margin-bottom: 10px;
 }
 
 .presentation-identify-button {
@@ -11591,7 +11575,6 @@ body.is-tauri-fullscreen-active .left-column {
 .ear-monitor-host-state[hidden] { display: none; }
 
 .ear-monitor-host-field input:disabled + .cache-preview-switch {
-  opacity: 0.62;
   cursor: progress;
 }
 
@@ -11814,8 +11797,7 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar .pre
     padding-inline: 10px;
     gap: 8px;
   }
-  html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar .presentation-output-panel .presentation-panel-heading-main { gap: 8px; }
-  html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar .presentation-output-panel .presentation-panel-label-row { gap: 0; }
+  html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar .presentation-output-panel .presentation-panel-heading-main { gap: 6px; }
   html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar .presentation-output-panel .presentation-target-section { padding-inline: 10px; }
 }
 .topbar .presentation-output-panel .presentation-display-list {
@@ -11832,13 +11814,14 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar .pre
     max-width: calc(100vw - 24px);
   }
 
-  /* Two QR codes side by side need the full width of the menu. */
-  .topbar .remote-mini-popover {
-    width: min(390px, calc(100vw - 24px));
-  }
-
   .topbar .cache-panel {
     width: min(340px, calc(100vw - 24px));
+  }
+
+  /* Two QR codes side by side need the full width of the menu, and so do a title,
+     its help, a button and a switch. */
+  .topbar :is(.remote-mini-popover, .presentation-output-panel) {
+    width: min(390px, calc(100vw - 24px));
   }
 
   body[data-tauri-platform="windows"] .topbar .remote-mini-popover,
@@ -12229,7 +12212,6 @@ body.is-presentation-control-host .presentation-host-controls {
 .presentation-host-target-section .presentation-target-heading {
   margin: 14px 0 10px;
 }
-.presentation-host-target-section .cache-advanced-info { height: 32px; }
 
 .presentation-host-target-summary {
   margin-top: 3px;

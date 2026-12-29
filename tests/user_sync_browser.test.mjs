@@ -190,6 +190,35 @@ test('desktop and Android share private sync settings, singer selection and mana
         }));
         assert.equal(pill.height, 32);
         assert.notEqual(pill.fill, 'rgba(0, 0, 0, 0)');
+        // The press shows on the pill, not on the larger target around it.
+        assert.equal(await page.locator('#user-sync-manage').evaluate(el => getComputedStyle(el).getPropertyValue('--press-tint').trim()), 'transparent');
+      }
+      // Green while it works, red when something is wrong, else quiet: the colours of an output, readable in every theme.
+      const toned = await page.evaluate(() => {
+        const node = document.querySelector('#user-sync-status'), meta = state.data.user_sync, before = {...meta}, result = {};
+        const numbers = value => { const c = document.createElement('canvas').getContext('2d', {willReadFrequently: true}); c.fillStyle = value; c.fillRect(0, 0, 1, 1); return [...c.getImageData(0, 0, 1, 1).data].slice(0, 3); };
+        const light = value => { const [r, g, b] = numbers(value).map(v => v / 255).map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4); return .2126 * r + .7152 * g + .0722 * b; };
+        const colour = value => { const probe = document.body.appendChild(document.createElement('i')); probe.style.color = value; const c = getComputedStyle(probe).color; probe.remove(); return c; };
+        // The heading stands on several translucent panels.
+        const surface = at => { const layers = []; for (let up = at; up; up = up.parentElement) layers.unshift(getComputedStyle(up).backgroundColor);
+          const c = document.createElement('canvas').getContext('2d', {willReadFrequently: true}); c.fillStyle = colour('var(--bg)'); c.fillRect(0, 0, 1, 1); for (const layer of layers) { c.fillStyle = layer; c.fillRect(0, 0, 1, 1); }
+          return `rgb(${[...c.getImageData(0, 0, 1, 1).data].slice(0, 3).join(',')})`; };
+        const theme = document.documentElement.dataset.theme || 'light';
+        for (const next of ['light', 'dark', 'blue']) {
+          applyTheme(next);
+          const names = {[colour('var(--green)')]: 'on', [colour('var(--danger-text, var(--red))')]: 'error', [colour('var(--muted)')]: 'quiet'};
+          for (const status of ['ready', 'pending', 'retry', 'disabled', 'conflict']) {
+            Object.assign(meta, {status}); BilikaraUserSync.sync();
+            const own = light(getComputedStyle(node).color), ground = light(surface(node));
+            result[`${next} ${status}`] = [names[getComputedStyle(node).color], (Math.max(own, ground) + .05) / (Math.min(own, ground) + .05)];
+          }
+        }
+        applyTheme(theme); state.data.user_sync = before; BilikaraUserSync.sync();
+        return result;
+      });
+      for (const [place, [tone, contrast]] of Object.entries(toned)) {
+        assert.equal(tone, {ready: 'on', retry: 'error', conflict: 'error'}[place.split(' ')[1]] || 'quiet', place);
+        assert.ok(contrast >= 4.5, `${place}: ${contrast}`);
       }
       // An upgraded library at a service without the new statistics. The page
       // must not say that everything is synced, nor hide a stronger reason.
@@ -1078,8 +1107,13 @@ for (const [engine, type, platform, width, height] of [[chromium, 'desktop', 128
       assert.deepEqual([await row.isVisible(), await toggle.isChecked(), await toggle.isEnabled(), await refused.isVisible()], [true, false, true, false]);
       assert.equal(await everyone.textContent(), zh('everyone'));
       // The help stands behind the name and never covers the switch.
-      const place = await row.evaluate(el => ['#account-share-label', 'button', '.cache-preview-switch, input[switch]'].map(at => { const box = el.querySelector(at).getBoundingClientRect(); return [box.left, box.right]; }));
+      const place = await row.evaluate(el => ['#account-share-label', 'button', '.cache-preview-switch, input[switch]'].map((at, index) => { const node = el.querySelector(at), words = document.createRange(); words.selectNodeContents(node); const box = (index ? node : words).getBoundingClientRect(); return [box.left, box.right]; }));
       assert.ok(place[0][1] < place[1][0] && place[1][1] <= place[2][0] + .5, JSON.stringify(place));
+      // Both switches of the card end at one edge, that of its content.
+      const ends = await page.evaluate(() => { const names = document.querySelector('#remote-names-setting'), was = names.hidden; names.hidden = false;
+        const card = names.parentElement, style = getComputedStyle(card), edge = card.getBoundingClientRect().right - parseFloat(style.paddingRight) - parseFloat(style.borderRightWidth);
+        const result = ['#remote-names-setting', '#account-share-setting'].map(at => Math.abs(document.querySelector(at + ' .cache-preview-switch').getBoundingClientRect().right - edge)); names.hidden = was; return result; });
+      assert.ok(ends.every(gap => gap <= 1), JSON.stringify(ends));
       const held = hold(() => ({json:{ok:true, data:view()}}));
       await press(); await held.arrived;
       assert.deepEqual([await toggle.isDisabled(), await toggle.getAttribute('aria-busy'), requests.length], [true, 'true', 1]);
@@ -1091,8 +1125,8 @@ for (const [engine, type, platform, width, height] of [[chromium, 'desktop', 128
         await page.evaluate(language => setLanguage(language), language);
         const fits = await row.evaluate(el => { const box = el.getBoundingClientRect(), card = el.parentElement.getBoundingClientRect(); return el.scrollWidth <= el.clientWidth && box.right <= card.right && [...el.querySelectorAll('#account-share-label, .cache-preview-field')].every(part => part.getBoundingClientRect().right <= box.right + .5); });
         assert.ok(fits, language);
-        const off = await row.evaluate(el => { const text = document.createRange(); text.selectNodeContents(el.querySelector('#account-share-label')); const line = text.getClientRects()[0], icon = el.querySelector('.contextual-info-glyph').getBoundingClientRect(); return (line.top + line.bottom - icon.top - icon.bottom) / 2; });
-        assert.ok(Math.abs(off) <= 1.5, `${language}: the help is ${off}px from the first line`);
+        const off = await row.evaluate(el => { const text = document.createRange(); text.selectNodeContents(el.querySelector('#account-share-label')); const line = [...text.getClientRects()].at(-1), icon = el.querySelector('.contextual-info-glyph').getBoundingClientRect(); return (line.top + line.bottom - icon.top - icon.bottom) / 2; });
+        assert.ok(Math.abs(off) <= 1.5, `${language}: the help is ${off}px from the last line`);
         await shot('merged-share-' + language);
       }
       // Restart, another account and deletions turn it off without this page.

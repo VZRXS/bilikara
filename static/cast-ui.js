@@ -634,7 +634,8 @@
       const slow=["transitions","composited","60"].filter(name=>value.machine?.refused?.includes(name)&&(name!=="60"||composited&&frames.includes(60))).map(name=>name==="60"?fps(60):t(`cast.picture.${name}`));
       const tooSlow=slow.length?t("cast.compatibility.machine",{list:window.BilikaraCastSelfTest?.list(slow)||slow.join()}):"";
       text(row.querySelector(".cast-field-title"),t("cast.compatibility"));
-      text(row.querySelector(".cast-found"),[tooSlow&&tested===t("cast.compatibility.all")?"":tested||t("cast.compatibility.untested"),tooSlow].filter(Boolean).join("\n"));
+      const usable=tested===t("cast.compatibility.all"),invite=usable&&!composited&&!barred("composited");
+      text(row.querySelector(".cast-found"),[tooSlow&&usable?"":tested||t("cast.compatibility.untested"),tooSlow,invite?t("cast.compatibility.tryComposited"):""].filter(Boolean).join("\n"));
       // The test itself shows, hides and disables its button.
       text(test,t(tested?"cast.compatibility.again":"cast.compatibility.start"));
       row.querySelector(".cast-compatibility").hidden=!tested&&!value.self_test;

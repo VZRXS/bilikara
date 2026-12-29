@@ -473,6 +473,38 @@ test('the question about a backup closes when the backup is gone', {skip,timeout
   assert.equal((await host.api('/api/state')).current_item.id,'A0','only the list and its backup were cleared');
 });
 
+// Every text field and list, wherever it stands: its ancestors are copied without
+// their contents, so that hidden ones are read too.
+const readFocusOwners = () => {
+  const paint = node => { const {outlineStyle, outlineWidth, boxShadow} = getComputedStyle(node); return JSON.stringify([outlineStyle === 'none' ? 0 : outlineWidth, boxShadow]); };
+  const fields = [...document.querySelectorAll('input:not([type]), input:is([type="text"], [type="url"], [type="search"], [type="email"], [type="tel"], [type="password"], [type="number"]), textarea, select')];
+  return fields.map(field => {
+    const own = field.cloneNode(true), chain = [own];
+    for (let up = field.parentElement; up && up !== document.body; up = up.parentElement) {
+      const copy = up.cloneNode(false); copy.append(chain.at(-1)); chain.push(copy);
+    }
+    for (const node of chain) {
+      for (const name of ['hidden', 'inert', 'disabled', 'aria-hidden', 'popover']) node.removeAttribute(name);
+      node.classList.remove('hidden'); node.style.setProperty('visibility', 'visible', 'important');
+      node.style.setProperty('transition', 'none', 'important'); if (node !== own) node.style.setProperty('display', 'block', 'important');
+      if (/^(dialog|details)$/.test(node.localName)) node.setAttribute('open', '');
+    }
+    document.body.append(chain.at(-1));
+    const before = chain.map(paint); own.focus({preventScroll: true});
+    const focused = document.activeElement === own, owners = chain.filter((node, index) => paint(node) !== before[index]).map(node => node.id || node.className || node.localName);
+    chain.at(-1).remove();
+    return {field: field.id || field.name || field.className || field.parentElement.className, focused, owners};
+  });
+};
+for (const [engine,platform] of [[chromium,'desktop'],[webkit,'ios'],[chromium,'remote'],[webkit,'remote']]) test(`${engine.name()} ${platform} every field has exactly one focus ring`, {skip,timeout:90000}, async t => {
+  const {page} = await open(t,engine,platform);
+  const fields = await page.evaluate(readFocusOwners);
+  assert.ok(fields.length > 5, String(fields.length));
+  assert.deepEqual(fields.filter(field => !field.focused), [], 'each field takes the focus here');
+  assert.deepEqual(fields.filter(field => field.owners.length !== 1), []);
+  if (platform !== 'remote') assert.deepEqual(fields.find(field => field.field === 'pool-contributor-key').owners, ['settings-compact-field']);
+});
+
 for (const engine of [chromium,webkit]) test(engine.name()+' Remote uses the shared primary pairing and bounded help/scope controls', {skip,timeout:90000}, async t => {
   const {page} = await open(t,engine,'android',{remote:true});
   await page.locator('#gatcha-pool-config-toggle').click();
@@ -768,7 +800,7 @@ for (const [engine,platform] of [[chromium,'desktop'],[chromium,'android'],[webk
           const clash=targets.flatMap((x,i)=>targets.slice(i+1).filter(y=>Math.min(x.right,y.right)-Math.max(x.left,y.left)>.5
             &&Math.min(x.bottom,y.bottom)-Math.max(x.top,y.top)>.5).map(y=>[x.name,y.name]));
           return {axes:[center(a)-center(b),a.left-password.left,b.left-duration.left,password.top-duration.top,password.bottom-duration.bottom,
-            box('#internet-remote-regenerate').y-password.y,center(icon)-center(box('#app-remote-hint .contextual-info-glyph'))],
+            box('#internet-remote-regenerate').y-password.y,center(icon)-center(box('#app-remote-hint .contextual-info-glyph'))+(hint.height>20?hint.height-16:0)],
             pictures:pictures.map(r=>[r.width,r.height]),titles:titles.map((title,i)=>[title.left-pictures[i].right,title.center-center(pictures[i])]),fonts:titles.map(title=>title.font),
             inset:[pictures[0].left-panel.left-card.clientLeft,pictures[0].top-panel.top-card.clientTop,pictures[1].top-line-1,
               panel.bottom-card.clientTop-action.bottom,password.left-panel.left-card.clientLeft],

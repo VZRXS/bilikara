@@ -361,7 +361,7 @@
         if (nodes.retry.parentElement !== retryHome) retryHome.insertBefore(nodes.retry, nativePreview ? nodes.pipeline : null);
         // One line for the state: what the output does, or else the connection.
         nodes.connection.hidden = !nodes.status.hidden;
-        nodes.status.dataset.tone = loss || errorKey || serverError || trackError ? "error" : network ? "on" : "";
+        nodes.status.dataset.tone = loss || errorKey || serverError || trackError ? "error" : phase === "streaming" ? "on" : "";
         header.hidden = nativePreview || nodes.retry.hidden;
         row.hidden = nodes.pipeline.hidden && row.querySelector(".media-output-pipeline-check")?.hidden !== false;
         root.classList.toggle("is-empty", [...root.children].every(node => node.hidden));

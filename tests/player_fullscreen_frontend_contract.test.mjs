@@ -50,6 +50,7 @@ document.exitFullscreen = async () => { domCalls.push('exit'); document.fullscre
 function presentationCompositionActive() {return state.presentationSession.phase !== 'inactive';}
 function renderPlayerFullscreenButton() {renders++;}
 function renderCurrentPresentationScene() {}
+function syncPausedFeedback() {}
 function setPlayerFullscreenRemotePinned() {}
 function hideFullscreenRequestToast() {}
 function hasLocalAdvanceDelayOverlay() {return false;}

@@ -34,6 +34,7 @@ function fixture(mode = 'native') {
     isCurrentHostPlaybackSession: () => true, addMountedPlayerListener: (target, type, callback) => target.addEventListener(type, callback),
     fullscreenControlHover: { reset() {} }, setPlayerFullscreenRemotePinned() {}, hideFullscreenRequestToast() {},
     hasLocalAdvanceDelayOverlay: () => false, hidePlayerDelayOverlay() {}, renderPlayerFullscreenButton() {},
+    syncPausedFeedback() {},
     renderCurrentPresentationScene() { renderedFullscreen.push(panel.classList.contains('is-tauri-fullscreen') || document.fullscreenElement === panel); },
   });
   vm.runInContext(helper, sandbox);

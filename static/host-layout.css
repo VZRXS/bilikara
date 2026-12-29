@@ -1133,7 +1133,7 @@ html[data-host-layout="portrait"] .android-settings-back {
   min-height: 44px;
   padding: 0;
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: 50%;
   font: inherit;
   color: var(--ink);
   background: var(--btn-secondary-bg);

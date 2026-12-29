@@ -112,14 +112,16 @@ for (const client of ['host', 'remote']) test(`on the ${client} a swipe keeps th
       await page.locator(input).fill(`${mode} ${name}`);
       // With a finger: its touch ends the guard against a click right after a swipe.
       await page.locator(`#${formId} button[type="submit"]`).tap();
-      while (!held.length) await page.waitForTimeout(20);
+      // The former results may still have asked for more of their own: only this question is answered.
+      const asked = route => { const query = new URL(route.request().url()).searchParams; return query.get('q') === `${mode} ${name}` && query.get('offset') === '0'; };
+      while (!held.some(asked)) await page.waitForTimeout(20);
       // A list that shows results keeps them until the next ones come.
       if (mode === 'shared' && name !== 'one page') {
         await page.locator('.search-wait-card').first().waitFor();
         const loading = await sweep(formId);
         assert.ok(loading.stays && loading.places > 3, `${mode} outlines ${JSON.stringify(loading)}`);
       }
-      await reply(held.pop());
+      await reply(held.splice(held.findIndex(asked), 1)[0]);
       await page.waitForFunction(id => !document.querySelector(`#${id} button[type="submit"]`).disabled, formId);
       if (name.includes('page')) await page.locator(`#${formId} ~ * .search-result-item`).first().waitFor();
       const after = await sweep(formId);

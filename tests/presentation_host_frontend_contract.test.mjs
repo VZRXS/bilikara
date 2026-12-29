@@ -1359,7 +1359,7 @@ const button = {
 const elements = {
   presentationSettings: { classList: classList() },
   presentationOutputButton: button,
-  presentationOutputStatus: { textContent: "" },
+  presentationOutputStatus: Object.assign(buttonLike(), { textContent: "" }),
   presentationOutputSummary: { textContent: "" },
   presentationOutputMeta: { textContent: "" },
   castOutputIcon: buttonLike(),
@@ -1383,6 +1383,7 @@ const unavailable = {
   ariaChecked: button.attributes.get("aria-checked") || null,
   ariaBusy: button.attributes.get("aria-busy") || null,
   status: elements.presentationOutputStatus.textContent,
+  tone: elements.presentationOutputStatus.attributes.get("data-tone"),
 };
 state.presentationControlBusy = true;
 renderPresentationOutputControl();
@@ -1393,7 +1394,7 @@ const busy = {
 process.stdout.write(JSON.stringify({ unavailable, busy }));
 `);
 result = (await this.run_node(script));
-assert.deepEqual(result["unavailable"], {["disabled"]: true, ["ariaChecked"]: "false", ["ariaBusy"]: null, ["status"]: "display.presentationNoExternalDisplay"});
+assert.deepEqual(result["unavailable"], {["disabled"]: true, ["ariaChecked"]: "false", ["ariaBusy"]: null, ["status"]: "display.presentationNoExternalDisplay", ["tone"]: ""});
 assert.deepEqual(result["busy"]["disabled"], true);
 assert.deepEqual(result["busy"]["ariaBusy"], "true");
 assert.ok(contains(`.presentation-output-switch:disabled {

@@ -100,6 +100,9 @@ async function open(t, platform, {keyboard = false, media = false, expectedHttpE
 
 // Shared contrast helper (from the UI line test helpers; no aesthetic assertions).
 async function labelContrast(label, bottomInset = 1) {
+  // The pixels count once everything around the label has faded in.
+  await label.evaluate(() => Promise.all(document.getAnimations().filter(animation => animation.playState === 'running' && Number.isFinite(animation.effect.getComputedTiming().endTime))
+    .map(animation => animation.finished.catch(() => {}))));
   const foreground = await label.evaluate(node => getComputedStyle(node).color.match(/\d+/g).map(Number));
   const screenshot = await label.screenshot();
   const background = await label.page().evaluate(async ({ encoded, bottomInset }) => {
@@ -2083,7 +2086,8 @@ test('Compact Host workspaces own the only blur behind song details', {skip: una
     assert.deepEqual(layers, [[columns === 'compact' ? 'host-workspace-region' : 'song-detail-card', 'blur(12px)']]);
     if (columns === 'compact') assert.match(await detail.locator('.song-detail-card').evaluate(n => getComputedStyle(n).backgroundColor),
       /^rgb\(/, 'without its own blur the card must not let the list text through');
-    assert.ok(await labelContrast(chip, 4) >= 4.5);
+    const contrast = await labelContrast(chip, 4);
+    assert.ok(contrast >= 4.5, `${width}x${height}: ${contrast}`);
     await detail.locator('.song-detail-close').click();
     await detail.waitFor({state: 'hidden'});
   }

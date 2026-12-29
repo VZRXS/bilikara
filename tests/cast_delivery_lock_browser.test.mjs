@@ -164,7 +164,11 @@ test('what does not work here can be picked, says why and is used only when want
   assert.deepEqual(await refused(), ['视频和合成过场（本机性能不足）', '完整合成（本机性能不足）', '60 fps（本机性能不足）']);
   assert.equal(await found.innerText(), '本机性能不足：视频和合成过场、完整合成');
   await paint({tested: {composited: true, live: true}, refused: [], anyway: false}, {refused: ['60']});
-  assert.deepEqual([await found.innerText(), (await state(page)).notice], ['全部可用', null]);
+  // Automatic never takes the composited picture, so the row says that it can be chosen.
+  const invite = dictionary.zh['cast.compatibility.tryComposited'];
+  assert.deepEqual([await found.innerText(), (await state(page)).notice], ['全部可用\n' + invite, null]);
+  await paint({tested: {composited: true, live: true}, refused: [], anyway: false}, {refused: []}, {...unlocked, picture: 'composited', picture_automatic: false});
+  assert.equal(await found.innerText(), '全部可用', 'nothing is offered to somebody who chose it');
   await paint({tested: {composited: null, live: true}, refused: [], anyway: false});
   assert.equal(await found.innerText(), '结果不完整，可重新测试');
   // Never tested: the row offers a test and nothing is refused.

@@ -138,6 +138,8 @@
   min-width: 0;
 }
 :root :is(.toolbar-button, .next-button, .ghost-button).settings-tool-button[hidden] { display: none; }
+/* The Remote has no rule for the class of the Host's toolbar: without this the browser draws its own edge. */
+:root[data-ui-client="remote"] .toolbar-button.settings-tool-button { border: 0; }
 /* Desktop Host retains Preview 2 spacing; unmarked Web Hosts are desktop.
    Native Android/iOS, portrait Host and Remote keep the shared 8px/10px gaps. */
 :root:not([data-ui-client="remote"]):not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) {
@@ -729,10 +731,42 @@ button[aria-busy="true"]:disabled, select[aria-busy="true"]:disabled { cursor: p
    the two and 7px inside the target. A larger touch target grows away from the
    text. */
 :root { --info-gap: 6px; }
+/* The i of every help button, drawn upright and alike in every font. Borders keep it in contrast themes. */
+.contextual-info-glyph {
+  position: relative;
+  box-sizing: border-box;
+  display: inline-block;
+  width: 18px;
+  height: 18px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  font-size: 0;
+}
+.contextual-info-glyph::before, .contextual-info-glyph::after { content: ""; position: absolute; left: 7px; border: 0 solid currentColor; }
+.contextual-info-glyph::before { top: 3px; border-width: 1px; border-radius: 50%; }
+.contextual-info-glyph::after { top: 7px; height: 6px; border-left-width: 2px; border-radius: 1px; }
 :root :is(.cache-advanced-info-button, .remote-info-button) > .contextual-info-glyph { justify-self: start; margin-inline-start: 7px; }
 :root :is(.binding-modal-title-row, .stats-title-line, .binding-sheet-title-row, .cast-dialog-heading, .ktv-dialog-heading, .remote-setting-header, .media-output-title,
   .internet-remote-status-summary, .internet-remote-public-row) { column-gap: var(--info-gap); }
 :root .media-output-mode > :is(.cache-advanced-info, .info-trigger-wrap) { margin-inline-start: var(--info-gap); }
+/* A text that may take two lines, and its help: the button follows the end of the last
+   line, wherever that is. It takes no part in the lines, so that it neither stands alone
+   on one nor makes one higher. The room of the icon is a no-break space, which the last
+   word takes along; with padding, or with evened out lines, Chromium begins another line
+   for the button. */
+:root .help-label { display: block; min-width: 0; text-wrap-style: auto; }
+:root .help-label > :first-child { display: inline; }
+:root .help-label > :first-child::after { content: "\00a0"; font-size: 1px; line-height: 0; letter-spacing: calc(var(--info-gap) + 24.7px); }
+:root .help-label > :is(.cache-advanced-info, .info-trigger-wrap) {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  height: var(--help-line, var(--text-caption-line));
+  margin-inline-start: -25px;
+}
+:root .help-label > [hidden] { display: none; }
+/* A switch that cannot be used now is dimmed alike everywhere, and stays where it is. */
+:root input:disabled + :is(.cache-preview-switch, .cache-hires-switch) { opacity: 0.52; }
 /* Rating uses the same stable title/close row before its shared scope tabs. */
 :root .rating-header {
   display: flex;
@@ -826,14 +860,14 @@ button[aria-busy="true"]:disabled, select[aria-busy="true"]:disabled { cursor: p
   }
 }
 /* Pool weights, both clients: each source's share sits on its own end of the
-   slider, above that source's column, around the control's caption. The
-   swatches repeat the slider's filled and resting track colours. */
+   slider, around the control's caption in the middle. Beside each other the lists
+   stand below their ends, and the swatches repeat the colours of the track. */
 :root .pool-weight-scale {
   grid-column: 1 / -1;
   display: grid;
-  grid-template-columns: auto minmax(min-content, 1fr) auto;
+  grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr);
   align-items: center;
-  gap: 4px 12px;
+  gap: 4px 8px;
   font-size: var(--text-help);
   line-height: var(--text-help-line);
 }
@@ -861,8 +895,8 @@ button[aria-busy="true"]:disabled, select[aria-busy="true"]:disabled { cursor: p
   background: var(--accent);
 }
 :root [data-pool-weight-side="favlist"] .pool-weight-swatch { background: var(--range-track-bg); }
-@media (max-width: 480px) {
-  /* Phone sheets give the caption its own row so the two ends never meet. */
+@media (max-width: 359.98px) {
+  /* The caption gets its own row before the two ends meet. */
   :root .pool-weight-scale { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   :root .pool-weight-caption { grid-column: 1 / -1; grid-row: 1; }
 }
@@ -928,6 +962,8 @@ button[aria-busy="true"]:disabled, select[aria-busy="true"]:disabled { cursor: p
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, max-content) minmax(0, max-content);
   gap: 18px;
+  /* The dialog keeps the height of its tallest view: a short list leaves the rest empty. */
+  align-content: start;
   margin-top: 6px; /* With the tabs' own 12px, the gap between the groups. */
 }
 :root:is([data-host-platform="android"], [data-host-platform="ios"]) .pool-config-body > .pool-config-weight-row { margin-top: 0; }
@@ -973,11 +1009,14 @@ button[aria-busy="true"]:disabled, select[aria-busy="true"]:disabled { cursor: p
   :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
     :is(#gatcha-pool-uid-options, #gatcha-pool-favlist-options) { overflow: visible; padding-right: 0; }
 }
-/* A phone shows one list at a time, chosen by the shares under the slider. */
+/* A phone shows one list at a time, chosen by the tabs under the slider. */
 :root .pool-config-body > .pool-config-sides { display: none; }
 @media (max-width: 599.98px) {
   :root .pool-config-body > .pool-config-sides:not([hidden]) { display: flex; margin: 0; }
-  :root .pool-config-body .pool-weight-side { display: none; }
+  :root .pool-config-body .pool-weight-swatch { display: none; }
+  /* The caption stands as close to the track as the tabs below it. */
+  :root .pool-config-body > .pool-config-weight-row { row-gap: 0; }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-config-body #gatcha-pool-weight-slider { margin-block: -6px; }
   :root .pool-config-body[data-pool-side="uid"] [data-pool-kind="favlist"],
   :root .pool-config-body[data-pool-side="favlist"] [data-pool-kind="uid"] { display: none; }
   :root .pool-config-body [data-pool-kind] .pool-config-list-head > h3 { min-width: 0; }
@@ -1189,7 +1228,6 @@ button[aria-busy="true"]:disabled, select[aria-busy="true"]:disabled { cursor: p
   /* Neighbors 6px apart meet halfway instead of overlapping. */
   :root .tag-letter-button::after { content: ""; position: absolute; inset: -3px; }
   /* These headings touch a scroll edge that would clip the target. */
-  :root .pool-config-list-head { min-height: 44px; align-items: center; }
   .pool-config-column { padding-top: 10px; }
   /* The BV id above stays selectable, so the link grows downward; in the
      rating card it stops at the stars. */
@@ -1655,7 +1693,7 @@ dialog { max-width: none; }
 /* Numeric/search/select shells already own the whole field. Do not introduce
    a second focus rectangle around the native child or resize native controls. */
 :root :is(.av-sync-input-wrap, .remote-input-wrap,
-  .search-input-wrap, .browse-search-form, .runtime-settings-select-shell)
+  .search-input-wrap, .browse-search-form, .runtime-settings-select-shell, .settings-compact-field)
   > :is(input, select):is(:focus, :focus-visible) {
   outline: none;
   box-shadow: none;
@@ -2562,10 +2600,20 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 :root:lang(ja) :is(.category-browser-card-name, .cast-self-test button) { word-break: keep-all; overflow-wrap: anywhere; }
 :root:lang(ja) :is(h2:not(#current-title), .sc-h, .settings-tool-button, .selection-modal-actions button, .binding-sheet-actions button) { word-break: auto-phrase; }
 /* A tapped button gets no focus in WebKit, so it draws the ring wherever a script puts the focus next: on
-   the close button of a dialog, or on the button that opened it. The Remote has the same rule. */
-:root[data-host-input-modality="pointer"] body :is(button, [role="button"]):is(:focus, :focus-visible) {
+   the close button of a dialog, the dialog itself, a heading, a list, or the button that opened it. After a
+   touch or a click only text fields and selects show their focus; the first key brings back every other. */
+:root:is([data-host-input-modality="pointer"], [data-remote-input-modality="pointer"]) body
+  :is(button, a, summary, dialog, input[type="checkbox"], input[type="radio"], input[type="range"], input[type="file"],
+    [tabindex]:not(input):not(select):not(textarea)):is(:focus, :focus-visible) {
   --field-focus-outline: none;
   --filled-action-focus-outline: none;
+  --action-focus-outline: none;
+  outline: none;
+}
+/* The drawn track of a switch shows the focus of its input. */
+:root:is([data-host-input-modality="pointer"], [data-remote-input-modality="pointer"]) body
+  input:is([type="checkbox"], [type="radio"]):is(:focus, :focus-visible) + * {
+  --field-focus-outline: none;
   --action-focus-outline: none;
 }
 /* Centered guidance shares its words between lines instead of leaving one or
@@ -2588,7 +2636,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
    from holding a lone character or half a phrase. */
 :root :is(.confirm-text, .confirm-manual-update, .reorder-confirm-text, .backup-text, .cast-recovery-status, .cast-recovery-note, .licenses-body > p,
   .ear-monitor-status > p, [id="duplicate-request-message"], [role="tooltip"], .cache-panel-hint, .settings-supporting-text,
-  [role="status"], [role="alert"], .ktv-dialog p, :is(.ktv-dialog, .cast-card) summary, .cast-receivers h3, .cast-self-test :is(p, legend), .remote-access-copy-title, .remote-access-meta, .settings-switch-name, .queue-title, .song-title, .queue-current-title, .history-title,
+  [role="status"], [role="alert"], .ktv-dialog p, :is(.ktv-dialog, .cast-card) summary, .cast-receivers h3, .cast-self-test :is(p, legend), .remote-access-copy-title, .remote-access-meta, .queue-title, .song-title, .queue-current-title, .history-title,
   .search-result-title, .song-detail-title, .current-title-text, .player-delay-song-title, .fullscreen-request-toast-title,
   .song-note:not(:lang(ja)), .announcement-markdown :is(p, li), .bbdown-login-message, .cast-card p, .remote-identity-description, .developer-tag-reset-note, .queue-note, .presentation-host-target-summary, [data-i18n="display.detectingDisplays"], [data-i18n="player.idleInviteHint"],
   [data-i18n="cast.addressConfirmed"], [id="android-remote-confirmation"], [id="user-sync-limit"], [id="user-sync-songs-note"], [id="ktv-menu-recovery"], [id="gatcha-favlist-sheet-text"]) { text-wrap-style: var(--prose-wrap, pretty); }
@@ -2696,8 +2744,8 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   outline: var(--action-focus-outline);
   outline-offset: var(--field-focus-outline-offset);
 }
-/* One level up inside a browse path is a round chevron. The word Back belongs to the
-   tab row above it, and stays here as the accessible name. */
+/* One level up is a round chevron, inside a browse path as in the Settings of a phone.
+   The word Back belongs to the tab row above a path, and stays here as the accessible name. */
 :root { --ui-icon-back: url("/pic/ui-back.svg"); }
 :root :is(.tag-browser-back, #follow-browse-back, #favlist-browse-back, #sources-follow-back) {
   flex: 0 0 auto;

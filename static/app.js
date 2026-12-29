@@ -3,13 +3,15 @@
 // Copied, translated or ported code keeps this notice and NOTICE.
 
 let playbackRestartMenu = null;
-// Keep range focus cues for keyboard use without leaving them after touch input.
+// Keep range focus cues for keyboard use without leaving them after touch input,
+// nor on a dialog that opened by itself before anybody did anything.
+document.documentElement.dataset.hostInputModality = "pointer";
 document.addEventListener("pointerdown", () => {
   document.documentElement.dataset.hostInputModality = "pointer";
 }, true);
 // Assistive activation can arrive as a trusted click without a preceding key.
 document.addEventListener("click", (event) => {
-  if (event.isTrusted && event.detail === 0 && !event.pointerType) document.documentElement.dataset.hostInputModality = "keyboard";
+  if (event.isTrusted && event.detail === 0 && !event.pointerType && !globalThis.BilikaraExportGuard?.typedOnScreen(event)) document.documentElement.dataset.hostInputModality = "keyboard";
 }, true);
 const pollIntervalMs = 1000;
 const bannerAutoHideMs = 5000;
@@ -1185,12 +1187,12 @@ function publishCastOverlay() {
       key: castOverlayText(toast.key, 200), label: castOverlayText(t("toast.incomingRequest"), 40),
       title: castOverlayText(toast.title, 300), expires_at: Math.round(toast.expiresAt),
     } : null,
-    feedback: entries.filter(entry => entry.expiresAt > now).slice(-2).map(entry => ({
+    feedback: entries.filter(entry => entry.stays || entry.expiresAt > now).slice(-2).map(entry => ({
       key: castOverlayText(entry.key, 200), kind: entry.kind,
       label: castOverlayText(t(`presentation.feedback.${entry.kind}`), 40),
       value: castOverlayText(entry.kind === "muted" ? "" : entry.kind === "delay-lock"
         ? t(`presentation.feedback.${entry.value}`) : entry.value, 40),
-      expires_at: Math.round(entry.expiresAt),
+      ...(entry.stays ? { stays: true } : { expires_at: Math.round(entry.expiresAt) }),
     })),
     // The cache screen's own text for the current song.
     status: castOverlayStatus(),
@@ -1230,11 +1232,40 @@ function renderPresentationFeedback() {
     state.presentationActionFeedback = null;
     return;
   }
-  if (!changes.length) {
-    if (isAudiencePlayerSurface()) state.presentationFeedbackView.show(state.presentationActionFeedback);
+  if (changes.length) showPresentationOperationFeedback(changes);
+  else if (isAudiencePlayerSurface()) state.presentationFeedbackView.show(state.presentationActionFeedback);
+  syncPausedFeedback();
+}
+
+// The song stands still because somebody wants it to, not for a countdown, a seek or a file.
+function presentationPaused() {
+  const session = state.hostPlaybackSession, item = state.data?.current_item;
+  // A TV that stands still by itself shows no more than its picture; one that gets a still picture shows the card.
+  if (castCompositedActive()) return Boolean(item) && state.data.media_output.desired_playing === false;
+  return Boolean(item && session?.readyCommitted && session.phase === "paused" && session.logicalPlayIntent === false
+    && !networkOutputOwnsPlayback() && !shouldHoldCurrentItemForTransition(item));
+}
+// A pause keeps its card: whoever comes in must not take a still picture for a fault. It gives its place to a
+// seek and comes back after it.
+let pausedFeedbackTimer = null;
+function syncPausedFeedback() {
+  window.clearTimeout(pausedFeedbackTimer);
+  const feedback = window.BilikaraPresentationFeedback, now = Date.now();
+  const entries = state.presentationActionFeedback?.entries || [], stays = entries.find(entry => entry.stays);
+  if (!presentationPaused()) {
+    // Resumed, the card stays until the song is heard again and "Play" takes its place.
+    if (!stays || state.hostPlaybackSession?.presentationFeedbackPlayPending) return;
+    const rest = entries.filter(entry => entry !== stays);
+    state.presentationActionFeedback = rest.length ? { ...rest.at(-1), entries: rest } : null;
+    if (isAudiencePlayerSurface()) state.presentationFeedbackView?.show(state.presentationActionFeedback);
+    publishPresentationOutputState();
+    publishCastOverlay();
     return;
   }
-  showPresentationOperationFeedback(changes);
+  if (stays) return;
+  const other = entries.find(entry => feedback.category(entry.kind) === "playback" && entry.expiresAt > now);
+  if (other) pausedFeedbackTimer = window.setTimeout(syncPausedFeedback, other.expiresAt - now + 20);
+  else showPresentationOperationFeedback({ kind: "pause", value: "" });
 }
 
 function showPresentationOperationFeedback(changes) {
@@ -1245,6 +1276,7 @@ function showPresentationOperationFeedback(changes) {
     || (!isAudiencePlayerSurface() && !dualScreen && !castCompositedActive())) return;
   const notices = (Array.isArray(changes) ? changes : [changes]).map(change => ({
     ...change,
+    ...(change.kind === "pause" && presentationPaused() ? { stays: true } : {}),
     key: `${state.presentationOutputSenderId}:${state.presentationFeedbackSequence = (state.presentationFeedbackSequence || 0) + 1}`,
     expiresAt: Date.now() + feedback.durationMs,
   }));
@@ -1253,6 +1285,7 @@ function showPresentationOperationFeedback(changes) {
   if (isAudiencePlayerSurface()) state.presentationFeedbackView.show(state.presentationActionFeedback);
   publishPresentationOutputState();
   publishCastOverlay();
+  if (!notices.some(notice => notice.stays)) syncPausedFeedback();
 }
 
 function confirmPresentationPlaybackFeedback(session) {
@@ -3376,6 +3409,8 @@ function renderPresentationOutputControl() {
   }
   state.presentationOutputRenderSignature = signature;
   setTextContent(status, statusText);
+  setElementAttribute(status, "data-tone", session.phase === "active" ? "on"
+    : session.phase === "inactive" && discovery === "failed" ? "error" : "");
   setTextContent(elements.presentationOutputSummary, summaryText);
   setTextContent(elements.presentationOutputMeta, metaText);
   button.disabled = disabled;
@@ -26745,7 +26780,7 @@ document.addEventListener("click", (event) => {
 });
 
 document.addEventListener("keydown", (event) => {
-  if (!event.altKey && !event.ctrlKey && !event.metaKey) {
+  if (!event.altKey && !event.ctrlKey && !event.metaKey && !globalThis.BilikaraExportGuard?.typedOnScreen(event)) {
     document.documentElement.dataset.hostInputModality = "keyboard";
   }
   if (event.key !== "Escape") {
@@ -26874,6 +26909,7 @@ function handleFullscreenChange() {
   }
   renderPlayerFullscreenButton();
   renderCurrentPresentationScene();
+  if (isFullscreen) syncPausedFeedback();
   // Announcements wait for the picture to leave fullscreen, which the window itself does not report.
   if (!isFullscreen) void globalThis.BilikaraAnnouncements?.sync();
 }

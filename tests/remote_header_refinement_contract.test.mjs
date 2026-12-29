@@ -25,6 +25,7 @@ const document = {
   },
 };
 `, source), `
+assert.equal(document.documentElement.dataset.remoteInputModality, 'pointer', 'no ring before the first key');
 handlers.pointerdown({ pointerType: 'mouse' });
 assert.equal(document.documentElement.dataset.remoteInputModality, 'pointer');
 handlers.keydown({ key: 'Tab' });
@@ -44,11 +45,14 @@ handlers.keydown({ key: 'Enter' });
 assert.equal(document.documentElement.dataset.remoteInputModality, 'keyboard');
 `);
 (await checked(this.node, ["-e", program], root));
-rule = (await this._first_base_rule(this.styles, ":root[data-remote-input-modality=\"pointer\"] body :is(button, [role=\"button\"]):is(:focus, :focus-visible)"));
+// One rule for both clients, and for every control but a text field or a select.
+rule = (await this._first_base_rule(this.shared_styles, `:root:is([data-host-input-modality="pointer"], [data-remote-input-modality="pointer"]) body
+  :is(button, a, summary, dialog, input[type="checkbox"], input[type="radio"], input[type="range"], input[type="file"],
+    [tabindex]:not(input):not(select):not(textarea)):is(:focus, :focus-visible)`));
 // Pointer activation clears both parts of the shared focus family; keyboard
 // modality still restores the action outline through its owner.
 assert.deepEqual(rule, {"--field-focus-outline":"none", "--filled-action-focus-outline":"none",
-  "--action-focus-outline":"none"});
+  "--action-focus-outline":"none", "outline":"none"});
 assert.ok(contains(".binding-sheet-close:focus-visible,", this.styles));
 for (const selector of iterableValues([".remote-menu-toggle", "#remote-av-sync-panel .remote-lock-button"])) {
 assert.ok(contains(concatenate(concatenate(":root:not([data-remote-input-modality=\"pointer\"]) ", selector), ":focus-visible {"), this.styles));
@@ -59,6 +63,7 @@ let parser;
 this.node = process.execPath;
 this.markup = readFileSync(path.join(path.join(ROOT, "static"), "remote.html"), "utf8");
 this.styles = readFileSync(path.join(path.join(ROOT, "static"), "remote.css"), "utf8");
+this.shared_styles = readFileSync(path.join(path.join(ROOT, "static"), "ui-surfaces.css"), "utf8");
 this.host_styles = readFileSync(path.join(path.join(ROOT, "static"), "styles.css"), "utf8");
 this.script = readFileSync(path.join(path.join(ROOT, "static"), "remote.js"), "utf8");
 this.translations = JSON.parse(readFileSync(path.join(path.join(ROOT, "static"), "i18n.json"), "utf8"));

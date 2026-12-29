@@ -62,6 +62,7 @@
           <p data-test-countdown hidden><span data-test-countdown-text aria-hidden="true"></span><span data-test-countdown-live role="status" aria-live="polite" class="cast-test-announcement"></span></p>
         </form>
         <p data-test-result hidden></p>
+        <p data-test-invite hidden></p>
         <p class="cast-test-note" data-test-platform hidden></p><p class="cast-test-note" data-test-machine hidden></p>
         <p class="cast-test-note" data-test-registration hidden></p><p class="cast-test-note" data-test-room hidden></p>
         <p class="cast-test-note" data-test-retention hidden></p><p class="cast-test-note" data-test-handoff data-test-text="handoffHint" hidden></p>
@@ -341,6 +342,9 @@
       el("[data-test-result]").textContent = facts ? labelText(sampleOnly ? "result.sample" : row ? `result.${row}` : "inconclusive") : "";
       el("[data-test-result]").hidden = !facts;
       let found = findings(adapter.translate, facts?.receiver);
+      // Automatic never takes the composited picture: say once that it can be chosen.
+      el("[data-test-invite]").hidden = found !== adapter.translate("cast.compatibility.all") || row !== 2 || Boolean(snapshot().machine?.refused?.includes("composited"));
+      el("[data-test-invite]").textContent = adapter.translate("cast.compatibility.tryComposited");
       // Everything arrives, and yet the song did not play: say that first.
       if (found === adapter.translate("cast.compatibility.all") && ![1, 2, 5].includes(row) && !sampleOnly) found = row === 3 || row === 4 ? labelText("songOnly") : "";
       const words = now(test, available, refused);

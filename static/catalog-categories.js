@@ -217,10 +217,19 @@
   // still gives way when the window gets smaller; each opening starts afresh.
   function holdFrame(picker, change) {
     const card = picker.tabs.parentElement, body = card.querySelector(".pool-config-body"), frame = card.offsetHeight;
-    for (const list of [picker.panel, body]) if (list) list.style.flexBasis = "";
+    releaseFrame(picker);
     change();
     const list = picker.panel.hidden ? body : picker.panel, missing = frame - card.offsetHeight;
-    if (frame && list && missing > 0) list.style.flexBasis = `${list.offsetHeight + missing}px`;
+    if (!frame || !list || missing <= 0) return;
+    const height = `${list.offsetHeight + missing}px`;
+    // A phone held sideways lays the card out as a grid, whose rows know no basis.
+    if (getComputedStyle(card).display === "grid") Object.assign(list.style, {height, maxHeight: "100%"});
+    else list.style.flexBasis = height;
+  }
+  function releaseFrame(picker) {
+    for (const list of [picker.panel, picker.tabs.parentElement.querySelector(".pool-config-body")]) {
+      if (list) Object.assign(list.style, {flexBasis: "", height: "", maxHeight: ""});
+    }
   }
 
   function sync(select) {
@@ -308,7 +317,7 @@
     const picker = select && pickers.get(select);
     if (!picker) return;
     picker.lastValue = undefined;
-    for (const list of [picker.panel, picker.tabs.parentElement.querySelector(".pool-config-body")]) if (list) list.style.flexBasis = "";
+    releaseFrame(picker);
   }
 
   // Discover's compact category strip is rebuilt on every render, which
@@ -486,13 +495,13 @@
       count.replaceChildren(...(inputs.length
         ? [word, ` ${inputs.filter(input => input.checked).length} / ${inputs.length}`] : []));
     }
-    syncPoolSides(root, t, sides);
+    syncPoolSides(root, t);
   }
 
-  // On a phone the two shares under the slider choose which source list shows,
-  // so favorites do not start below every followed uploader. Wider dialogs show
+  // On a phone two tabs under the slider choose which source list shows, so
+  // favorites do not start below every followed uploader. Wider dialogs show
   // both lists and hide this switch.
-  function syncPoolSides(root, t, sides) {
+  function syncPoolSides(root, t) {
     const body = root.querySelector(".pool-config-body");
     if (!body) return;
     let tabs = body.querySelector(".pool-config-sides");
@@ -535,8 +544,8 @@
       show("uid");
     }
     tabs.setAttribute("aria-label", t("gatcha.poolSourceListLabel"));
-    tabs.children[0].textContent = sides.uid;
-    tabs.children[1].textContent = sides.favlist;
+    tabs.children[0].textContent = "UID";
+    tabs.children[1].textContent = t("sources.favorites");
   }
 
   window.BilikaraCatalogCategories = {

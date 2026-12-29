@@ -68,15 +68,29 @@ const menu = page => page.evaluate(() => {
   const box = node => { const r = node.getBoundingClientRect(); return {left: r.left - edge.left, right: edge.right - r.right, top: r.top - edge.top, width: r.width, height: r.height}; };
   const part = (title, toggle) => {
     const heading = document.getElementById(title).closest('.presentation-panel-heading');
-    return {icon: box(heading.querySelector('.presentation-output-icon')), title: box(document.getElementById(title)),
+    return {icon: box(heading.querySelector('.presentation-output-icon')), title: box(document.getElementById(title).closest('.presentation-panel-label-row')),
       toggle: box(heading.querySelector(toggle)), role: role(document.getElementById(title)),
       text: box([...heading.querySelectorAll('.cache-panel-hint')].at(-1))};
   };
   const external = document.querySelector('[data-i18n="display.outputPanelTitle"]'); external.id = 'external-title';
-  const idle = document.getElementById('cast-settings').classList.contains('is-idle');
-  return {idle, cast: part('cast-title', idle ? '#cast-open' : '.cache-preview-switch'), external: part('external-title', '#presentation-output-button'),
-    delay: (node => node?.getClientRects().length ? box(node) : null)(document.querySelector('.cast-menu-tools .media-output-mode')),
-    tools: [...document.querySelectorAll('.cast-menu-tools > button, .cast-menu-tools > .cast-scan-tool button')].filter(n => n.getClientRects().length).map(box),
+  const usable = selector => { const n = document.querySelector(selector), track = n.matches('input') ? n.nextElementSibling : n; return [n.disabled, getComputedStyle(track).opacity]; };
+  return {switches: [usable('#cast-settings .media-output-toggle'), usable('#presentation-output-button')], cast: part('cast-title', '.cache-preview-switch'), external: part('external-title', '#presentation-output-button'),
+    height: panel.getBoundingClientRect().height, choices: panel.querySelectorAll('#cast-settings select').length,
+    state: (() => {
+      const [name, line] = [document.getElementById('cast-output-name'), [...document.querySelectorAll('.cast-output > [role=status]')].find(n => n.getClientRects().length)];
+      const look = n => { const s = getComputedStyle(n); return [s.fontSize, s.lineHeight].join('/'); }, other = document.getElementById('presentation-output-status');
+      const paint = document.createElement('i'); panel.append(paint);
+      const colour = value => { paint.style.color = value; return getComputedStyle(paint).color; };
+      const known = {[colour('var(--green)')]: 'on', [colour('var(--danger-text)')]: 'error', [colour('var(--muted)')]: 'quiet'}; paint.remove();
+      const base = n => { const r = document.createRange(); r.selectNodeContents(n); return r.getBoundingClientRect().bottom; };
+      return {looks: [name, line, other].filter(n => n?.getClientRects().length).map(look), tone: known[getComputedStyle(line).color],
+        level: name.getClientRects().length ? Math.abs(base(name) - base(line)) : 0,
+        // On two lines only where four characters of the name and the state do not fit beside each other.
+        room: !name.getClientRects().length ? 0 : name.parentElement.clientWidth - 56 - 8 - line.getBoundingClientRect().width,
+        // Room is only taken from a name that does not fit whole.
+        cut: name.scrollWidth > name.clientWidth + 1 && name.getBoundingClientRect().right + 9 < line.getBoundingClientRect().left};
+    })(),
+    device: box(document.getElementById('cast-open')),
     inside: edge.left >= 0 && edge.right <= innerWidth + 1, sideways: panel.scrollWidth - panel.clientWidth,
     titles: [...panel.querySelectorAll('.cache-panel-label')].filter(n => n.getClientRects().length && n.scrollWidth > n.clientWidth + 1).length};
 });
@@ -99,26 +113,43 @@ for (const [kind, size] of [['desktop', {width: 1280, height: 800}], ['desktop',
       const m = await menu(page), detail = `${size.width} ${theme} ${language} ${JSON.stringify(m)}`;
       assert.ok(m.inside && m.sideways <= 1, detail);
       assert.equal(m.titles, 0, detail);
+      if (language !== 'en') assert.ok(m.cast.title.height <= 25, `the title keeps one line: ${detail}`);
       assert.deepEqual(m.cast.role, m.external.role, detail);
       for (const [a, b] of [[m.cast.icon.left, m.external.icon.left], [m.cast.title.left, m.external.title.left], [m.cast.toggle.right, m.external.toggle.right], [m.cast.icon.left, m.cast.toggle.right]])
         assert.ok(Math.abs(a - b) <= 1, detail);
       // One distance between title and text, also under a title of two lines.
       for (const part of [m.cast, m.external]) gaps.add(Math.round((part.text.top - part.title.top - part.title.height) * 2) / 2);
       for (const part of [m.cast, m.external]) assert.ok(Math.abs(part.icon.top + part.icon.height / 2 - part.toggle.top - part.toggle.height / 2) <= 1, detail);
-      // Without a device its one action takes the switch's place. With one,
-      // the tools start at the inset and the delay setting ends their row or,
-      // when that is full, the next one. It is only as wide as its content.
-      assert.equal(m.idle, !connected, detail);
-      assert.equal(m.tools.length, connected ? (kind === 'phone' ? 1 : 2) : 0, detail);
-      assert.equal(m.delay === null, !connected, detail);
+      // Both switches are always there, dimmed alike without anything to switch on. The one
+      // action stands before the switch, on one line with it and clear of the text.
+      // What is rarely changed is in the device dialog.
+      assert.deepEqual(m.switches, [connected ? [false, '1'] : [true, '0.52'], [true, '0.52']], detail);
+      assert.equal(m.choices, 0, detail);
+      // The name of the device and both state lines are one size on one line, and the state has its colour.
+      assert.equal(new Set(m.state.looks).size, 1, detail);
+      assert.ok((m.state.room >= 0 ? m.state.level <= 1 : m.state.level === 20) && !m.state.cut, detail);
+      assert.equal(m.state.tone, connected ? 'on' : 'quiet', detail);
+      assert.ok(m.device.height >= 29.5, detail);
+      const middle = part => part.top + part.height / 2;
+      assert.ok(Math.abs(middle(m.device) - middle(m.cast.toggle)) <= 1, detail);
+      const gap = m.cast.toggle.left - m.device.left - m.device.width;
+      assert.ok(gap >= 8 && gap <= 16, detail);
+      assert.ok(m.device.left >= m.cast.text.left + m.cast.text.width, `the state never runs under the button: ${detail}`);
       if (!connected) continue;
-      assert.ok(Math.abs(m.tools[0].left - m.cast.icon.left) <= 1, detail);
-      assert.ok(Math.abs(m.delay.right - m.cast.toggle.right) <= 1, detail);
-      const sameRow = m.delay.top < m.tools[0].top + m.tools[0].height;
-      if (sameRow) assert.ok(m.delay.left >= m.tools.at(-1).left + m.tools.at(-1).width, detail);
-      assert.ok(m.delay.width <= 260 && m.delay.left >= m.cast.icon.left - 1, detail);
-      if (language === 'zh' && size.width !== 700) assert.ok(sameRow, detail);
-      assert.ok(m.tools.every(tool => tool.height >= 29.5 && tool.right >= m.cast.toggle.right - 1), detail);
+      // Off, the button stays where it was and the menu as high.
+      const off = await page.evaluate(() => {
+        state.data = {...state.data, media_output: {...state.data.media_output, target: 'local', requested_target: 'local', status: 'authorized'}};
+        BilikaraCast.sync(state.data.cast_connection); syncMediaOutputComponents();
+      }).then(() => menu(page));
+      assert.deepEqual([off.device.left, off.device.top, off.height, off.state.tone], [m.device.left, m.device.top, m.height, 'on'], JSON.stringify(off));
+      const failed = await page.evaluate(() => {
+        state.data = {...state.data, media_output: {...state.data.media_output, target: 'cast', requested_target: 'cast', status: 'error', last_error: 'cast_output_interrupted'}};
+        BilikaraCast.sync(state.data.cast_connection); syncMediaOutputComponents();
+      }).then(() => menu(page));
+      assert.equal(failed.state.tone, 'error', JSON.stringify(failed));
+      // Whatever went wrong reads in lines as wide as the column, not beside a cut name.
+      assert.ok(failed.cast.text.width >= m.cast.text.width - 1 && failed.cast.text.height <= 60, JSON.stringify(failed));
+      await page.evaluate(() => { state.data = {...state.data, media_output: {...state.data.media_output, last_error: null}}; });
     }
     assert.deepEqual([...gaps], [4], 'title and text keep one distance');
   });
@@ -176,9 +207,10 @@ for (const [kind, size] of [['desktop', {width: 1280, height: 800}], ['desktop',
         const left = edge.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft), right = edge.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight);
         const rows = [...card.children].filter(n => n.getClientRects().length).map(row => {
           const label = row.querySelector('.settings-switch-name > span:first-child, .ear-monitor-host-label, .cast-pipeline-label');
-          const text = label.getBoundingClientRect(), end = row.querySelector('.cache-preview-switch, .media-output-pipeline-test').getBoundingClientRect(), help = row.querySelector('.cache-advanced-info-button')?.getBoundingClientRect();
+          const words = document.createRange(); words.selectNodeContents(label);
+          const lines = [...words.getClientRects()], last = Math.max(...lines.map(line => line.top)), text = {right: Math.max(...lines.filter(line => line.top > last - 9).map(line => line.right))}, end = row.querySelector('.cache-preview-switch, .media-output-pipeline-test').getBoundingClientRect(), help = row.querySelector('.cache-advanced-info-button')?.getBoundingClientRect();
           const s = getComputedStyle(label), r = row.getBoundingClientRect(), own = getComputedStyle(row);
-          return {id: row.id, left: text.left - left, right: right - end.right, height: r.height, line: own.borderTopWidth,
+          return {id: row.id, left: words.getBoundingClientRect().left - left, right: right - end.right, height: r.height, line: own.borderTopWidth,
             helpBeside: !help || help.left >= text.right - 1 && help.left - text.right < 12 && help.right <= end.left + 1, role: [s.fontSize, s.fontWeight, s.color]};
         });
         return {rows, overflow: document.documentElement.scrollWidth - innerWidth};
@@ -264,6 +296,7 @@ for (const [width, language, theme] of [[320, 'en', 'dark'], [360, 'ja', 'blue']
     await page.waitForFunction(() => state.data && t('ktv.state.none') !== 'ktv.state.none'
       && !document.querySelector('#remote-identity-modal:not(.hidden), dialog[open]'));
     await page.evaluate(([language, theme]) => { setLanguage(language); applyTheme(theme); }, [language, theme]);
+    await page.waitForFunction(() => document.querySelector('#remote-qr-toggle .remote-menu-row-state').textContent === t('remote.connectionConnected'));
     await page.locator('#remote-menu-toggle').click();
     await page.evaluate(() => { window.menuRows = () => {
       const panel = document.getElementById('remote-menu-panel'), left = node => node.getBoundingClientRect().left;
@@ -315,13 +348,30 @@ for (const [width, language, theme] of [[320, 'en', 'dark'], [360, 'ja', 'blue']
     assert.deepEqual(errors, []);
   });
 
+test('the state of a cast is green only while it plays', {skip, timeout: 60000}, async t => {
+  const page = await open(t, 'desktop', {width: 1280, height: 800});
+  await openCastMenu(page);
+  const tones = await page.evaluate(() => {
+    fetchState = async () => {}; state.eventSource?.close();
+    const colour = value => { const node = document.body.appendChild(document.createElement('i')); node.style.color = value; const c = getComputedStyle(node).color; node.remove(); return c; };
+    const names = {[colour('var(--green)')]: 'green', [colour('var(--danger-text)')]: 'red', [colour('var(--muted)')]: 'gray'};
+    return Object.fromEntries(['starting', 'streaming', 'pausing', 'paused', 'waiting', 'stopping', 'error'].map(status => {
+      state.data = {...state.data, cast: {...state.data.cast, phase: 'active', connected: true, busy: false}, cast_connection: {...state.data.cast_connection, connected: true, room_name: 'TV', connection_type: 'dlna', busy: false},
+        media_output: {...state.data.media_output, available: true, can_manage: true, authorized: true, busy: false, target: 'cast', requested_target: 'cast', status, last_error: status === 'error' ? 'cast_network' : null}};
+      BilikaraCast.sync(state.data.cast_connection); syncMediaOutputComponents();
+      return [status, names[getComputedStyle(document.querySelector('#cast-settings .media-output-status')).color]];
+    }));
+  });
+  assert.deepEqual(tones, {starting: 'gray', streaming: 'green', pausing: 'gray', paused: 'gray', waiting: 'gray', stopping: 'gray', error: 'red'});
+});
+
 test('without a device the menu has one action, which opens where a device was looked for last time', {skip, timeout: 90000}, async t => {
   const page = await open(t, 'desktop', {width: 1280, height: 800}), searches = [];
   await page.route('**/api/cast/discover', route => { searches.push(1); return route.continue(); });
   const selected = () => page.evaluate(() => document.querySelector('.cast-views [aria-selected="true"]').dataset.castView);
   const visit = async () => {
     await openCastMenu(page);
-    assert.equal(await page.locator('#cast-settings :is(button, input):not(.cache-advanced-info-button):visible').count(), 1);
+    assert.equal(await page.locator('#cast-settings :is(button, input):not(.cache-advanced-info-button):enabled:visible').count(), 1);
     await page.locator('#cast-open').click();
     await page.locator('#cast-modal').waitFor({state: 'visible'});
   };

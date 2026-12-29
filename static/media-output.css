@@ -60,6 +60,7 @@
 .media-output-handoff-actions > button {max-width:100%;white-space:normal;line-height:1.2;}
 /* Caption and help, then a field as wide as its longest choice at the end. */
 .media-output-mode {display:flex;align-items:center;min-width:0;}
+.media-output-mode[hidden] {display:none;}
 .media-output-mode > label {min-width:0;color:var(--muted);font-size:var(--text-caption);font-weight:700;line-height:var(--text-caption-line);}
 .media-output-mode > :is(.cache-advanced-info,.info-trigger-wrap) {flex:none;}
 .media-output-mode > .runtime-settings-select-shell {display:grid;align-items:center;flex:none;width:auto;max-width:100%;margin-inline-start:auto;}

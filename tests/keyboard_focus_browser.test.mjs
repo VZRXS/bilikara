@@ -147,6 +147,67 @@ test('a dialog opened by touch on an iPhone shows no ring on its close button un
   assert.equal((await ring()).line, true, 'a key brings it back');
 });
 
+// Whatever a script gives the focus to after a touch: a dialog, a heading, a list, a link, a switch. Only text
+// fields and selects show it then, and the first key shows it everywhere. Hidden parts are shown for the look.
+for (const [name, platform, remote] of [['desktop Host', 'desktop', false], ['phone Host', 'ios', false], ['Remote', 'ios', true]]) test(`after a touch no control of the ${name} but a field draws a focus ring`, {skip, timeout: 60000}, async t => {
+  const {page} = await open(t, webkit, platform, {remote});
+  const sweep = () => page.evaluate(() => {
+    const still = document.createElement('style'); still.textContent = '*,*::before,*::after{transition:none!important;animation:none!important}'; document.head.append(still);
+    const line = (node, part) => { const s = getComputedStyle(node, part); return s.outlineStyle === 'none' || !parseFloat(s.outlineWidth) ? '' : s.outlineWidth; };
+    const look = node => node ? [line(node), line(node, '::before'), line(node, '::after'), getComputedStyle(node).boxShadow].join() : '';
+    const show = node => { for (; node && node !== document.documentElement; node = node.parentElement) {
+      node.inert = node.hidden = false; if (['dialog', 'details'].includes(node.localName)) node.setAttribute('open', '');
+      const style = getComputedStyle(node); if (style.display === 'none') node.style.setProperty('display', 'flex', 'important');
+      if (style.visibility !== 'visible') node.style.setProperty('visibility', 'visible', 'important');
+    } };
+    const drawn = new Set(); let asked = 0;
+    for (const node of document.querySelectorAll('button, [role="button"], a[href], summary, dialog, [tabindex], input:is([type="checkbox"], [type="radio"], [type="range"], [type="file"])')) {
+      if (!node.isConnected || node.matches('select')) continue;
+      if (node.localName === 'dialog') node.tabIndex = -1;
+      show(node); node.disabled = false; document.activeElement?.blur();
+      const around = () => [node, node.nextElementSibling, node.parentElement].map(look).join(' ');
+      const popover = node.nextElementSibling && getComputedStyle(node.nextElementSibling).display, before = around();
+      node.focus({preventScroll: true});
+      if (document.activeElement !== node) continue;
+      if (node.matches(':focus-visible')) asked++;
+      if (around() !== before && (!node.nextElementSibling || getComputedStyle(node.nextElementSibling).display === popover) && !node.matches('[aria-describedby]')) drawn.add(node.id || node.className || node.localName);
+    }
+    return {asked, drawn: [...drawn]};
+  });
+  // Before anybody did anything, and after a touch.
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.hostInputModality || document.documentElement.dataset.remoteInputModality), 'pointer');
+  // The engine wants a ring everywhere, as WebKit does after a touch: only the page knows better.
+  await page.keyboard.press('Tab');
+  await page.evaluate(() => document.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true})));
+  const touched = await sweep();
+  assert.ok(touched.asked > 150, String(touched.asked));
+  assert.deepEqual(touched.drawn, []);
+  await page.keyboard.press('Tab');
+  const keyed = await sweep();
+  assert.ok(keyed.drawn.length > 80, `a key brings the rings back: ${keyed.drawn.length}`);
+});
+
+// The keyboard on the screen sends keys as well, and its Done submits without a pointer.
+for (const [engine, platform, remote] of [[webkit, 'ios', false], [chromium, 'android', false], [webkit, 'ios', true], [chromium, 'android', true]]) test(`${engine.name()} ${remote ? 'Remote' : platform + ' Host'}: typing on the screen leaves no focus line on the dialog that opens next`, {skip, timeout: 60000}, async t => {
+  const {page} = await open(t, engine, platform, {remote});
+  const seen = () => page.evaluate(() => {
+    const data = document.documentElement.dataset, button = [...document.querySelectorAll('button')].find(node => node.getClientRects().length && !node.disabled);
+    button.focus({preventScroll: true}); const style = getComputedStyle(button);
+    return {modality: data.hostInputModality || data.remoteInputModality, focused: document.activeElement === button, line: style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0};
+  });
+  await page.evaluate(() => {
+    const form = document.createElement('form'); form.id = 'typed-form'; form.innerHTML = '<input id="typed-field" type="text"><button type="submit">Go</button>';
+    form.addEventListener('submit', event => { event.preventDefault(); form.dataset.sent = 'true'; }); document.body.append(form);
+  });
+  await page.locator('#typed-field').focus();
+  await page.keyboard.type('Singer'); await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('#typed-form').dataset.sent === 'true');
+  assert.deepEqual(await seen(), {modality: 'pointer', focused: true, line: false});
+  // A real keyboard moves with Tab, also out of a field.
+  await page.locator('#typed-field').focus(); await page.keyboard.press('Tab');
+  assert.deepEqual(await seen(), {modality: 'keyboard', focused: true, line: true});
+});
+
 test('closing a song detail from the keyboard returns to a card with the shared focus line', {skip, timeout: 60000}, async t => {
   const {page} = await open(t, chromium, 'desktop');
   const line = await page.evaluate(() => {

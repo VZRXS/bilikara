@@ -203,6 +203,12 @@ test('the end says one thing: a song that did not play is not called a success',
   for (const hidden of ['details', 'machine', 'registration', 'retention', 'device']) assert.equal(await page.locator(`[data-test-${hidden}]`).isVisible(), false, hidden);
   await page.evaluate(() => { fixture.report.diagnostics.cast_self_test.conclusion.decision_row = 2; fixture.update({ running: false, handoff_available: false, report_available: true }); });
   await page.waitForFunction(text => document.querySelector('[data-test-status]').textContent === text, verdict(dictionary.zh['cast.compatibility.all']));
+  // What Automatic never takes is named once, unless this machine is too slow for it.
+  const invite = page.locator('[data-test-invite]');
+  assert.equal(await invite.textContent(), dictionary.zh['cast.compatibility.tryComposited']);
+  assert.equal(await invite.isVisible(), true);
+  await page.evaluate(() => { fixture.state.cast.machine = {refused: ['composited']}; fixture.update({}); });
+  await invite.waitFor({state: 'hidden'});
   // Without a cached song only the sample was played, and no song is blamed.
   await page.evaluate(() => { Object.assign(fixture.report.diagnostics.cast_self_test, { conclusion: { decision_row: 4 }, cells: [{ cell: 'live_a', skip_reason: 'no_cached_song' }, { cell: 'file_a', skip_reason: 'no_cached_song' }, { cell: 'live_b', skip_reason: null }] }); fixture.update({ generation: 2 }); });
   await page.waitForFunction(text => document.querySelector('[data-test-result]').textContent === text, dictionary.zh['cast.test.result.sample']);
