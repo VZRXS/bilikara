@@ -34,11 +34,13 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Remote sheet column
   const open=async()=>{await page.locator('#playback-dock').tap();await sheet.waitFor({state:'visible'});await page.waitForFunction(()=>!playbackSheetGesture?.active);};
   // Opening measures the sheet once, then writes. A read between those writes
   // restyles the whole sheet again, a visible delay on a slow phone.
+  // The writes are one synchronous run, so the watch ends with it: the layout
+  // that follows a finished motion is no read between them.
   await page.evaluate(()=>{
     const panel=elements.playbackSheetPanel;let writing=false;window.sheetReadsBetweenWrites=[];
     const settled=()=>elements.playbackSheet.classList.contains('is-gesturing');
     const write=CSSStyleDeclaration.prototype.setProperty,box=Element.prototype.getBoundingClientRect;
-    CSSStyleDeclaration.prototype.setProperty=function(name,...rest){if(this===panel.style&&name.startsWith('--sheet-gesture-'))writing=true;return write.call(this,name,...rest);};
+    CSSStyleDeclaration.prototype.setProperty=function(name,...rest){if(this===panel.style&&name.startsWith('--sheet-gesture-')&&!writing){writing=true;queueMicrotask(()=>{writing=false;});}return write.call(this,name,...rest);};
     Element.prototype.getBoundingClientRect=function(){if(writing&&!settled())window.sheetReadsBetweenWrites.push(this.className);if(settled())writing=false;return box.call(this);};
   });
   await open();

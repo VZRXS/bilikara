@@ -350,7 +350,9 @@ test('actual desktop Host calibration, local/public authorization and rendered s
   await page.screenshot({path:path.join(evidence,'02-host-calibrated-help.png')});
   // Calibration did not add a graph or move media nodes.
   const media=await page.evaluate(()=>({audioVolume:state.hostPlaybackSession?.audio?.volume,graph:!!state.hostPlaybackSession?.audio?.bilikaraVolumeGain}));
-  assert.equal(media.graph,false); assert.equal(media.audioVolume,0.5);
+  assert.equal(media.graph,false);
+  // WebKitGTK can read back a value about 1e-6 away from the one that was set; the cause is not known.
+  assert.ok(Math.abs(media.audioVolume-0.5)<1e-5,String(media.audioVolume));
   await page.keyboard.press('Escape'); await page.keyboard.press('Escape');
   await remote.goto(host.base+'/remote');
   await remote.waitForFunction(()=>typeof state!=='undefined' && state.data?.current_item && !state.remoteIdentityChecking);

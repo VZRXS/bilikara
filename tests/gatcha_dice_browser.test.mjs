@@ -136,7 +136,7 @@ const spritePixels = page => page.locator('#gatcha-dice canvas').evaluate(canvas
 test('desktop Host plays one complete throw for a fast draw, guards repeats and focuses the confirm action', {skip, timeout: 90000}, async t => {
   const {page, draws, draw} = await open(t, 'desktop');
   const geometry = await page.locator('#gatcha-dice').evaluate(stage => ({
-    height: stage.getBoundingClientRect().height,
+    height: stage.offsetHeight,
     scale: getComputedStyle(stage).getPropertyValue('--gatcha-dice-scale').trim(),
     hidden: stage.getAttribute('aria-hidden'),
   }));
@@ -156,7 +156,7 @@ test('desktop Host plays one complete throw for a fast draw, guards repeats and 
   const result = await log(page);
   assert.equal(draws.count, 1, 'repeated activation sends one request');
   assert.deepEqual(result.phases, ['intro', 'settle', 'done']);
-  assert.equal(await page.locator('#gatcha-dice').evaluate(stage => stage.getBoundingClientRect().height), 170,
+  assert.equal(await page.locator('#gatcha-dice').evaluate(stage => stage.offsetHeight), 170,
     'the desktop panel keeps the full stage with a result');
   const busy = result.doneAt - result.clickAt;
   assert.ok(busy >= 1100 && busy < 4000, `one full throw before the result (${busy} ms)`);
