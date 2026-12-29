@@ -403,6 +403,7 @@ pub(super) fn dispatch(
                 ));
             }
             let reset_av_delay = app.native().cache_policy.reset_offset_on_next;
+            app.native_ordinary_video(&item);
             let result = app.native_execute(AppStateRequest::AddItem {
                 requester_user_id: Some(requester_user_id),
 

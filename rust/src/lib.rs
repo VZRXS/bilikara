@@ -32,6 +32,7 @@ mod platform;
 mod playlist_planning;
 mod preferred_audio_source_binding;
 mod quality_policy;
+pub mod refused_content;
 mod release_selection;
 mod title_cleanup;
 mod tool_download_candidate_planning;

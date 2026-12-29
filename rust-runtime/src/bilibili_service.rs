@@ -2,6 +2,8 @@
 // Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
 // Copied, translated or ported code keeps this notice and NOTICE.
 
+use crate::refused_content;
+use bilikara_rust::refused_content::RefusedContent;
 use md5::compute as md5_compute;
 use reqwest::blocking::Client;
 use reqwest::header::{COOKIE, HeaderMap, HeaderValue, REFERER, USER_AGENT};
@@ -633,12 +635,17 @@ pub(crate) fn ensure_api_success(
     Err(error)
 }
 
-fn playurl_error(mut error: BilibiliServiceError) -> BilibiliServiceError {
+pub(crate) fn playurl_error(mut error: BilibiliServiceError) -> BilibiliServiceError {
     match error.api_code {
         Some(-404 | -403 | 62002) => {
             error.message = format!("视频播放地址不可用: {}", error.message)
         }
         Some(-352) => error.message = format!("请求被风控拦截: {}", error.message),
+        // The video is for supporters or has to be bought, and this account has not.
+        Some(87007 | 87008) => {
+            let paid = refused_content::refusal(RefusedContent::Paid);
+            (error.kind, error.message) = (paid.kind, paid.message);
+        }
         _ => {}
     }
     error
@@ -652,6 +659,9 @@ pub(crate) fn parse_playurl_payload(
         .get("data")
         .and_then(Value::as_object)
         .ok_or_else(|| service_error("invalid_response", "播放地址响应格式异常", None))?;
+    if refused_content::sample_reply(data) {
+        return Err(refused_content::refusal(RefusedContent::Paid));
+    }
     let durl = data
         .get("durl")
         .and_then(Value::as_array)
@@ -1095,12 +1105,22 @@ mod tests {
             (412, "risk_control"),
             (-400, "invalid_request"),
             (-500, "api"),
+            (87007, "refused_content"),
+            (87008, "refused_content"),
         ] {
             let error =
                 fetch_dash_playurl_with(&request, |_, _| Ok(json!({"code": code}))).unwrap_err();
             assert_eq!(error.kind, kind);
             assert_eq!(error.api_code, Some(code));
         }
+        // Three minutes of a video of ten are its sample, not the song.
+        let reply = |whole: u64| {
+            json!({"code":0,"data":{"timelength":whole,"format":"mp4720",
+                "durl":[{"order":1,"length":180_300,"size":9,"url":"https://a/x.mp4"}]}})
+        };
+        let error = fetch_dash_playurl_with(&request, |_, _| Ok(reply(623_642))).unwrap_err();
+        assert_eq!(error.kind, "refused_content");
+        assert!(fetch_dash_playurl_with(&request, |_, _| Ok(reply(180_300))).is_ok());
         for status in [401, 402, 403, 412, 429, 500, 503] {
             let expected = http_status_error(status);
             let error =

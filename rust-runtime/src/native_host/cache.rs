@@ -564,7 +564,7 @@ fn job(
             ));
         }
     };
-    crate::cache_runtime::orchestration::build_job(
+    let mut job = crate::cache_runtime::orchestration::build_job(
         item,
         crate::cache_runtime::orchestration::JobInputs {
             cache_root: context.cache_root.clone(),
@@ -583,7 +583,13 @@ fn job(
             crate::cache_runtime::orchestration::JobContract::Native
         },
     )
-    .map_err(cache_error)
+    .map_err(cache_error)?;
+    if item.media_source.is_bilibili()
+        && !with_app(|app| Ok(app.native().ordinary_videos.contains(&item.bvid)))?
+    {
+        job.unasked = Some(Arc::new(std::sync::Mutex::new(true)));
+    }
+    Ok(job)
 }
 
 pub(super) fn supplement(
@@ -790,6 +796,56 @@ schema_version:1,item,position:"tail".into(),requester_name:"Alice".into(),reset
             Ok(())
         }).unwrap();
         context
+    }
+
+    #[test]
+    fn only_a_song_from_before_this_start_is_asked_about_again() {
+        let _guard = crate::app_state::native_session::GLOBAL_APP_TEST_LOCK
+            .lock()
+            .unwrap();
+        let context = ready_fixture(1);
+        // The fixture's song stands for one of a saved queue: no request admitted it.
+        let song = with_app(|app| app.native_core_snapshot())
+            .unwrap()
+            .current_item
+            .unwrap();
+        let unasked = |item: &PlaylistItem| {
+            let policy = CachePolicy::default();
+            let effective = MediaSelection::for_output(&policy, &Default::default(), false, false);
+            job(&context, item, "", &policy, &effective)
+                .unwrap()
+                .unasked
+                .is_some()
+        };
+        assert!(unasked(&song));
+        let mut youtube = song.clone();
+        youtube.media_source = bilikara_rust::media_source::MediaSource::YouTube {
+            video_id: "YE7VzlLtp-4".into(),
+        };
+        youtube.bvid.clear();
+        (youtube.aid, youtube.cid) = (0, 0);
+        youtube.selected_cids = vec![0];
+        youtube.available_cids = vec![0];
+        assert!(!unasked(&youtube));
+        with_app(|app| {
+            app.native_ordinary_video(&song);
+            Ok(())
+        })
+        .unwrap();
+        assert!(!unasked(&song));
+        with_app(|app| {
+            app.native_retire_cache();
+            Ok(())
+        })
+        .unwrap();
+        // The next test starts only once this song's files have been given back.
+        super::super::maintenance::collect(&context.cache_root, false).unwrap();
+        with_app(|app| {
+            app.execute(crate::app_state::AppStateRequest::Shutdown { schema_version: 1 });
+            Ok(())
+        })
+        .unwrap();
+        std::fs::remove_dir_all(&context.directory).unwrap();
     }
 
     #[test]

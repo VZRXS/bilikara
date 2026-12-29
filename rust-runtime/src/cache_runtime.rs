@@ -112,6 +112,10 @@ pub struct CacheJobSpec {
     #[serde(skip)]
     youtube_streams:
         Arc<std::sync::OnceLock<Result<crate::youtube::Streams, crate::youtube::Error>>>,
+    /// Set for a song that still has to be asked about before its download; the
+    /// tracks share one answer.
+    #[serde(skip)]
+    pub(crate) unasked: Option<Arc<Mutex<bool>>>,
     #[serde(skip)]
     pub(crate) executor: Executor,
     #[serde(default = "schema_version")]
@@ -2390,6 +2394,7 @@ fn is_terminal_track_error(error: &CacheRuntimeError) -> bool {
             | "forbidden"
             | "invalid_request"
             | "media_contract_violation"
+            | crate::refused_content::KIND
             | "risk_control"
             | "selection"
             | "source_missing"
@@ -2486,6 +2491,15 @@ fn resolve_track_stream_controlled(
     if let Some(dash) = tests::ACQUIRED_PLAYURL.with(|s| s.borrow().clone()) {
         return resolve_bilibili(job, track, dash, cancel, || Ok(None));
     }
+    refuse_marked(job, || {
+        let client = crate::bilibili_service::BilibiliHttpClient::for_video(
+            &job.cookie,
+            &job.user_agent,
+            &job.referer,
+            job.timeout_ms,
+        )?;
+        crate::refused_content::check(&client, &job.bvid, job.aid)
+    })?;
     let mut request = BilibiliDashRequest {
         schema_version: 1,
         bvid: job.bvid.clone(),
@@ -2517,6 +2531,30 @@ fn resolve_track_stream_controlled(
             }),
         }
     })
+}
+
+/// A failed question leaves the song unasked, so the next attempt asks again.
+fn refuse_marked(
+    job: &CacheJobSpec,
+    ask: impl FnOnce() -> Result<(), crate::bilibili_service::BilibiliServiceError>,
+) -> Result<(), CacheRuntimeError> {
+    let Some(unasked) = &job.unasked else {
+        return Ok(());
+    };
+    let mut unasked = unasked.lock().unwrap_or_else(|e| e.into_inner());
+    if *unasked {
+        ask().map_err(|error| {
+            let error = crate::bilibili_service::playurl_error(error);
+            CacheRuntimeError {
+                kind: error.kind,
+                message: error.message,
+                status_code: error.status_code,
+                api_code: error.api_code,
+            }
+        })?;
+        *unasked = false;
+    }
+    Ok(())
 }
 
 fn resolve_bilibili(
@@ -3890,6 +3928,7 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
         CacheJobSpec {
             media_source: Default::default(),
             youtube_streams: Default::default(),
+            unasked: None,
             executor: Executor::Native,
             display_title: "Fixture song".to_owned(),
             schema_version: 1,
@@ -5933,6 +5972,32 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
         (MediaErrorKind::InvalidMedia, "invalid_media", false, false),
         (MediaErrorKind::Io, "io", false, false),
     ];
+
+    #[test]
+    fn a_song_that_was_not_asked_about_is_asked_once_before_its_tracks() {
+        use crate::refused_content::{KIND, refusal};
+        use bilikara_rust::refused_content::RefusedContent;
+        let mut spec = job(Path::new("unused"));
+        refuse_marked(&spec, || panic!("this run admitted the song itself")).unwrap();
+        spec.unasked = Some(Arc::new(Mutex::new(true)));
+        // The tracks run in threads of their own with copies of the job.
+        let other = spec.clone();
+        let offline = || {
+            Err(crate::bilibili_service::BilibiliServiceError {
+                kind: "network".into(),
+                message: "offline".into(),
+                status_code: None,
+                api_code: None,
+            })
+        };
+        let error = refuse_marked(&spec, offline).unwrap_err();
+        assert!(!is_terminal_track_error(&error), "{error:?}");
+        let error = refuse_marked(&other, || Err(refusal(RefusedContent::Licensed))).unwrap_err();
+        assert_eq!(error.kind, KIND);
+        assert!(is_terminal_track_error(&error));
+        refuse_marked(&spec, || Ok(())).unwrap();
+        refuse_marked(&other, || panic!("asked twice")).unwrap();
+    }
 
     #[test]
     fn every_media_error_kind_fixes_its_retry_and_fallback_decision() {

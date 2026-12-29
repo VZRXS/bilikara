@@ -123,6 +123,12 @@ the updater of v0.8; keep it. For Bilibili parts without separate DASH audio onl
 [durl copy profile](media-libav/COPY_REMUX.md) may extract a track from a single FLV/MP4; keep
 the timestamps, cache attempt ownership and whole-group publication checks.
 
+**Refused content.** Bilibili's licensed works, courses and paid or supporter-only videos are neither
+requested nor downloaded, whether they are free at the moment or the account has paid
+(`rust/src/refused_content.rs`). A request is refused before it becomes a song; a song that this run did
+not admit itself (a saved queue, a backup) is asked about before its download. A sample is no song. Never
+use what the account may watch as a reason to allow.
+
 Downloads follow the queue as it is now, one song at a time. A change of the order never ends a running
 download; only removing its song does. A current song without files starts at once beside it, as the
 second and last one, and nothing new starts until it is there. With two running, the one that is played

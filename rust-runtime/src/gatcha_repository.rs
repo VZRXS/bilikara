@@ -1588,6 +1588,7 @@ fn uid_page_entries(
         let title = first_text(video, &["title"]).unwrap_or_default();
         if bvid.is_empty()
             || title.is_empty()
+            || crate::refused_content::marked_in_list(video)
             || (!keywords.is_empty()
                 && !keywords
                     .iter()
@@ -3083,6 +3084,26 @@ mod tests {
         ] {
             assert!(required_uid(input).is_err());
         }
+    }
+
+    #[test]
+    fn paid_videos_of_an_uploader_are_not_collected() {
+        let video = |bvid: &str, charging: bool, lesson: i64| {
+            json!({"bvid":bvid, "title":"song", "is_pay":0,
+                "is_charging_arc":charging, "is_lesson_video":lesson})
+        };
+        let entries = uid_page_entries(
+            "1",
+            &[
+                video("BVa", false, 0),
+                video("BVb", true, 0),
+                video("BVc", false, 1),
+            ],
+            &[],
+            &mut HashSet::new(),
+        );
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["bvid"], "BVa");
     }
 
     #[test]

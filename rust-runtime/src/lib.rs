@@ -47,6 +47,7 @@ pub mod playlist_export;
 #[cfg(feature = "portable-loudness")]
 pub mod portable_loudness;
 mod qr_image;
+mod refused_content;
 pub mod shared_catalog;
 mod status_service;
 mod system_fonts;

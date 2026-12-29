@@ -538,6 +538,7 @@ fn add(
             return Err(ApiError::new(503, "stopped", "Host 已停止"));
         }
         let reset_av_delay = app.native().cache_policy.reset_offset_on_next;
+        app.native_ordinary_video(&item);
         let result = app.native_execute(AppStateRequest::CompleteInternetRemotePlaylistAdd {
             schema_version: 1,
             peer_id: peer.into(),

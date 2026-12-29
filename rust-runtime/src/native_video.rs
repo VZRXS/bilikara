@@ -7,6 +7,7 @@
 //! arbitrary network destination is fetched. Short-link hops are allowlisted.
 use crate::app_state::PlaylistItem;
 use crate::bilibili_service::BilibiliHttpClient;
+use crate::refused_content;
 use bilikara_rust::{
     AudioBindingMode, AudioBindingRequest, AudioBindingResult, AudioPageDescriptor,
     DefaultAudioTrack, decide_audio_binding,
@@ -307,6 +308,9 @@ fn desktop_reference(
             original_url.clone()
         };
     let parsed = url::Url::parse(&resolved_url).map_err(|_| invalid())?;
+    if let Some(kind) = refused_content::of_link(&parsed) {
+        return Err(refused_content::refusal(kind).into());
+    }
     let pattern =
         PATH.get_or_init(|| regex::Regex::new(r"(?i)/video/(BV[0-9A-Za-z]+|av[0-9]+)").unwrap());
     let captures = pattern.captures(parsed.path()).ok_or_else(invalid)?;
@@ -375,6 +379,9 @@ fn execute_with_reference(
         return Ok(
             json!({"owner_mid":owner.mid,"owner_name":owner.name,"owner_url":owner_url(owner.mid)}),
         );
+    }
+    if let Some(kind) = refused_content::of_view(data) {
+        return Err(refused_content::refusal(kind).into());
     }
     let view = parse_view(data)?;
     let mut id = [0_u8; 6];
@@ -610,7 +617,12 @@ fn fetch_native_video_with(
         Err(e)
             if e.status_code.is_some()
                 || e.api_code.is_some()
-                || e.kind != "invalid_video" && e.kind != "manual_binding_required" =>
+                || ![
+                    "invalid_video",
+                    "manual_binding_required",
+                    refused_content::KIND,
+                ]
+                .contains(&e.kind.as_str()) =>
         {
             let missing = e.api_code == Some(-404) && !resolved_bvid.is_empty();
             let mut error = network_error(crate::bilibili_service::BilibiliServiceError {
@@ -1150,6 +1162,83 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn licensed_and_paid_videos_are_refused_before_they_become_songs() {
+        let refused = |url: &str, extra: Value| {
+            let request = NativeVideoRequest {
+                url: url.into(),
+                ..Default::default()
+            };
+            fetch_native_video_with(&request, "", |_, _| {
+                let mut data = json!({"aid":1,"bvid":"BV1xx411c7mD","title":"song",
+                    "pages":[{"cid":1,"duration":100}]});
+                data.as_object_mut()
+                    .unwrap()
+                    .extend(extra.as_object().unwrap().clone());
+                Ok(json!({"code":0,"data":data}))
+            })
+        };
+        for (extra, words) in [
+            (
+                json!({"redirect_url":"https://www.bilibili.com/bangumi/play/ep1"}),
+                "正版内容",
+            ),
+            (
+                json!({"redirect_url":"https://www.bilibili.com/cheese/play/ep1"}),
+                "课程",
+            ),
+            (
+                json!({"is_upower_exclusive":true,"is_upower_play":true}),
+                "充电专属",
+            ),
+        ] {
+            let error = refused("BV1xx411c7mD", extra).unwrap_err();
+            assert_eq!(error.code, "refused_content");
+            assert!(error.message.contains(words), "{}", error.message);
+            // The video exists: nothing may be deleted from the shared catalog.
+            assert_eq!((error.missing_bvid, error.binding), (None, None));
+        }
+        assert!(refused("BV1xx411c7mD", json!({"is_upower_exclusive":false})).is_ok());
+        for link in [
+            "https://www.bilibili.com/bangumi/play/ep733316",
+            "【凡人修仙传】 https://m.bilibili.com/bangumi/play/ss28747?share=1",
+            "https://www.bilibili.com/cheese/play/ep556",
+        ] {
+            let request = NativeVideoRequest {
+                url: link.into(),
+                ..Default::default()
+            };
+            let error = fetch_native_video_with(&request, "", |_, _| {
+                panic!("a page that is refused is not asked about")
+            })
+            .unwrap_err();
+            assert_eq!(error.code, "refused_content", "{link}");
+        }
+    }
+
+    #[test]
+    fn the_owner_of_a_refused_video_can_still_be_asked() {
+        let request = VideoServiceRequest {
+            default_audio_track: Default::default(),
+            operation: VideoOperation::Owner,
+            url: "BV1xx411c7mD".into(),
+            selected_video_page: None,
+            selected_audio_pages: Value::Null,
+            cookie: String::new(),
+            user_agent: USER_AGENT.into(),
+            referer: "https://www.bilibili.com/".into(),
+            timeout_ms: 100,
+        };
+        let client = BilibiliHttpClient::for_video("", USER_AGENT, &request.referer, 100).unwrap();
+        let reference = desktop_reference(&request.url, &client).unwrap();
+        let owner = execute_with_reference(&request, reference, &client, |_, _| {
+            Ok(json!({"code":0,"data":{"is_upower_exclusive":true,
+                "owner":{"mid":7,"name":"UP"}}}))
+        })
+        .unwrap();
+        assert_eq!(owner["owner_mid"], 7);
+    }
+
     #[test]
     fn uses_current_metadata_api_and_reports_only_safe_upstream_errors() {
         assert_eq!(

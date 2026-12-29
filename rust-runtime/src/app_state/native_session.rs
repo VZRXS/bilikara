@@ -611,6 +611,9 @@ pub(crate) struct NativeSession {
     pub owner_enrichment_attempts: HashMap<String, f64>,
     pub ratings: crate::native_host::ratings::RatingLedger,
     pub invalid_catalog_deletions: VecDeque<(String, std::time::Instant)>,
+    /// Videos that this run has seen without a mark of licensed or paid content. The
+    /// download asks about every other one: a saved queue, a backup, an older version.
+    pub ordinary_videos: std::collections::HashSet<String>,
     pub remote_export_ready: bool,
     pub startup_warning: String,
     pub updates: crate::native_host::updates::UpdateState,
@@ -2903,6 +2906,16 @@ impl AppState {
     }
     pub(crate) fn native_release_claim(&mut self) {
         self.native_session.claim = None;
+    }
+
+    pub(crate) fn native_ordinary_video(&mut self, item: &PlaylistItem) {
+        let known = &mut self.native_session.ordinary_videos;
+        if known.len() >= 1_000 {
+            known.clear();
+        }
+        if item.media_source.is_bilibili() {
+            known.insert(item.bvid.clone());
+        }
     }
 
     pub(crate) fn native_retire_cache(&mut self) {

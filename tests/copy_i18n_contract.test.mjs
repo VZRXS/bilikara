@@ -335,13 +335,16 @@ test('the Remote points to the Host for signing in', () => {
 
 test('cache progress and download failures are worded in the reader\'s language on both clients', () => {
   const dictionary = JSON.parse(readFileSync(path.join(STATIC, 'i18n.json'), 'utf8')), catalog = dictionary.languages;
-  const rust = ['cache_application.rs', 'cache_runtime.rs', 'http_downloader.rs', 'bilibili_service.rs', 'native_host/cache.rs']
+  const rust = ['cache_application.rs', 'cache_runtime.rs', 'http_downloader.rs', 'bilibili_service.rs', 'native_host/cache.rs', 'refused_content.rs']
     .map(file => readFileSync(path.join(ROOT, 'rust-runtime/src', file), 'utf8')).join('\n');
   // [what Rust reports, text that must still be in its sources, translation]
   const reasons = [
     ['缓存失败: 音轨P1: Bilibili login/Cookie is invalid or expired (HTTP 401)', 'is invalid or expired (HTTP 401)', 'login'],
     ['缓存失败: 音轨P1: Bilibili media access is unavailable or requires payment (HTTP 402)', '(HTTP 402)', 'paid'],
     ['缓存失败: 视频轨P1: Bilibili media access was forbidden (HTTP 403)', '(HTTP 403)', 'cache.refused'],
+    ['缓存失败: bilikara 不支持番剧、影视等正版内容', '"bilikara 不支持番剧、影视等正版内容"', 'hostError.licensedVideo'],
+    ['缓存失败: bilikara 不支持 Bilibili 课程', '"bilikara 不支持 Bilibili 课程"', 'hostError.course'],
+    ['缓存失败: bilikara 不支持充电专属和付费视频', '"bilikara 不支持充电专属和付费视频"', 'hostError.paidVideo'],
     ['缓存失败: 请求被风控拦截: risk', '请求被风控拦截: {}', 'limited'],
     ['缓存失败: 视频播放地址不可用: 啥都木有', '视频播放地址不可用: {}', 'unavailable'],
     ['缓存失败: 音轨P1: HTTP range request returned status 503', 'HTTP range request returned status {}', 'http'],

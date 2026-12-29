@@ -231,6 +231,7 @@ pub(crate) fn build_job(
         supplement_page: None,
         media_source: item.media_source.clone(),
         youtube_streams: Default::default(),
+        unasked: None,
         schema_version: 1,
         item_id: item.id.clone(),
         display_title: item.display_title.clone(),
