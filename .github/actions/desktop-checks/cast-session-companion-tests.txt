@@ -279,8 +279,14 @@ native_host::cast_session::tests::tail_start::commands_after_a_seek_near_the_end
 native_host::cast_session::tests::tail_start::less_and_more_of_an_end_that_is_never_read
 native_host::cast_session::tests::tail_start::receivers_near_the_end
 native_host::cast_session::tests::tail_start::the_end_is_repeated_once
+native_host::cast_session::tests::tail_wait::a_clock_that_begins_again_is_no_end
 native_host::cast_session::tests::tail_wait::a_long_wait_that_is_not_the_end
 native_host::cast_session::tests::tail_wait::a_pause_at_the_end_is_nobodys_end
 native_host::cast_session::tests::tail_wait::a_receiver_that_stops_after_waiting_at_the_end
+native_host::cast_session::tests::tail_wait::a_receiver_that_stops_between_two_questions
 native_host::cast_session::tests::tail_wait::a_receiver_that_waits_for_ever_at_the_end
+native_host::cast_session::tests::tail_wait::a_slow_receiver_that_stops_between_two_questions
 native_host::cast_session::tests::tail_wait::a_start_near_the_end_that_loads_for_long
+native_host::cast_session::tests::tail_wait::a_stop_between_two_questions_without_a_length
+native_host::cast_session::tests::tail_wait::a_stop_in_the_middle_is_no_end
+native_host::cast_session::tests::tail_wait::other_orders_of_the_answers_at_the_end

@@ -564,6 +564,8 @@ impl ReceiverState {
             media.position = media.end;
             self.state = "TRANSITIONING";
             self.waiting = Some(now);
+        } else if self.stops_between_reads && action != "GetPositionInfo" {
+            media.position = media.position.min(media.end);
         } else if self
             .waits_at_end
             .zip(self.waiting)
@@ -571,7 +573,12 @@ impl ReceiverState {
             || playing && media.position >= media.end
         {
             media.ended += 1;
-            media.position = 0.0;
+            media.position = if self.keeps_time_at_end {
+                media.end
+            } else {
+                0.0
+            };
+            self.over_after.get_or_insert(self.actions.len());
             self.state = "STOPPED";
         }
         self.position = media.position as u64;
@@ -584,6 +591,18 @@ struct ReceiverState {
     /// picture, before it stops.
     waits_at_end: Option<Duration>,
     waiting: Option<Instant>,
+    /// It stops after it named its state and before it is asked for the
+    /// position, which is zero by then.
+    stops_between_reads: bool,
+    /// It stops with its clock still at the end.
+    keeps_time_at_end: bool,
+    /// The first question for its state after that gets no answer: "error",
+    /// or "hang" until the Host gives up.
+    fails_when_over: Option<&'static str>,
+    /// How many requests had come when its media was over.
+    over_after: Option<usize>,
+    /// Questions of the monitor without an answer yet, and the most at once.
+    asking: (usize, usize),
     /// A file ends where its metadata says; after a reconnect it holds only
     /// the rest of the song.
     declared_length: bool,
@@ -744,6 +763,11 @@ impl Receiver {
             media: None,
             waits_at_end: None,
             waiting: None,
+            stops_between_reads: false,
+            keeps_time_at_end: false,
+            fails_when_over: None,
+            over_after: None,
+            asking: (0, 0),
             declared_length: false,
             jumps: None,
             loading: Default::default(),
@@ -956,6 +980,20 @@ impl Receiver {
                             stream,
                             "HTTP/1.1 {status} Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                         );
+                        continue;
+                    }
+                    if action == "GetTransportInfo"
+                        && state.over_after.is_some()
+                        && let Some(failure) = state.fails_when_over.take()
+                    {
+                        if failure == "hang" {
+                            hung.push(stream);
+                        } else {
+                            let _ = write!(
+                                stream,
+                                "HTTP/1.1 500 Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            );
+                        }
                         continue;
                     }
                     if state.hang || state.hang_on == Some(action.as_str()) {
@@ -1385,6 +1423,14 @@ impl Receiver {
                         ),
                     )
                 };
+                let question = matches!(
+                    completed_action.as_deref(),
+                    Some("GetTransportInfo" | "GetPositionInfo")
+                );
+                if question {
+                    state.asking.0 += 1;
+                    state.asking.1 = state.asking.1.max(state.asking.0);
+                }
                 drop(state);
                 let response = format!(
                     "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\nContent-Type: text/xml\r\nConnection: close\r\n\r\n{body}",
@@ -1394,6 +1440,9 @@ impl Receiver {
                 let respond = move || {
                     if !delay.is_zero() {
                         thread::sleep(delay);
+                    }
+                    if question {
+                        shared.lock().unwrap().asking.0 -= 1;
                     }
                     if stream.write_all(response.as_bytes()).is_ok()
                         && let Some(action) = completed_action

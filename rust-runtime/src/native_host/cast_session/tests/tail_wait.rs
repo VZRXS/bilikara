@@ -110,6 +110,280 @@ fn a_receiver_that_stops_after_waiting_at_the_end() {
     });
 }
 
+/// The first song shortly before its end, as if it had come there by playing:
+/// a file is moved there, a live stream begins twelve seconds before.
+fn plays_out(mode: &str, l1: bool) -> Song {
+    ends_soon(song(mode, l1), mode)
+}
+fn ends_soon(song: Song, mode: &str) -> Song {
+    if mode == "file" {
+        song.play_until(3.0);
+        return song;
+    }
+    let starts = song.starts() + 1;
+    song.try_command("seek-absolute", Some(END - 12.0)).unwrap();
+    song.until(30.0, |s| {
+        song.tv(|tv| {
+            let media = tv.media.as_mut().unwrap();
+            media.position = media.position.min(1.2);
+        });
+        song.starts() == starts
+            && s["cast"]["phase"] == "active"
+            && s["cast"]["busy"] == false
+            && song.tv(|tv| tv.state == "PLAYING")
+            && first_picture().is_some()
+    });
+    // The clock of the receiver counts from where the stream begins.
+    let origin = first_picture().unwrap() - 1.0;
+    song.tv(|tv| tv.media.as_mut().unwrap().end = END - origin);
+    song
+}
+
+/// The next song comes in time, once, and without another start of the first.
+fn goes_on(song: &Song, seconds: f64, starts: usize) {
+    song.until(seconds, |s| {
+        let lost = s["cast"]["phase"] == "recovering" || !s["cast"]["auto_reconnect"].is_null();
+        assert!(
+            !lost,
+            "{:#?}",
+            attempts().iter().rev().take(4).collect::<Vec<_>>()
+        );
+        s["current_item"]["id"] == "song-two"
+    });
+    song.tv(|tv| tv.response_delay = Duration::ZERO);
+    song.sings("song-two");
+    song.once("song-one");
+    assert_eq!(song.starts(), starts + 1);
+}
+
+/// The diagnostics keep the one pair of answers that nothing was judged by, and
+/// the stop that the next question found.
+fn asked_again_once() -> Value {
+    let polls: Vec<_> = recent_outputs()
+        .iter()
+        .flat_map(|o| o["last_polls"].as_array().unwrap().clone())
+        .collect();
+    let at: Vec<_> = (0..polls.len())
+        .filter(|i| polls[*i].get("asked_again").is_some())
+        .collect();
+    assert_eq!(at.len(), 1, "{polls:#?}");
+    let (void, next) = (&polls[at[0]], &polls[at[0] + 1]);
+    assert!(
+        void["state"] == "playing" || void["state"] == "transitioning",
+        "{void}"
+    );
+    assert!(void["receiver_position_s"].is_number(), "{void}");
+    assert_eq!(next["state"], "stopped", "{next}");
+    void.clone()
+}
+
+/// Questions of this kind after the media was over, up to the next song.
+fn asked_when_over(song: &Song, question: &str) -> usize {
+    song.tv(|tv| {
+        let rest = &tv.actions[tv.over_after.unwrap()..];
+        let next = rest.iter().position(|a| a == "SetAVTransportURI");
+        let before = &rest[..next.unwrap_or(rest.len())];
+        before.iter().filter(|a| *a == question).count()
+    })
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real transport polling"]
+fn a_receiver_that_stops_between_two_questions() {
+    // Out of its wait for more. The next two cases stop while it still plays.
+    each(|mode, l1| {
+        let song = plays_out(mode, l1);
+        song.tv(|tv| {
+            tv.waits_at_end = Some(Duration::from_millis(3500));
+            tv.stops_between_reads = true;
+        });
+        let starts = song.starts();
+        goes_on(&song, 20.0, starts);
+        asked_again_once();
+    });
+}
+
+/// Some receivers name a broken length for every stream and ten hours for every
+/// file. Their clock is right all the same.
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real transport polling"]
+fn a_stop_between_two_questions_without_a_length() {
+    let _serial = serial();
+    for (mode, l1) in [("file", false), ("live", true)] {
+        let song = Song::on(mode, l1, |tv| {
+            tv.stops_between_reads = true;
+            tv.invalid_live_duration = true;
+            if mode == "file" {
+                tv.declared_length = false;
+                tv.duration = 36000;
+            }
+        });
+        let song = ends_soon(song, mode);
+        let starts = song.starts();
+        goes_on(&song, 20.0, starts);
+        let broken = (mode == "live").then_some("invalid_time");
+        assert_eq!(asked_again_once()["duration_error"].as_str(), broken);
+    }
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real transport polling"]
+fn a_slow_receiver_that_stops_between_two_questions() {
+    let _serial = serial();
+    for (delay, mode, l1) in [
+        (200, "file", true),
+        (1000, "live", false),
+        (1000, "file", false),
+    ] {
+        let song = plays_out(mode, l1);
+        song.tv(|tv| {
+            tv.stops_between_reads = true;
+            tv.response_delay = Duration::from_millis(delay);
+            tv.asking.1 = 0;
+        });
+        let starts = song.starts();
+        goes_on(&song, 25.0, starts);
+        // One question at a time, and only one more than usual.
+        assert_eq!(song.tv(|tv| tv.asking.1), 1);
+        let again = asked_when_over(&song, "GetPositionInfo");
+        assert_eq!(again, 1, "{delay} {mode}");
+    }
+    // That question can fail like any other. Then nothing is known about the end,
+    // and the output recovers as it does after every stop without a reason.
+    for failure in ["error", "hang"] {
+        let song = plays_out("file", false);
+        song.tv(|tv| {
+            tv.stops_between_reads = true;
+            tv.fails_when_over = Some(failure);
+        });
+        song.until(60.0, |s| s["current_item"]["id"] == "song-two");
+        song.once("song-one");
+    }
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real transport polling"]
+fn a_clock_that_begins_again_is_no_end() {
+    let _serial = serial();
+    let near_the_end = |mode: &str| {
+        let song = plays_out(mode, false);
+        let end = song.tv(|tv| tv.media.as_ref().unwrap().end);
+        song.until(20.0, |s| {
+            song.tv(|tv| {
+                let media = tv.media.as_mut().unwrap();
+                media.position = media.position.min(end - 0.8);
+            });
+            s["cast"]["position"].as_f64() >= Some(END - 2.0)
+        });
+        song
+    };
+    // Somebody starts the song again at the receiver.
+    for state in ["PLAYING", "TRANSITIONING"] {
+        let song = near_the_end("file");
+        song.tv(|tv| {
+            tv.media.as_mut().unwrap().position = 0.0;
+            tv.state = state;
+        });
+        // A receiver that loads for that long at its end would be over.
+        song.stays(if state == "PLAYING" {
+            STILL
+        } else {
+            2.0 * STILL
+        });
+        song.tv(|tv| tv.state = "PLAYING");
+        // It has an end of its own again.
+        song.until(6.0, |s| {
+            s["cast"]["receiver_state"] == "playing" && s["cast"]["position"].as_f64() < Some(20.0)
+        });
+        song.play_until(3.0);
+        song.tv(|tv| tv.stops_between_reads = true);
+        let starts = song.starts();
+        goes_on(&song, 10.0, starts);
+    }
+    // Or with the Host or a Remote, where a live stream begins again.
+    for mode in ["live", "file"] {
+        let song = near_the_end(mode);
+        song.try_command("seek-absolute", Some(0.0)).unwrap();
+        song.until(20.0, |s| {
+            s["cast"]["busy"] == false
+                && s["cast"]["phase"] == "active"
+                && s["cast"]["position"].as_f64() < Some(10.0)
+        });
+        song.stays(STILL);
+    }
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real reconnects"]
+fn a_stop_in_the_middle_is_no_end() {
+    let _serial = serial();
+    for between in [false, true] {
+        let song = song("file", false);
+        song.tv(|tv| {
+            tv.stops_between_reads = between;
+            let media = tv.media.as_mut().unwrap();
+            media.position = 10.0;
+            media.end = 15.0;
+        });
+        let starts = song.starts();
+        // Stopped, looked at for as long as always, and begun again there.
+        let lost = song.until(25.0, |s| {
+            assert_eq!(s["current_item"]["id"], "song-one");
+            !s["cast"]["auto_reconnect"].is_null()
+        });
+        let at = lost["cast"]["position"].as_f64().unwrap();
+        assert!((12.0..16.0).contains(&at), "{between} {at}");
+        let last = attempts().pop().unwrap();
+        assert_eq!(last["rejection"], "not_at_end", "{last}");
+        song.until(20.0, |_| song.starts() == starts + 1);
+        assert_eq!(song.host.snapshot()["current_item"]["id"], "song-one");
+    }
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real transport polling"]
+fn other_orders_of_the_answers_at_the_end() {
+    let _serial = serial();
+    // It says STOPPED and still names the end.
+    for (mode, l1) in [("live", false), ("file", true)] {
+        let song = plays_out(mode, l1);
+        song.tv(|tv| tv.keeps_time_at_end = true);
+        let starts = song.starts();
+        goes_on(&song, 20.0, starts);
+    }
+    // Somebody takes the next song while the receiver still answers, first the
+    // question for its position and then the one that is asked again.
+    for asked in [0, 1] {
+        let song = plays_out("file", false);
+        song.tv(|tv| {
+            tv.stops_between_reads = true;
+            tv.response_delay = Duration::from_millis(1000);
+        });
+        song.until(12.0, |_| {
+            song.tv(|tv| tv.over_after.is_some())
+                && asked_when_over(&song, "GetTransportInfo") == asked
+        });
+        let generation = song.host.snapshot()["playback_generation"].clone();
+        song.host
+            .post(
+                "/api/player/next",
+                json!({"playback_generation":generation}),
+            )
+            .unwrap();
+        song.tv(|tv| {
+            tv.response_delay = Duration::ZERO;
+            tv.stops_between_reads = false;
+        });
+        song.sings("song-two");
+        song.once("song-one");
+        let from = Instant::now();
+        while from.elapsed() < Duration::from_secs(5) {
+            assert_eq!(song.host.snapshot()["current_item"]["id"], "song-two");
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
 /// Stands still for twice as long as an end takes, and then plays on.
 fn waits_and_plays_on(song: &Song) {
     song.tv(|tv| tv.state = "TRANSITIONING");

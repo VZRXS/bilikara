@@ -85,6 +85,7 @@ fn transport_read(
         duration_error: None,
         position_advanced: None,
         file_reopen: None,
+        asked_again: false,
         position_duration_ratio: None,
         seen_playing: seen_playing || state == Some(TransportState::Playing),
         intentional_stop,
@@ -2887,6 +2888,9 @@ async fn play_session(
         let mut last_response = Since::now();
         let mut next_poll = Instant::now();
         let mut recovery: Option<Since> = None;
+        let mut asked_again = false;
+        // The address whose clock ran in the last answer.
+        let mut clock_ran = None;
         let mut stopped = 0u8;
         loop {
             if cancel.is_cancelled() {
@@ -3494,6 +3498,40 @@ async fn play_session(
                 let mut reply = (!transport_failed && sample.operation.is_some()
                     && sample.decision != MonitorDecision::Cancelled).then(|| Since::at(transport_observed_at));
                 let old_position = with_app(|app| Ok(app.native().cast.position))?;
+                // The receiver can stop between the two answers: it says that it
+                // plays, and its clock is back at zero. That would forget the
+                // last seconds that it was seen in, and with them the end of the
+                // song. Ask once more instead of judging by such a pair, except in
+                // a pause: there it is news that the receiver plays.
+                let clock = position_read.as_ref().and_then(|read| read.as_ref().ok())
+                    .and_then(|(op, handback)| match (&op.result, handback) {
+                        // Without a usable length its clock can still be right.
+                        (_, Some(relative)) => Some(*relative),
+                        (Ok(info), None) => Some(info.position.unwrap_or_default()),
+                        _ => None,
+                    });
+                let fell = !out.paused && out.hold.is_none() && !out.intentional_stop
+                    && matches!(sample.state, Some(TransportState::Playing | TransportState::Transitioning))
+                    && clock.is_some_and(|clock| clock.is_zero()) && clock_ran == Some(out.generation);
+                asked_again = fell && !asked_again;
+                if asked_again {
+                    let mut poll = observed_poll(out.id, &sample, out.seen_playing, out.intentional_stop);
+                    if let Some(Ok((op, handback))) = &position_read {
+                        trace.record_operation(Some(connection), Some(out.id), op);
+                        poll.receiver_position_s = handback.or_else(|| op.result.as_ref().ok()?.position)
+                            .map(|relative| out.receiver_origin + relative.as_secs_f64());
+                        poll.duration_error = handback.map(|_| "invalid_time");
+                    }
+                    poll.asked_again = true;
+                    poll.elapsed_ms = poll_started.elapsed().as_millis() as u64;
+                    trace.transport_poll(poll);
+                    last_response = Since::now();
+                    next_poll = last_response.at;
+                    continue;
+                }
+                if let Some(clock) = clock {
+                    clock_ran = (!clock.is_zero()).then_some(out.generation);
+                }
                 // Do not apply even the transport clock until this poll's
                 // TrackURI has been checked against the published generation.
                 let mut poll = observed_poll(out.id, &sample, out.seen_playing, out.intentional_stop);

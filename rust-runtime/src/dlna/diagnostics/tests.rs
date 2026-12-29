@@ -102,6 +102,7 @@ fn playback_evidence_is_bounded_and_survives_output_rotation_and_reconnect() {
             end_duration_source: Some(EndDurationSource::HostOnly),
             position_advanced: Some(true),
             file_reopen: None,
+            asked_again: i == 38,
             position_duration_ratio: None,
             elapsed_ms: 1,
             transport_error: None,
@@ -158,6 +159,9 @@ fn playback_evidence_is_bounded_and_survives_output_rotation_and_reconnect() {
     let row = &report.diagnostics()["cast"]["recent_outputs"][0];
     assert_eq!(row["last_polls"].as_array().unwrap().len(), 16);
     assert_eq!(row["last_polls"][0]["receiver_position_s"], 24.0);
+    assert_eq!(row["last_polls"][14]["asked_again"], true);
+    // An ordinary answer does not name it.
+    assert!(row["last_polls"][15].get("asked_again").is_none());
     assert_eq!(row["end_attempts"][0]["attempt"], 9);
     assert_eq!(row["end_attempts"][31]["attempt"], 40);
     assert_eq!(row["end_attempts"][31]["accepted"], true);
