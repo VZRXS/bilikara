@@ -1545,7 +1545,7 @@ fn device_snapshot_keeps_refusal_during_recovery_and_playback() {
         replay: Default::default(),
         attempt: 1,
         stopped: false,
-        opening: false,
+        alive: false,
         deadline: Instant::now() + WAIT_NETWORK_LIMIT,
         wait: None,
     });

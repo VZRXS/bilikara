@@ -258,6 +258,7 @@ native_host::cast_session::tests::show_state::l2_output_on_accepts_controls_agai
 native_host::cast_session::tests::show_state::l2_stream_does_not_wait_for_a_commit
 native_host::cast_session::tests::song_change_cancels_a_complete_render_before_its_uri_is_sent
 native_host::cast_session::tests::song_change_cancels_a_keyframe_cut_copy
+native_host::cast_session::tests::stays_stopped::a_receiver_that_answers_when_the_time_is_up_is_waited_for
 native_host::cast_session::tests::stays_stopped::a_receiver_that_plays_again_keeps_the_cast
 native_host::cast_session::tests::stays_stopped::a_slow_receiver_is_waited_for
 native_host::cast_session::tests::stays_stopped::a_stopped_receiver_ends_a_cast_of_pure_media

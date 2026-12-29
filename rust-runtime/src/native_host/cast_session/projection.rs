@@ -779,7 +779,7 @@ mod tests {
                 replay: Default::default(),
                 attempt: 1,
                 stopped: false,
-                opening: false,
+                alive: false,
                 deadline: now + WAIT_NETWORK_LIMIT,
                 wait: (phase == Phase::WaitingNetwork).then(|| WaitNetwork {
                     wake: Arc::default(),

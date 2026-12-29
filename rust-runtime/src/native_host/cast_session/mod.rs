@@ -101,8 +101,9 @@ pub(crate) struct Reconnect {
     /// The last attempt that ended by itself found a receiver that answered
     /// and stayed stopped.
     stopped: bool,
-    /// The receiver was still opening the running attempt when its time was up.
-    opening: bool,
+    /// What the running attempt last read of its receiver was not that it is
+    /// stopped or without media.
+    alive: bool,
     deadline: std::time::Instant,
     wait: Option<WaitNetwork>,
 }
