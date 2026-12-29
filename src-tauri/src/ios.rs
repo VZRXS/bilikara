@@ -200,6 +200,16 @@ fn create_main_if_ready(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error
 pub(crate) fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![ios_host_status])
+        .on_web_content_process_terminate(|view| {
+            // iOS ends the page while the App is away, and the process that keeps
+            // its session cookies too: a plain reload of the Host's page is then
+            // refused. The packaged start asks for the entry again.
+            let start = tauri::Url::parse(crate::mobile_navigation::PACKAGED_START)
+                .expect("packaged start");
+            if view.label() != "main" || view.navigate(start).is_err() {
+                let _ = view.reload();
+            }
+        })
         .setup(|app| {
             // Keep the diagnostic page even if storage or listener setup fails.
             // Wake, navigation and repeated status reads never start another Host.
@@ -227,6 +237,7 @@ pub(crate) fn run() {
                     }),
                 );
                 crate::ios_platform::set_background_switch(host.background_switch());
+                host.set_continued_task(crate::ios_continued::task(app.handle().clone()));
             }
             crate::ios_platform::keep_awake(host.is_some());
             app.manage(IosBootstrap { host, error });

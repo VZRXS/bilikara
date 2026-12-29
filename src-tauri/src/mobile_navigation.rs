@@ -6,6 +6,9 @@
 //! the exact listener created by this process. This grants no remote IPC.
 use tauri::Url;
 
+/// The document of the main window in `tauri.ios.conf.json`.
+pub(crate) const PACKAGED_START: &str = "tauri://localhost/ios-startup.html";
+
 pub(crate) fn packaged_startup(url: &Url) -> bool {
     url.scheme() == "tauri"
         && url.host_str() == Some("localhost")
@@ -72,6 +75,7 @@ mod tests {
 
     #[test]
     fn only_this_listener_and_the_packaged_startup_can_navigate() {
+        assert!(packaged_startup(&Url::parse(PACKAGED_START).unwrap()));
         let token = "a".repeat(43);
         let policy =
             HostNavigation::new(Some(&format!("http://127.0.0.1:12345/bootstrap/{token}")))

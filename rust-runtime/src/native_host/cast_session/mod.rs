@@ -18,6 +18,9 @@ use profiles::{FRAME_RATES, Quality};
 use show::passing::Screens;
 use std::sync::Arc;
 
+// Only the iOS shell has such a task to offer.
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub mod continued;
 mod diagnostic_context;
 mod handoff;
 mod l1;
@@ -262,6 +265,8 @@ pub(crate) struct State {
     /// Why a composited picture fell back (`composite_unavailable`,
     /// `composite_source_size`, `l1_unavailable`).
     pub composite_refusal: Option<&'static str>,
+    /// The song during which the App left the screen (`composite_off_screen`).
+    pub left_screen: Option<u64>,
     /// This connection's composited picture failed at the higher picture rate.
     pub composite_slower: bool,
     // A suspended output retains its worker, renderer and Pure K registration.

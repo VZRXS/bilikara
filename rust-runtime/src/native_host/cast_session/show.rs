@@ -1050,7 +1050,13 @@ enum Outcome {
     Cancelled,
     /// Why, and the last source microsecond generated before it.
     Failed(SegmentFailure, Option<i64>),
+    /// It needs the graphics device, and the App is not on the screen.
+    OffScreen,
 }
+
+/// The reason with which a show then gives way to pure media, until the first
+/// song that begins with the App on the screen again.
+pub(super) const OFF_SCREEN: &str = "composite_off_screen";
 
 /// A failed segment: the media, or the pipeline that should show it.
 #[derive(Debug)]
@@ -1160,6 +1166,7 @@ fn conclude(
     };
     let step = match outcome {
         Outcome::Cancelled => Step::Cancelled,
+        Outcome::OffScreen => Step::Stop(ApiError::new(409, "cast_prepare_failed", OFF_SCREEN)),
         Outcome::Ended => {
             if program {
                 *failures = 0;
@@ -1494,6 +1501,7 @@ struct Workshop<'a> {
     probe: &'a LibavMetadataProbe,
     plan: &'a Plan,
     shared: &'a Shared,
+    context: &'a HostContext,
 }
 impl<'a> Workshop<'a> {
     /// Composes parts of `video`, with whatever makes the screens.
@@ -1506,9 +1514,15 @@ impl<'a> Workshop<'a> {
         stop: &'a AtomicBool,
     ) -> Compose<'a> {
         let (session, bit_rate, fps) = (&self.shared.session, self.plan.bit_rate, self.plan.fps);
+        // The song then goes on composed, and there the show ends.
+        let on_screen = move || match self.context.network.lifecycle.away() {
+            true => Err(ProbeError::BackendFailure(OFF_SCREEN.into())),
+            false => Ok(()),
+        };
         let codec = match &self.plan.video {
             Video::External(compositor) => {
                 return Box::new(move |start_us, end_us| {
+                    on_screen()?;
                     let request = cast_compositor::Request {
                         video: Some(video.to_owned()),
                         source: cast_compositor::Source::Play,
@@ -1536,6 +1550,7 @@ impl<'a> Workshop<'a> {
             Video::Transcode(codec) => *codec,
         };
         Box::new(move |start_us, end_us| {
+            on_screen()?;
             let mut place = session.place();
             let mut generation = session.recorder.begin_segment();
             // Bounded by the ladder: every retry goes a level down.
@@ -1859,7 +1874,20 @@ impl Generator {
             }
             self.link.refresh();
             let segment = self.decide(&self.link.view(), &mut machine);
-            let outcome = self.segment(&segment);
+            let outcome = match self.segment(&segment) {
+                // What broke while the system refuses the device says nothing about it.
+                Outcome::Failed(broken, _)
+                    if self.context.network.lifecycle.away()
+                        && broken.failure.kind != FailureKind::Source =>
+                {
+                    Outcome::OffScreen
+                }
+                outcome => outcome,
+            };
+            if matches!(outcome, Outcome::OffScreen) {
+                self.leave_screens(&segment, machine.as_ref());
+                break Err(ApiError::new(409, "cast_prepare_failed", OFF_SCREEN));
+            }
             if let Outcome::Failed(SegmentFailure { error, .. }, _) = &outcome
                 && segment.item.is_some()
                 && error.code == media::UNSUPPORTED_CODEC
@@ -1921,6 +1949,38 @@ impl Generator {
             let _ = producer.finish(success);
         }
         result
+    }
+
+    /// Pure media goes on where the receiver is in the song. When that song has
+    /// ended here, the receiver first shows its last seconds, and the queue moves on
+    /// without the screens in between.
+    fn leave_screens(&self, segment: &Segment, machine: Option<&Machine>) {
+        let last = {
+            let records = self.shared.records.lock();
+            let records = records.unwrap_or_else(|e| e.into_inner());
+            records.back().and_then(|record| record.item.clone())
+        };
+        if last != segment.item.as_ref().map(|item| item.id.clone()) {
+            let end = Duration::from_micros(self.offset_us.max(0) as u64);
+            while !self.cancelled() && self.context.network.lifecycle.away() {
+                if self.stream.clock().0.saturating_sub(self.shared.lag()) >= end {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+        if let Some(
+            Machine::Transition {
+                program,
+                advance: true,
+                ..
+            }
+            | Machine::Failed { program, .. },
+        ) = machine
+        {
+            self.link.advance(*program);
+            self.link.advanced(*program, PROMOTION_WAIT);
+        }
     }
 
     /// The next segment from a copy of the Host's state and the program machine.
@@ -2228,6 +2288,12 @@ impl Generator {
             _ => None,
         };
         let copied_facts = copied.as_ref().map(CopiedVideo::facts);
+        let context = self.context.clone();
+        let refused = || copied_facts.is_none() && context.network.lifecycle.away();
+        if refused() {
+            return Outcome::OffScreen;
+        }
+        let mut off_screen = false;
         let notices = self.passes.is_some_and(|p| p.notices);
         if copied_facts.is_some() && !notices {
             view.cut_screen();
@@ -2301,6 +2367,7 @@ impl Generator {
                 probe: &self.probe,
                 plan,
                 shared: &shared,
+                context: &context,
             };
             let compose = workshop.composer(video, (width, height), &view, &transcode, &stop);
             let times = (facts.start_us, segment.start_us, end_us);
@@ -2493,6 +2560,11 @@ impl Generator {
                             }
                             thread::sleep(left.min(Duration::from_millis(10)));
                         }
+                        // Before the next picture asks for the graphics device.
+                        if refused() {
+                            off_screen = true;
+                            return false;
+                        }
 
                         let elapsed = stream.clock().0;
                         let behind =
@@ -2677,6 +2749,9 @@ impl Generator {
         session.recorder.segment_finished(watermark);
         if self.cancelled() {
             return Outcome::Cancelled;
+        }
+        if off_screen {
+            return Outcome::OffScreen;
         }
         if let Some(error) = mark_error {
             return Outcome::Failed(SegmentFailure::backend(error), generated);

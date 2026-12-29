@@ -87,6 +87,7 @@ impl State {
 pub(super) struct Control {
     pub(super) listener: Arc<listener::Health>,
     pub(super) lifecycle: lifecycle::Log,
+    pub(super) continued: cast_session::continued::Continued,
     #[cfg(any(target_os = "ios", test))]
     pub(super) background: native_output::background::Background,
     salt: String,
@@ -264,6 +265,7 @@ pub(super) fn start_monitor(context: &Arc<HostContext>) -> Result<(), ApiError> 
                 }
                 if ctx.network.ready.load(Ordering::Acquire) {
                     ctx.network.lifecycle.tick(&ctx.directory, now());
+                    ctx.network.continued.tick(!ctx.network.lifecycle.away());
                 }
                 crate::app_state::native_session::pacing::refresh_link();
                 // Not every system tells about changes, and a new network can

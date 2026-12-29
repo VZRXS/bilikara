@@ -847,3 +847,122 @@ fn a_receiver_that_stands_still_survives_a_lost_network() {
     let on = tv.wait_for_sound(20.3);
     assert_eq!(on["media_output"]["pipeline_level"], "L2");
 }
+
+// ---- the App leaves the screen ----
+
+fn app_is(tv: &Tv, phase: lifecycle::Phase) {
+    lifecycle::Lifecycle(Arc::downgrade(&tv.host.context)).enter(phase, None);
+}
+const REASON: &str = "composite_off_screen";
+fn composes(state: &Value) -> bool {
+    let output = &state["media_output"];
+    output["pipeline_level"] == "L2" && output["composite_reason"] == Value::Null
+}
+
+#[test]
+#[ignore = "real composited cast and loopback receiver"]
+fn a_composed_song_goes_on_by_itself_while_the_app_is_away() {
+    let _serial = serial();
+    let tv = Tv::new(COMPOSITED);
+    let (left, at) = (Instant::now(), position(&tv.host.snapshot()));
+    app_is(&tv, lifecycle::Phase::Background);
+    let state = tv.host.wait(|s| {
+        s["media_output"]["composite_reason"] == REASON
+            && s["media_output"]["status"] == "streaming"
+            && s["cast"]["busy"] == false
+            && tv.address() != tv.uri
+    });
+    let taken = left.elapsed().as_secs_f64();
+    assert!(
+        taken < 8.0,
+        "{taken} s until the receiver has another address"
+    );
+    assert_ne!(state["media_output"]["pipeline_level"], "L2");
+    assert_eq!(state["cast"]["picture"], COMPOSITED, "the choice stays");
+    let now = tv.wait_for_sound(at + 1.0);
+    assert!(position(&now) < at + left.elapsed().as_secs_f64() + 1.0);
+    assert_eq!(now["current_item"]["id"], "song-one");
+    // Back on the screen the song stays as it is, and the next one has screens again.
+    let pure = tv.address();
+    app_is(&tv, lifecycle::Phase::Foreground);
+    thread::sleep(Duration::from_secs(2));
+    assert_eq!(tv.address(), pure);
+    assert_eq!(
+        tv.host.snapshot()["media_output"]["composite_reason"],
+        REASON
+    );
+    tv.command("next");
+    let state = (tv.host).wait(|s| s["current_item"]["id"] == "song-two" && composes(s));
+    assert_ne!(tv.address(), pure);
+    assert_eq!(state["cast"]["error_code"], Value::Null);
+}
+
+#[test]
+#[ignore = "real composited cast and loopback receiver"]
+fn a_song_that_passes_stays_and_the_next_one_begins_without_its_screen() {
+    let _serial = serial();
+    let tv = Tv::new(TRANSITIONS);
+    tv.host
+        .post("/api/player/advance-delay", json!({"delay_seconds":3}))
+        .unwrap();
+    app_is(&tv, lifecycle::Phase::Background);
+    // Nothing of it needs the graphics device.
+    let near = tv.wait_for_sound(27.0);
+    assert_eq!(tv.address(), tv.uri);
+    assert!(composes(&near), "{}", near["media_output"]);
+    assert_eq!(tv.told(), [""; 0]);
+    // The receiver sees the end before anything else.
+    tv.wait_for_sound(29.0);
+    assert_eq!(tv.address(), tv.uri);
+    let state = tv.host.wait(|s| {
+        s["current_item"]["id"] == "song-two" && position(s) > 0.5 && tv.address() != tv.uri
+    });
+    assert_eq!(state["media_output"]["composite_reason"], REASON);
+    assert_eq!(state["cast"]["error_code"], Value::Null);
+    let pure = tv.address();
+    app_is(&tv, lifecycle::Phase::Foreground);
+    tv.command("next");
+    (tv.host).wait(|s| s["current_item"]["id"] == "song-three" && composes(s));
+    assert_ne!(tv.address(), pure);
+}
+
+#[test]
+#[ignore = "real composited cast and loopback receiver"]
+fn a_paused_receiver_keeps_its_picture_while_the_app_is_away() {
+    let _serial = serial();
+    let tv = Tv::new(COMPOSITED);
+    let paused = tv.command("pause");
+    assert_eq!(tv.told(), ["Pause"]);
+    app_is(&tv, lifecycle::Phase::Background);
+    thread::sleep(Duration::from_secs(4));
+    assert_eq!(tv.told(), [""; 0], "it needs nothing new");
+    assert_eq!(tv.address(), tv.uri);
+    // Somebody plays on from a Remote.
+    tv.command("play");
+    let state = (tv.host).wait(|s| {
+        s["media_output"]["composite_reason"] == REASON && position(s) > position(&paused) + 1.0
+    });
+    assert_ne!(tv.address(), tv.uri);
+    assert_eq!(state["current_item"]["id"], "song-one");
+    assert_eq!(state["cast"]["error_code"], Value::Null);
+}
+
+#[test]
+#[ignore = "real composited cast and loopback receiver"]
+fn an_empty_queue_has_its_screen_again_as_soon_as_the_app_is_back() {
+    let _serial = serial();
+    let tv = Tv::new(COMPOSITED);
+    for id in ["song-two", "song-three"] {
+        tv.host
+            .post("/api/playlist/remove", json!({"item_id":id}))
+            .unwrap();
+    }
+    seek(&tv.host, 24.0);
+    (tv.host).wait(|s| s["current_item"].is_null() && composes(s));
+    app_is(&tv, lifecycle::Phase::Background);
+    (tv.host).wait(|s| s["media_output"]["composite_reason"] == REASON);
+    let left = tv.address();
+    app_is(&tv, lifecycle::Phase::Foreground);
+    let state = (tv.host).wait(|s| composes(s) && tv.address() != left);
+    assert_eq!(state["cast"]["error_code"], Value::Null);
+}

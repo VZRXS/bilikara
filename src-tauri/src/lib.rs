@@ -73,6 +73,8 @@ mod ios_background;
 #[cfg(any(target_os = "ios", test))]
 mod ios_bridge_policy;
 #[cfg(target_os = "ios")]
+mod ios_continued;
+#[cfg(target_os = "ios")]
 mod ios_dock;
 #[cfg(target_os = "ios")]
 mod ios_export;

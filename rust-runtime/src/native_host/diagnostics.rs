@@ -514,6 +514,8 @@ pub(super) fn capture(
             {
                 diagnostics.events["network"]["background_playback"] =
                     context.network.background.report();
+                diagnostics.events["network"]["continued_cast"] =
+                    context.network.continued.report();
             }
             diagnostics.events["network"]["discovery_outcome"] =
                 json!(app.native().cast.discovery_outcome);

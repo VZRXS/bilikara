@@ -33,6 +33,8 @@ mod api;
 mod automatic_volume;
 mod cache;
 pub(crate) mod cast_session;
+#[cfg(any(target_os = "ios", test))]
+pub use cast_session::continued;
 pub use cast_session::platform_stopped as cast_platform_stopped;
 #[cfg(any(target_os = "ios", test))]
 pub use native_output::background;
@@ -84,6 +86,7 @@ mod owner_enrichment;
 pub(crate) mod preferences;
 pub(crate) mod purek;
 pub(crate) mod ratings;
+mod refused_page;
 pub mod startup;
 #[cfg(test)]
 mod transport_concurrency_tests;
@@ -273,6 +276,11 @@ impl NativeHost {
     pub fn lifecycle(&self) -> lifecycle::Lifecycle {
         lifecycle::Lifecycle(Arc::downgrade(&self.context))
     }
+    /// The system's task for a cast that goes on while the app is not on screen.
+    #[cfg(any(target_os = "ios", test))]
+    pub fn set_continued_task(&self, task: Box<dyn continued::Task>) -> bool {
+        self.context.network.continued.install(task)
+    }
     /// The phone's speaker, which plays on while the app is not on screen.
     #[cfg(any(target_os = "ios", test))]
     pub fn set_background_speaker(
@@ -381,6 +389,7 @@ impl Drop for NativeHost {
     fn drop(&mut self) {
         #[cfg(any(target_os = "ios", test))]
         self.context.network.background.close();
+        self.context.network.continued.close();
         self.context.stop.store(true, Ordering::Release);
         if let Some(sender) = self.catalog_shutdown.take() {
             let _ = sender.send(());
@@ -916,9 +925,14 @@ async fn handle(
             .uri()
             .path()
             .starts_with("/api/ear-monitor/original/");
-    let response = match handle_inner(context, address, request).await {
-        Ok(value) => value,
-        Err(error) => error.response(),
+    let page = refused_page::opened(request.method(), request.uri().path(), request.headers())
+        .then(|| request.headers().clone());
+    let response = match (handle_inner(context, address, request).await, page) {
+        (Ok(value), _) => value,
+        (Err(error), Some(headers)) if matches!(error.code.as_str(), "forbidden" | "host_only") => {
+            refused_page::response(&headers, address.ip().is_loopback(), &error)
+        }
+        (Err(error), _) => error.response(),
     };
     let mut response = response;
     let headers = response.headers_mut();

@@ -1,7 +1,7 @@
 Licenses of the Rust crates in the bilikara packages
 
 Made by scripts/rust_licenses.mjs from:
-src-tauri/Cargo.lock sha256 a1fc9d8c841ad982016a39705ae23059cbf2e8604607f8499ae376647de18f82
+src-tauri/Cargo.lock sha256 e47ed38c30676663c2a6d9e56f4896babf5585976708bc09201f74c06edd54f8
 rust-runtime/Cargo.lock sha256 65a15696bdb4152a911e622fc7879d904e2547fb4c7b068dba2e4d8ee90b7ed3
 
 The packages of the six platforms contain these crates or a part of them. Where a crate offers a choice of
@@ -227,6 +227,7 @@ num_enum 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 | https://github.com/illicito
 objc2 0.6.4 | MIT | https://github.com/madsmtm/objc2
 objc2-app-kit 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2
 objc2-avf-audio 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2
+objc2-background-tasks 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2
 objc2-cloud-kit 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2
 objc2-core-data 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2
 objc2-core-foundation 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2
@@ -1334,7 +1335,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ================================================================================
-block2 0.6.2, dispatch2 0.3.1, objc2 0.6.4, objc2-app-kit 0.3.2, objc2-avf-audio 0.3.2, objc2-cloud-kit 0.3.2, objc2-core-data 0.3.2, objc2-core-foundation 0.3.2, objc2-core-graphics 0.3.2, objc2-core-image 0.3.2, objc2-core-location 0.3.2, objc2-core-text 0.3.2, objc2-encode 4.1.0, objc2-exception-helper 0.1.1, objc2-foundation 0.3.2, objc2-io-surface 0.3.2, objc2-quartz-core 0.3.2, objc2-ui-kit 0.3.2, objc2-user-notifications 0.3.2, objc2-web-kit 0.3.2
+block2 0.6.2, dispatch2 0.3.1, objc2 0.6.4, objc2-app-kit 0.3.2, objc2-avf-audio 0.3.2, objc2-background-tasks 0.3.2, objc2-cloud-kit 0.3.2, objc2-core-data 0.3.2, objc2-core-foundation 0.3.2, objc2-core-graphics 0.3.2, objc2-core-image 0.3.2, objc2-core-location 0.3.2, objc2-core-text 0.3.2, objc2-encode 4.1.0, objc2-exception-helper 0.1.1, objc2-foundation 0.3.2, objc2-io-surface 0.3.2, objc2-quartz-core 0.3.2, objc2-ui-kit 0.3.2, objc2-user-notifications 0.3.2, objc2-web-kit 0.3.2
 ================================================================================
 
 Copyright 2026 Mads Marquart

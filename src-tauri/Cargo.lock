@@ -223,12 +223,14 @@ dependencies = [
  "cc",
  "core-foundation 0.10.1",
  "core-graphics",
+ "dispatch2",
  "gtk",
  "jni 0.21.1",
  "jni 0.22.4",
  "objc2",
  "objc2-app-kit",
  "objc2-avf-audio",
+ "objc2-background-tasks",
  "objc2-foundation",
  "objc2-quartz-core",
  "objc2-ui-kit",
@@ -3065,6 +3067,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13a380031deed8e99db00065c45937da434ca987c034e13b87e4441f9e4090be"
 dependencies = [
  "bitflags 2.12.1",
+ "objc2",
+ "objc2-foundation",
+]
+
+[[package]]
+name = "objc2-background-tasks"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0ddeb0eb84c1714d4f50e5dc29cca57628c12cc40445a099c0cf05f4ee538473"
+dependencies = [
+ "bitflags 2.12.1",
+ "block2",
+ "dispatch2",
  "objc2",
  "objc2-foundation",
 ]

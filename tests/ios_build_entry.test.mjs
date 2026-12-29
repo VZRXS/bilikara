@@ -98,7 +98,7 @@ test('CI checks the actual iOS crate with SDK binding arguments and no export/si
 test('iOS adds only the playback frameworks missing from the Tauri project template', () => {
   const config = JSON.parse(readFileSync(new URL('../src-tauri/tauri.ios.conf.json', import.meta.url), 'utf8'));
   const frameworks = config.bundle.iOS.frameworks;
-  assert.deepEqual(frameworks, ['AVFAudio', 'AVFoundation', 'AudioToolbox', 'CoreMedia', 'CoreVideo']);
+  assert.deepEqual(frameworks, ['AVFAudio', 'AVFoundation', 'AudioToolbox', 'BackgroundTasks', 'CoreMedia', 'CoreVideo']);
   // XcodeGen rejects duplicate SDK dependencies. Tauri supplies these.
   assert.ok(!frameworks.includes('QuartzCore'));
   assert.ok(!frameworks.includes('WebKit'));

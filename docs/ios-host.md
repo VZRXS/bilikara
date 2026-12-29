@@ -105,6 +105,14 @@ the loopback origin. HTTP pages receive no Tauri IPC. System operations use a
 frame, the exact origin and those two paths. Each document has its own identity: requests are typed
 and bounded, and replies to a retired document, including one kept in the BFCache, are dropped.
 
+While the App is suspended for long, iOS may end the process of the page, and the one that holds its
+session cookies too. The Host itself goes on and keeps its credential, but refuses `/` without the
+cookie. The shell therefore opens the packaged start again instead of reloading the page, and a page
+that lives on and is refused does the same, once a minute at most (`renewIosEntry` in `app.js`).
+Whoever still opens the Host's page without its cookie, on any platform, reads a page in words
+(`native_host/refused_page.rs`); scripts keep the JSON answer. Browser tests cannot show the loss of
+the cookie on a device.
+
 `Info.ios.plist` allows cleartext HTTP only for loopback and the literal private, link-local and
 CGNAT IPv4 ranges that the in-app Remote needs; the global arbitrary-load options stay off. It
 states the purposes of local network and camera access and declares no Bonjour service, microphone
@@ -157,11 +165,11 @@ login the page refreshes the Rust login state; the QR worker remains authoritati
 | --- | --- |
 | Playback | WebKit (Legacy) by default; **iOS native** can be chosen when the companion is present. The `playback` audio category is set before the Host starts, but audio is activated by the first playback. |
 | Screen | The open Host turns the idle timer off. The power button and app switches still take the app off the screen. |
-| Not available | Picture in Picture as a way to stay alive, casting with a locked phone, same-SSID detection and switching, an update installer. |
+| Not available | Picture in Picture as a way to stay alive, casting with a locked phone before iOS 26, same-SSID detection and switching, an update installer. |
 
 ### Leaving the app and playing while locked
 
-iOS suspends an app about half a minute after it leaves the screen, unless the app plays sound;
+iOS suspends an app about half a minute after it leaves the screen, unless the app plays sound or has a task;
 WebKit stops video and Web Audio at once. The Host asks for the extra time that iOS grants. When the
 app returns, it opens the same port again if iOS took the socket. It never moves to another port,
 because the page and every Remote know only this one.
@@ -172,10 +180,26 @@ through its own audio queue with the `audio` background mode. The output control
 Remote controls and the change to the next song, as for every native output. The page's media is
 held meanwhile and gets the place back through the usual seek command. While playback is paused,
 without a song, during the in-app Remote or with a connected receiver, the app has only the extra
-time, so a cast ends shortly after the phone is locked. The help of the TV picture says so, and after
-the return one message names this reason instead of a TV that went away. A composited picture ends
-sooner than a song that is sent as it is, because iOS keeps an app in the background off the GPU.
-**Dim the screen while casting** (off by default) makes the open phone bearable.
+time. **Dim the screen while casting** (off by default) makes the open phone bearable.
+
+**A cast in the background** (iOS 26 and later). While the output is on, the Host asks for a continued
+processing task (`rust-runtime/src/native_host/cast_session/continued.rs`, `src-tauri/src/ios_continued.rs`):
+
+- It is asked for from the screen only: when the output begins, a song starts or goes on, or the App comes
+  back. Turning the output off ends it.
+- The system shows a card with the receiver, the song and the progress: the seconds played, of those played
+  and still in the queue. The system ends a task that gets on no more, in a long pause for example, and may
+  end it whenever it needs to, as may the person. The App then has what is left of its extra time.
+- The name is the App's own identifier with `.cast`. `Info.ios.plist` permits it also below an identifier that
+  a signing tool extended. A tool that replaces the identifier leaves the App without the task.
+- It gives network and processor, not the GPU. A picture that has to be composed therefore gives way to
+  video only (`composite_off_screen`) as soon as the App is away, and a paused receiver keeps its picture. A song
+  that is sent undecoded stays; the screen after it is left out. The composed picture comes back with the
+  first song that begins after the return, so that nothing interrupts the present one.
+- Diagnostics have the numbers under `network.continued_cast`: asked, begun, expired and the system's last
+  refusal. No device has confirmed yet how long a locked iPhone keeps it.
+
+Where the cast still ended, one message after the return names this reason instead of a TV that went away.
 
 When the phone is locked while a lost cast is being recovered or handed back:
 

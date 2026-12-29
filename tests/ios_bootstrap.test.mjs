@@ -142,3 +142,28 @@ test('iOS startup capability cannot grant HTTP Host, Remote, other windows or de
   assert.equal(config.build.devUrl, null);
   assert.ok(config.app.security.csp.includes("frame-src 'none'"));
 });
+
+test('a page that iOS left without its cookie goes through the packaged start again, once a minute', async () => {
+  const app = readFileSync(new URL('../static/app.js', import.meta.url), 'utf8');
+  const start = app.indexOf('function renewIosEntry'), end = app.indexOf('async function fetchState');
+  assert.ok(start > 0 && end > start);
+  let now = 1_000_000_000;
+  const opened = [], stored = new Map();
+  const context = vm.createContext({document: {documentElement: {dataset: {hostPlatform: 'ios'}}}, Date: {now: () => now},
+    sessionStorage: {getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value)},
+    window: {location: {replace: url => opened.push(url)}}});
+  vm.runInContext(app.slice(start, end), context);
+  const refused = () => vm.runInContext('renewIosEntry()', context);
+  refused(); refused();
+  assert.deepEqual(opened, ['tauri://localhost/ios-startup.html'], 'a refusal that stays never ends in a loop');
+  now += 60_001; refused();
+  assert.equal(opened.length, 2);
+  context.document.documentElement.dataset.hostPlatform = 'android';
+  now += 60_001; refused();
+  assert.equal(opened.length, 2, 'other platforms keep their page');
+  // Only the refusal of the credential counts, not a network failure or another answer.
+  assert.match(app, /response\?\.status === 403 && payload\?\.code === "forbidden"\) renewIosEntry\(\);/);
+  // The shell and the page name the same start.
+  const policy = readFileSync(new URL('../src-tauri/src/mobile_navigation.rs', import.meta.url), 'utf8');
+  assert.ok(policy.includes(`PACKAGED_START: &str = "${opened[0]}"`));
+});

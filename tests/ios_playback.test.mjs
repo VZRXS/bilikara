@@ -166,7 +166,7 @@ test('pending WebKit play promises require actual current-attempt decoder progre
   }
 });
 
-test('iOS audio setup uses playback policy without activating on launch; sound is the only background mode',()=>{
+test('iOS audio setup uses playback policy without activating on launch; sound and the task of a cast are the only background modes',()=>{
   const audio=readFileSync(new URL('../src-tauri/src/ios_audio.rs',import.meta.url),'utf8');
   assert.match(audio,/AVAudioSessionCategoryPlayback/);
   assert.match(audio,/setCategory_error/);
@@ -180,5 +180,11 @@ test('iOS audio setup uses playback policy without activating on launch; sound i
   assert.ok(config.bundle.iOS.frameworks.includes('AVFAudio'),'Rust staticlib dependencies must also be linked by the native Xcode target');
   const plist=readFileSync(new URL('../src-tauri/Info.ios.plist',import.meta.url),'utf8');
   assert.doesNotMatch(plist,/NSMicrophoneUsageDescription/);
-  assert.deepEqual(plist.match(/<key>UIBackgroundModes<\/key>\s*<array>([\s\S]*?)<\/array>/)?.[1].match(/(?<=<string>)[^<]+/g),['audio'],'a locked phone plays its song on');
+  assert.deepEqual(plist.match(/<key>UIBackgroundModes<\/key>\s*<array>([\s\S]*?)<\/array>/)?.[1].match(/(?<=<string>)[^<]+/g),['audio','processing'],'a locked phone plays its song on');
+  // Only the task of a cast, named after the App, asks for the second one.
+  assert.deepEqual(plist.match(/<key>BGTaskSchedulerPermittedIdentifiers<\/key>\s*<array>([\s\S]*?)<\/array>/)?.[1].match(/(?<=<string>)[^<]+/g),
+    [`${JSON.parse(readFileSync(new URL('../src-tauri/tauri.conf.json',import.meta.url),'utf8')).identifier}.cast`,'com.bilikara.app.*']);
+  assert.ok(config.bundle.iOS.frameworks.includes('BackgroundTasks'));
+  const task=readFileSync(new URL('../src-tauri/src/ios_continued.rs',import.meta.url),'utf8');
+  assert.match(task,/const NAME: &str = "cast";/);assert.doesNotMatch(task,/BGProcessingTaskRequest|BGAppRefreshTask/);
 });

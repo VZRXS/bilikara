@@ -226,6 +226,8 @@ commands. Read it before changing casting.
   one that does not come back ends the composited picture, nobody waits for its thread, and later outputs
   of the process compose with the processor. They always keep a level that the system can encode: Apple's
   have H.264 in hardware only. Time in which iOS had suspended the App never counts as a driver's silence.
+  In the background iOS refuses the GPU: a show that has to compose gives way to pure media there
+  (`composite_off_screen`), which says nothing about device or receiver, and comes back with the next song.
   Do not put a wait of our own inside a watched call without a beat. Such a thread keeps its place among the
   session's blocking threads (`worker::BLOCKING`), which also read the files for a receiver: keep room for more.
   `rust/src/composite_ladder.rs` alone decides which level replaces a failed part, and an output
@@ -310,6 +312,10 @@ The [table of queue actions](docs/native-desktop.md#queue-ordering-rules) is the
   main Host document at the exact origin and path. Keep typed allowlists, bounded requests,
   retirement and the rejection of late replies. Never expose Tauri IPC to HTTP, Remote, login or
   Audience pages.
+- **iOS page after a long suspension:** iOS ends the process of the page, and the one that holds its session cookies
+  too. The Host page then goes through the packaged start again (`ios.rs`, `renewIosEntry` in `app.js`), which renews
+  the credential; a plain reload of `/` is refused. What is refused there is a page in words, never raw JSON
+  (`native_host/refused_page.rs`), and it names no credential.
 - **iOS in-app Remote:** A separate, nonpersistent WKWebView without Host scripts or bridge; the shell
   reads only the theme from it. The page has the whole screen, without filled strips; native Return
   and Reload lie above it as part of its safe area, outside its document, and every navigation
@@ -330,9 +336,11 @@ The [table of queue actions](docs/native-desktop.md#queue-ordering-rules) is the
   (Android, Windows), switching between those access points (Windows only) and Android's
   foreground-service and lock leases. The standard iOS app does not request the restricted multicast
   entitlement, so discovery may find nothing; a manual DLNA address and a Pure K QR code still need
-  LAN access. iOS suspends a locked or left Host unless it plays sound, so only local playback goes on
-  there (`native_output/background.rs`); paused, without a song or while casting nothing keeps the
-  app. There is no PiP. A hidden video, playing silence or a build flag is no substitute.
+  LAN access. iOS suspends a locked or left Host after about half a minute. Local playback goes on because
+  it plays sound (`native_output/background.rs`). A cast goes on from iOS 26 through the system's task for work
+  that a person began (`cast_session/continued.rs`, `ios_continued.rs`): asked for only from the screen, with
+  true progress, and the system may end it at any time. It gives no GPU. There is no PiP. A hidden video, playing
+  silence or invented progress is no substitute.
 - **Listener:** If the system took the port of a running Host, it reopens the same one and never
   another (`native_host/listener.rs`), because the page and every Remote know only that one.
 

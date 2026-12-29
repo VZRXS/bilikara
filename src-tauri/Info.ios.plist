@@ -60,6 +60,9 @@
   <key>NSCameraUsageDescription</key>
   <string>仅在你选择扫码时使用相机读取投屏设备二维码；图片不会上传。</string>
   <key>UIBackgroundModes</key>
-  <array><string>audio</string></array>
+  <array><string>audio</string><string>processing</string></array>
+  <!-- The task of a cast in the background (ios_continued.rs), also where a signing tool added to the App's identifier. -->
+  <key>BGTaskSchedulerPermittedIdentifiers</key>
+  <array><string>com.bilikara.app.cast</string><string>com.bilikara.app.*</string></array>
 </dict>
 </plist>

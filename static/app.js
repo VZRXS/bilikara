@@ -7845,6 +7845,16 @@ async function reportMediaCapabilities() {
   state.mediaCapabilitiesSignature = signature;
 }
 
+// iOS can end the process that keeps session cookies while the page lives on. Only
+// the packaged start gets a new entry from the shell; once a minute at most.
+function renewIosEntry() {
+  if (document.documentElement.dataset.hostPlatform !== "ios") return;
+  const last = Number(sessionStorage.getItem("bilikara.entry-renewed")) || 0;
+  if (Date.now() - last < 60_000) return;
+  sessionStorage.setItem("bilikara.entry-renewed", String(Date.now()));
+  window.location.replace("tauri://localhost/ios-startup.html");
+}
+
 async function fetchState({signal = null} = {}) {
   const previousOffsetMs = currentAvOffsetMs();
   const previousData = state.data;
@@ -7867,6 +7877,7 @@ async function fetchState({signal = null} = {}) {
       : response ? "invalid"
       : ["TimeoutError", "AbortError"].includes(error.name) ? "timeout" : "network";
     if(!signal?.aborted)updateRemoteAccessFailure({ kind, status: response?.status }, sequence);
+    if (response?.status === 403 && payload?.code === "forbidden") renewIosEntry();
     throw error;
   } finally {
     clearTimeout(timeout);

@@ -2716,7 +2716,7 @@ async fn play_session(
         let mut failure_stage = "media_preparation";
         // The continuous composited cast runs its own loop; it returns here
         // when the picture is pure again or composited output was refused.
-        if wants_show(id) {
+        if wants_show(context, id) {
             match play_show(
                 context,
                 id,
@@ -2854,7 +2854,7 @@ async fn play_session(
             if suppress.load(Ordering::Acquire){switch=true;return Ok(());}
             // The device switched to the composited picture: retire this
             // output and hand the receiver to the continuous cast.
-            if wants_show(id) {
+            if wants_show(context, id) {
                 if let Some(mut previous) = output.take() {
                     if let Some(live) = previous.live.take() {
                         live.stop().await;
@@ -4142,6 +4142,7 @@ fn composite_refusal(error: &ApiError) -> Option<&'static str> {
         "composite_gpu",
         "composite_overload",
         "l1_unavailable",
+        show::OFF_SCREEN,
     ]
     .into_iter()
     .find(|reason| error.code == "cast_prepare_failed" && error.message == *reason)
@@ -4154,10 +4155,29 @@ fn target_show(s: &State) -> ShowKind {
     (s.composite_refusal.is_none() && s.picture.continuous()).then(|| (s.picture, s.quality()))
 }
 
-fn wants_show(id: u64) -> bool {
+fn wants_show(context: &HostContext, id: u64) -> bool {
     with_app(|app| {
         let s = &app.native().cast;
-        Ok(s.operation == id && target_show(s).is_some())
+        if s.operation != id {
+            return Ok(false);
+        }
+        // Another address would interrupt the song that plays: the screens come
+        // back with the next one, or at once where none plays.
+        let left = s.left_screen;
+        if s.composite_refusal == Some(show::OFF_SCREEN)
+            && !context.network.lifecycle.away()
+            && (!left.is_some_and(|song| app.is_current_program(song))
+                || app.current_program()?.current_item.is_none())
+        {
+            let s = &mut app.native().cast;
+            s.left_screen = None;
+            s.composite_refusal = s.tested_refusal();
+            if s.composite_refusal.is_none() {
+                s.mode = s.picture.delivery(s.pure_mode);
+            }
+            app.native().revision += 1;
+        }
+        Ok(target_show(&app.native().cast).is_some())
     })
     .unwrap_or(false)
 }
@@ -4188,7 +4208,7 @@ fn with_picture_dispatch<T>(
 }
 
 /// Seconds of the current song the receiver shows from the show's clock.
-fn item_duration(item: &PlaylistItem) -> f64 {
+pub(super) fn item_duration(item: &PlaylistItem) -> f64 {
     item.selected_durations.first().copied().unwrap_or(0).max(0) as f64
 }
 
@@ -5004,12 +5024,19 @@ async fn play_show(
     }
     drain_http(trace, events, output_ids, None);
     if let Ok(ShowExit::Refused(reason)) = &result {
-        let reason = *reason;
+        // A driver that iOS keeps from the App can also just stay silent.
+        let away = context.network.lifecycle.away() && reason.starts_with("composite_");
+        let reason = if away { show::OFF_SCREEN } else { *reason };
+        let song = with_app(|app| Ok(app.current_program()?.playback_generation)).ok();
         update(id, |s| {
             s.composited = None;
             s.composite_fallback = None;
-            // Fewer pictures ask less of everything: that comes first.
-            s.composite_slower |= s.quality().frame_rate > FRAME_RATES[0];
+            if reason == show::OFF_SCREEN {
+                s.left_screen = song;
+            } else {
+                // Fewer pictures ask less of everything: that comes first.
+                s.composite_slower |= s.quality().frame_rate > FRAME_RATES[0];
+            }
             let slower = target_show(s) != shown;
             eprintln!(
                 "[cast] composited cast refused: {reason}; using {}",

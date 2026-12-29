@@ -78,6 +78,7 @@ pub(super) struct Log {
     state: Mutex<State>,
     /// When the App came back to the screen last.
     returned: tokio::sync::watch::Sender<Option<std::time::Instant>>,
+    away: AtomicBool,
 }
 impl Default for Log {
     fn default() -> Self {
@@ -96,6 +97,7 @@ impl Default for Log {
         Self {
             state,
             returned: tokio::sync::watch::Sender::new(None),
+            away: AtomicBool::new(false),
         }
     }
 }
@@ -105,6 +107,11 @@ impl Log {
     }
     pub(super) fn returned(&self) -> Option<std::time::Instant> {
         *self.returned.borrow()
+    }
+    /// The App is not on the screen, where iOS refuses it the graphics device and
+    /// the video encoder. Never blocks.
+    pub(super) fn away(&self) -> bool {
+        self.away.load(Ordering::Acquire)
     }
     /// Resolves when the App comes back to the screen the next time.
     pub(super) async fn returns(&self) {
@@ -212,6 +219,22 @@ impl Lifecycle {
             return;
         };
         context.network.lifecycle.enter(phase, seconds, now());
+        match phase {
+            Phase::Background => context
+                .network
+                .lifecycle
+                .away
+                .store(true, Ordering::Release),
+            Phase::Foreground | Phase::Active => {
+                context
+                    .network
+                    .lifecycle
+                    .away
+                    .store(false, Ordering::Release);
+                context.network.continued.ask();
+            }
+            _ => {}
+        }
         #[cfg(any(target_os = "ios", test))]
         match phase {
             Phase::Background => context.network.background.away(&context),
