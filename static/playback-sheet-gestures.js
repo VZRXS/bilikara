@@ -74,7 +74,9 @@
       const owner = gesture || settling;
       if (!owner) return;
       suppressUntil = owner.started ? performance.now() + 700 : suppressUntil;
-      if (restore && owner.started) finish(owner.wasOpen && canUse());
+      // A motion that is already on its way ends where it was going: a keyboard
+      // that folds away resizes the page and must not undo Close or Escape.
+      if (restore && owner.started) finish((owner.expanded ?? owner.wasOpen) && canUse());
       else {
         gesture = settling = null;
         body.inert = owner.bodyInert ?? body.inert;
@@ -168,6 +170,7 @@
       clearFrame();
       gesture = null;
       settling = owner;
+      owner.expanded = expanded;
       sheet.classList.remove("is-dragging");
       releaseCapture(owner.id);
       const from = owner.progress, to = expanded ? 1 : 0, started = performance.now();

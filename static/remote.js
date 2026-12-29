@@ -11408,7 +11408,10 @@ function remoteRestartContext() {
 let restartControlSync = null;
 playbackRestartMenu = globalThis.BilikaraPlaybackRestart?.create({
   firstUse: globalThis.BilikaraPlaybackRestart.firstUseStore?.("remote") || null,
-  canShowHint: () => playbackSheetIsOpen() && !anotherRemoteModalIsOpen() && !playbackSheetGesture?.active,
+  // Any dialog above the sheet (the volume editor too) would hide the hint, and
+  // the unseen hint would take a tap meant for that dialog.
+  canShowHint: () => playbackSheetIsOpen() && topRemoteModal()?.id === "playback"
+    && !anotherRemoteModalIsOpen() && !playbackSheetGesture?.active,
   handleEscape: false, // The playback layer of the modal key dispatcher closes it.
   anchor: elements.playerControlPanel.querySelector('[data-control-action="next-track"]'),
   iconSource: elements.playerControlPanel.querySelector('[data-control-action="seek-relative"][data-delta="-15"]'),
