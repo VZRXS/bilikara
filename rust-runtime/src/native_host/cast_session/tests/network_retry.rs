@@ -237,6 +237,31 @@ fn every_change_is_worth_one_attempt() {
 }
 
 #[test]
+fn a_phone_that_comes_back_to_the_app_asks_again_until_its_wifi_is_awake() {
+    use crate::native_host::lifecycle::{Lifecycle, Phase};
+    let _serial = serial();
+    let mut site = Site::new();
+    Lifecycle(Arc::downgrade(&site.host.context)).enter(Phase::Foreground, None);
+    site.prepare(site.receiver.qr());
+    site.connect(json!({}));
+    site.failed();
+    // The same network, and after a moment it carries something again.
+    let until = Instant::now() + Duration::from_secs(9);
+    while site.evidence()["retries"] == 0 {
+        assert!(Instant::now() < until, "{}", site.evidence());
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(site.waits());
+    site.silent = None;
+    site.connected();
+    let evidence = site.evidence();
+    assert_eq!(
+        (&evidence["outcome"], &evidence["trigger"]),
+        (&json!("answered"), &json!("resume"))
+    );
+}
+
+#[test]
 fn a_target_is_forgotten_with_what_a_person_does_next() {
     let _serial = serial();
     let cancel: Begin = |site| {

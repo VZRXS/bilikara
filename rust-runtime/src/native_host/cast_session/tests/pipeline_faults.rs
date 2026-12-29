@@ -382,6 +382,7 @@ fn l2_lost_gpu_is_replaced_once_and_then_done_without() {
     let before = host.snapshot();
     let report = pipeline(&host);
     assert_eq!(report["gpu_api"], "d3d11_warp", "{report}");
+    assert_eq!(report["first_level"], "gpu_full", "{report}");
     assert_eq!(report["level"], "gpu_full", "{report}");
     assert_eq!(report["level_steps"], json!([]), "{report}");
     // The song is short: wait for what has to happen, not for a time.
@@ -482,6 +483,7 @@ fn l2_lost_gpu_is_replaced_once_and_then_done_without() {
     });
     let next = pipeline(&host);
     assert_eq!(next["level"], "cpu_hw_encode", "{next}");
+    assert_eq!(next["first_level"], "cpu_hw_encode", "{next}");
     assert_eq!(next["level_steps"], json!([]), "{next}");
     assert_eq!(unsafe { gpu(0, 0) }, opened, "and asks for no device");
     host.post("/api/cast/disconnect", json!({})).unwrap();

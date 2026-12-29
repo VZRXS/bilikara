@@ -15,6 +15,7 @@ use crate::dlna::{
 use bilikara_rust::cast_capability::{Shown, recommended};
 use machine::Machine;
 use profiles::{FRAME_RATES, Quality};
+use show::passing::Screens;
 use std::sync::Arc;
 
 mod diagnostic_context;
@@ -598,12 +599,15 @@ impl State {
         let fast = self.quality().frame_rate > FRAME_RATES[0];
         match self.picture {
             Picture::Transitions => Some(show::passing::Passes {
-                one_size: follows == Some(false),
+                screens: match follows {
+                    Some(false) => Screens::Fixed,
+                    _ => Screens::Song,
+                },
                 notices: false,
                 fast,
             }),
             Picture::Composited if follows == Some(true) => Some(show::passing::Passes {
-                one_size: true,
+                screens: Screens::AsHigh,
                 notices: true,
                 fast,
             }),
@@ -619,6 +623,9 @@ impl State {
         } else {
             u32::MAX
         };
+        if self.picture == Picture::Transitions {
+            return self.profiles.quality_at_full_size(key, most);
+        }
         self.profiles.quality_up_to(key, most)
     }
 
@@ -629,7 +636,8 @@ impl State {
         let now = chrono::Utc::now().timestamp();
         let checked = self.pipeline_result.as_ref().map(|r| &r["machine"]);
         json!({"receiver": self.profiles.report(key, now), "machine": checked,
-            "machine_known": Machine::of(&self.profiles, now).snapshot()})
+            "machine_known": Machine::of(&self.profiles, now).snapshot(),
+            "lost_call": crate::cast_compositor::lost_call()})
     }
 
     /// A test showed that this receiver does not play composited pictures.
@@ -728,7 +736,7 @@ impl State {
             // Host-only: the scanned code's receiver, compared in the Host page
             // with a listed receiver that asked for scan authorization.
             "room_target":self.room.as_ref().and_then(|r| Some(format!("{}:{}", r.description.host_str()?, r.description.port_or_known_default()?))),
-            "devices":devices,"profiles":self.profiles.snapshot(now),"machine":Machine::of(&self.profiles, now).snapshot(),"bit_rates":profiles::BIT_RATES,"frame_rates":if show::expected_codec() == "h264" {&FRAME_RATES[..]} else {&FRAME_RATES[..1]},
+            "devices":devices,"profiles":self.profiles.snapshot(now),"machine":Machine::of(&self.profiles, now).snapshot(),"bit_rates":profiles::BIT_RATES,"heights":if show::expected_codec() == "h264" {&profiles::HEIGHTS[..]} else {&profiles::HEIGHTS[1..]},"frame_rates":if show::expected_codec() == "h264" {&FRAME_RATES[..]} else {&FRAME_RATES[..1]},
             "selected":self.selected,"receiver_state":self.receiver_state,"position":self.position,
             "duration":self.duration,"is_paused":self.paused,"error_code":self.error_code.as_deref().or(self.track_error),"resume":self.resume,
             "resume_pending":self.resume_status_pending && self.resume.is_some() && self.published_resume == self.resume,
@@ -1190,9 +1198,9 @@ fn change_profile(
             .find(|offer| rate == Some(u64::from(**offer)));
         known
             .map(|rate| Some(*rate))
-            .ok_or_else(|| ApiError::invalid("Invalid rate"))
+            .ok_or_else(|| ApiError::invalid("Invalid value"))
     };
-    let (mut bit_rate, mut frame_rate) = (None, None);
+    let (mut bit_rate, mut frame_rate, mut height) = (None, None, None);
     match body["command"].as_str() {
         Some("cast.set_device_bit_rate") => {
             bit_rate = Some(chosen("bit_rate", &profiles::BIT_RATES)?)
@@ -1200,10 +1208,12 @@ fn change_profile(
         Some("cast.set_device_frame_rate") => {
             frame_rate = Some(chosen("frame_rate", &FRAME_RATES)?)
         }
+        Some("cast.set_device_height") => height = Some(chosen("height", &profiles::HEIGHTS)?),
         _ => {}
     }
     // With a choice: it is wanted although it is known not to work here.
-    let insists = bit_rate.is_none() && frame_rate.is_none() || body["anyway"] == true;
+    let insists =
+        bit_rate.is_none() && frame_rate.is_none() && height.is_none() || body["anyway"] == true;
     // Whether to try again what this connection gave up.
     let slower = app.native().cast.composite_slower;
     let (selected, before) = {
@@ -1222,6 +1232,7 @@ fn change_profile(
         profile.transient = !persistent;
         profile.bit_rate = bit_rate.unwrap_or(profile.bit_rate);
         profile.frame_rate = frame_rate.unwrap_or(profile.frame_rate);
+        profile.height = height.unwrap_or(profile.height);
         profile.anyway |= insists;
     })?;
     let preference = app.cast_preferences()?.devices.get(key).cloned();
@@ -1469,6 +1480,7 @@ pub(super) fn route(
                         | "cast.set_device_picture"
                         | "cast.set_device_bit_rate"
                         | "cast.set_device_frame_rate"
+                        | "cast.set_device_height"
                         | "cast.use_anyway"
                 )
             )
@@ -1501,7 +1513,12 @@ pub(super) fn route(
             }
             if matches!(
                 body["command"].as_str(),
-                Some("cast.set_device_bit_rate" | "cast.set_device_frame_rate" | "cast.use_anyway",)
+                Some(
+                    "cast.set_device_bit_rate"
+                        | "cast.set_device_frame_rate"
+                        | "cast.set_device_height"
+                        | "cast.use_anyway"
+                )
             ) {
                 return change_profile(app, context, &key, persistent, body);
             }

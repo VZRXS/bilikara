@@ -19,7 +19,7 @@ impl FixtureEncoder {
         Some(super::tests::replace(Arc::new(Self)))
     }
 }
-/// The song's own rate, halved until it is at most `cap`.
+/// The song's own rate, halved until it is at most `cap` or as good as that.
 fn rate(ffmpeg: &std::ffi::OsStr, video: &std::path::Path, cap: (u32, u32)) -> (u32, u32) {
     let probe = std::path::Path::new(ffmpeg).with_file_name("ffprobe");
     let output = Command::new(probe)
@@ -35,10 +35,13 @@ fn rate(ffmpeg: &std::ffi::OsStr, video: &std::path::Path, cap: (u32, u32)) -> (
     let (num, mut den) = parsed
         .filter(|(num, den)| *num > 0 && *den > 0)
         .unwrap_or(cap);
-    while u64::from(num) * u64::from(cap.1) > u64::from(cap.0) * u64::from(den) {
+    let above = |den: u32, percent: u64| {
+        u64::from(num) * u64::from(cap.1) * 100 > u64::from(cap.0) * u64::from(den) * percent
+    };
+    while above(den, 103) {
         den *= 2;
     }
-    (num, den)
+    if above(den, 100) { cap } else { (num, den) }
 }
 impl Compositor for FixtureEncoder {
     fn name(&self) -> &'static str {

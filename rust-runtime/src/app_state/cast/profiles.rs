@@ -19,6 +19,9 @@ const VALID_SECONDS: i64 = 180 * 24 * 3600;
 pub(crate) const BIT_RATES: [u32; 6] = [8_000, 4_000, 6_000, 12_000, 16_000, 20_000];
 /// The most pictures a second that composited songs keep; the first is usual.
 pub(crate) const FRAME_RATES: [u32; 2] = [30, 60];
+/// Lines of the composited picture; the first is usual. A song of the same size
+/// can go through undecoded, one of another size is composed.
+pub(crate) const HEIGHTS: [u32; 2] = [1080, 720];
 
 /// How composited pictures are made for one receiver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,12 +29,23 @@ pub(crate) struct Quality {
     /// In kbit/s.
     pub bit_rate: u32,
     pub frame_rate: u32,
+    pub height: u32,
 }
 impl Default for Quality {
     fn default() -> Self {
         Self {
             bit_rate: BIT_RATES[0],
             frame_rate: FRAME_RATES[0],
+            height: HEIGHTS[0],
+        }
+    }
+}
+impl Quality {
+    /// Of the whole picture.
+    pub fn size(self) -> (u32, u32) {
+        match self.height {
+            720 => (1280, 720),
+            _ => (1920, 1080),
         }
     }
 }
@@ -95,6 +109,8 @@ pub(crate) struct Profile {
     pub bit_rate: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frame_rate: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
     /// Only the screens between songs are composited (`Picture::Transitions`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub transitions: bool,
@@ -142,10 +158,15 @@ impl Profile {
     /// the pictures; no receiver is asked for more than 30 without a choice,
     /// because a test does not show more.
     pub fn quality_up_to(&self, most: u32) -> Quality {
+        self.quality_at(self.height.unwrap_or(HEIGHTS[0]), most)
+    }
+    fn quality_at(&self, height: u32, most: u32) -> Quality {
         let frame_rate = self.frame_rate.unwrap_or(FRAME_RATES[0]).min(most);
+        let usual = usual_bit_rate(frame_rate, height);
         Quality {
-            bit_rate: self.bit_rate.unwrap_or_else(|| usual_bit_rate(frame_rate)),
+            bit_rate: self.bit_rate.unwrap_or(usual),
             frame_rate,
+            height,
         }
     }
 }
@@ -193,12 +214,19 @@ impl Profiles {
     pub fn get(&self, key: &str) -> Option<&Profile> {
         self.devices.get(key)
     }
+    #[cfg(test)]
     pub fn quality(&self, key: &str) -> Quality {
         self.quality_up_to(key, u32::MAX)
     }
     pub fn quality_up_to(&self, key: &str, most: u32) -> Quality {
         let profile = self.get(key);
         profile.map_or_else(Quality::default, |p| p.quality_up_to(most))
+    }
+    /// Of a picture whose size nobody chose: the screens between songs, and the
+    /// test, which also measures this machine.
+    pub fn quality_at_full_size(&self, key: &str, most: u32) -> Quality {
+        let profile = self.get(key);
+        profile.map_or_else(Quality::default, |p| p.quality_at(HEIGHTS[0], most))
     }
     /// Another firmware or device under a known key: its old answers are gone.
     pub fn meet(&mut self, key: &str, receiver: &str) {
@@ -233,10 +261,11 @@ impl Profiles {
         let Quality {
             bit_rate,
             frame_rate,
+            height,
         } = profile.quality();
         serde_json::json!({"tested": test, "anyway": profile.anyway, "bit_rate": bit_rate,
-            "frame_rate": frame_rate, "transitions": profile.transitions, "pure": profile.pure,
-            "automatic_rates": [profile.bit_rate.is_none(), profile.frame_rate.is_none()]})
+            "frame_rate": frame_rate, "height": height, "transitions": profile.transitions, "pure": profile.pure,
+            "automatic_rates": [profile.bit_rate.is_none(), profile.frame_rate.is_none(), profile.height.is_none()]})
     }
 
     /// For the Host page: answers that still count, by receiver.
@@ -248,8 +277,8 @@ impl Profiles {
             });
             let quality = profile.quality();
             let row = serde_json::json!({"tested": test, "bit_rate": quality.bit_rate,
-                "frame_rate": quality.frame_rate, "refused": profile.refused(now), "anyway": profile.anyway,
-                "automatic": {"bit_rate": profile.bit_rate.is_none(), "frame_rate": profile.frame_rate.is_none()}});
+                "frame_rate": quality.frame_rate, "height": quality.height, "refused": profile.refused(now), "anyway": profile.anyway,
+                "automatic": {"bit_rate": profile.bit_rate.is_none(), "frame_rate": profile.frame_rate.is_none(), "height": profile.height.is_none()}});
             (key.clone(), row)
         });
         serde_json::Value::Object(rows.collect())
@@ -274,7 +303,9 @@ impl Profiles {
         let profiles: Self = serde_json::from_slice(&bytes)?;
         let known = |p: &Profile| {
             let quality = p.quality();
-            BIT_RATES.contains(&quality.bit_rate) && FRAME_RATES.contains(&quality.frame_rate)
+            BIT_RATES.contains(&quality.bit_rate)
+                && FRAME_RATES.contains(&quality.frame_rate)
+                && HEIGHTS.contains(&quality.height)
         };
         if profiles.schema_version != 1
             || profiles.devices.len() > KEPT
@@ -361,6 +392,7 @@ mod tests {
             r#"{"schema_version":2,"devices":{}}"#,
             r#"{"schema_version":1,"devices":{"x":{}}}"#,
             r#"{"schema_version":1,"devices":{"0123456789abcdef0123456789abcdef":{"bit_rate":9}}}"#,
+            r#"{"schema_version":1,"devices":{"0123456789abcdef0123456789abcdef":{"height":9}}}"#,
         ] {
             std::fs::write(directory.join(FILE), bad).unwrap();
             assert_eq!(Profiles::load(&directory), Profiles::default(), "{bad}");
@@ -384,8 +416,25 @@ mod tests {
         assert_eq!(of(None, Some(60), 30), (8_000, 30));
         assert_eq!(of(Some(20_000), Some(60), 30), (20_000, 30));
         assert_eq!(Profile::default().quality(), Quality::default());
-        for rate in [30, 60] {
-            assert!(BIT_RATES.contains(&usual_bit_rate(rate)));
+        for (rate, height) in [30, 60].into_iter().flat_map(|r| HEIGHTS.map(|h| (r, h))) {
+            assert!(BIT_RATES.contains(&usual_bit_rate(rate, height)));
+        }
+    }
+
+    #[test]
+    fn a_smaller_picture_is_a_choice_that_only_the_whole_picture_follows() {
+        let mut profiles = Profiles::default();
+        profiles.change(KEY, 5, |p| p.height = Some(720));
+        let quality = profiles.quality(KEY);
+        assert_eq!((quality.size(), quality.bit_rate), ((1280, 720), 4_000));
+        let full = profiles.quality_at_full_size(KEY, u32::MAX);
+        assert_eq!(full, Quality::default());
+        profiles.change(KEY, 6, |p| p.bit_rate = Some(12_000));
+        let quality = profiles.quality(KEY);
+        assert_eq!((quality.size(), quality.bit_rate), ((1280, 720), 12_000));
+        for height in HEIGHTS {
+            let (width, lines) = Quality { height, ..quality }.size();
+            assert!(lines == height && width % 2 == 0);
         }
     }
 

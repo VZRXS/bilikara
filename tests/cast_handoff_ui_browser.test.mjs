@@ -165,9 +165,9 @@ test('CAST-HANDOFF real Host: yield, held controls, read-only Remote, then resum
   await view.evaluate(() => { void requestNextTrack().catch(() => {}); void setLocalPlayerKeyShift(2); void dispatchAvDelayAction({type: 'adjust', delta_ms: 50}); });
   await view.waitForTimeout(300);
   assert.deepEqual(posts.slice(before), [], 'no playback command leaves a held Host');
-  // Disconnect stays reachable.
+  // Disconnect stays reachable, in the dialog that this opens.
   assert.equal(await view.locator('#cast-open').isEnabled(), true);
-  assert.equal(await view.locator('#cast-open').innerText(), await view.evaluate(() => t('cast.disconnect')));
+  assert.equal(await view.locator('#cast-open').innerText(), await view.evaluate(() => t('cast.menuManage')));
 
   // Remote: the state only, no handoff action and no playback control.
   await statusIs(remote.view, 'remote', ZH.yielded);
@@ -277,9 +277,11 @@ test('CAST-HANDOFF real Host: foreign media pauses with both choices; a failed r
   await statusIs(remote.view, 'remote', ZH.yielded);
   await busyFree(view);
   await labelsRestored(view);
-  // Desktop Disconnect (its quick action) still works while held.
+  // Disconnect still works while held.
   await view.locator('#cast-settings').scrollIntoViewIfNeeded();
-  await disconnects(view, host, posts, view.locator('#cast-open'));
+  await view.locator('#cast-open').click();
+  await view.locator('#cast-modal').waitFor({state: 'visible'});
+  await disconnects(view, host, posts, view.locator('#cast-modal button:visible', {hasText: await view.evaluate(() => t('cast.disconnect'))}));
 });
 
 test('CAST-HANDOFF real Host: keyboard focus follows the replacing action', {skip, timeout: 240000}, async t => {

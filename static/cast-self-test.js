@@ -148,13 +148,21 @@
     // The dialog it was opened from steps back, so that one title and one close button show.
     const cover = open => document.documentElement.toggleAttribute("data-cast-testing", open);
     dialog.addEventListener("close", () => cover(false));
-    function close() { if (!current().running && !buttons.size) {
+    // The test is over, and only the choice at its end is open.
+    const chooses = test => Boolean(test.running && test.handoff_available);
+    function close() {
+      if (buttons.size) return;
+      // Whoever just closes it does not want to cast now.
+      if (chooses(current())) void action(el("[data-test-close]"), async () => { await post('handoff', { start_casting: false }); leave(); });
+      else if (!current().running) leave();
+    }
+    function leave() {
       dialog.close(); cover(false); countdown();
       const target = [opener, document.getElementById('cast-close'), document.getElementById('cast-open'),
         document.getElementById('presentation-settings-toggle')]
         .find(node => node?.getClientRects().length && !node.disabled);
       target?.focus();
-    } }
+    }
     function open(trigger, deviceKey) {
       if (trigger.disabled || adapter.selfTestAvailable?.() === false) return;
       opener = trigger;
@@ -265,7 +273,7 @@
       }
       for (const node of dialog.querySelectorAll("[data-test-text]")) node.textContent = labelText(node.dataset.testText);
       el("[data-test-close]").setAttribute("aria-label", adapter.translate("common.close"));
-      el("[data-test-close]").disabled = running || buttons.size > 0;
+      el("[data-test-close]").disabled = running && !chooses(test) || buttons.size > 0;
       const select = el("[data-test-device]");
       if (!running && !buttons.size) {
         const options = [{ device_key: "", label: labelText("discover") }, ...(snapshot().renderers || [])];

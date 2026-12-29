@@ -1,7 +1,7 @@
 import {desktopWorkflow, desktopChecks} from './ci_workflow_support.mjs';
 // Native command fixtures qualify construction contracts, not product startup.
 import assert from 'node:assert/strict';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { ConstructionFixtures, digest, root, runNative } from './desktop_construction_support.mjs';
@@ -326,5 +326,15 @@ test('one local/CI command executes these construction contracts after native bo
   assert.doesNotMatch(job, /node --test[^\n]*desktop_construction_contract|python[^\n]*(?:test_desktop_prepare_contract|test_desktop_release_contract)/);
   for (const file of ['tests/test_desktop_prepare_contract.py', 'tests/test_desktop_release_contract.py', 'tests/desktop_build_expectations.py']) {
     assert.equal(existsSync(path.join(root, file)), false, file);
+  }
+});
+
+// windows.h defines both words away. Only the package builds compile these files for Windows, long after the other checks.
+test('the media companion names nothing near or far', () => {
+  const directory = new URL('../media-libav/', import.meta.url), files = readdirSync(directory).filter(name => /\.(c|cpp|h|m)$/.test(name));
+  assert.ok(files.includes('composite.c'));
+  for (const name of files) {
+    const code = readFileSync(new URL(name, directory), 'utf8').replace(/\/\*[\s\S]*?\*\/|\/\/.*|"(?:\\.|[^"\\])*"/g, ' ');
+    assert.doesNotMatch(code, /\b(?:near|far)\b/, name);
   }
 });

@@ -89,7 +89,8 @@
       // The menu's heading holds the switch and the state, as the external
       // screen's does. Checking this machine is a setting.
       document.querySelector("#cast-settings .cast-heading")?.append(nodes.targets);
-      document.querySelector("#cast-settings .cast-menu-tools")?.append(nodes.mode);
+      // How a delay is applied stands with the connected device's other options.
+      nodes.mode.remove();
       nodes.connection=document.getElementById("ktv-host-room-status");
       nodes.connection?.after(nodes.status);
       document.getElementById("cast-pipeline-row")?.append(nodes.pipeline);
@@ -360,6 +361,7 @@
         if (nodes.retry.parentElement !== retryHome) retryHome.insertBefore(nodes.retry, nativePreview ? nodes.pipeline : null);
         // One line for the state: what the output does, or else the connection.
         nodes.connection.hidden = !nodes.status.hidden;
+        nodes.status.dataset.tone = loss || errorKey || serverError || trackError ? "error" : network ? "on" : "";
         header.hidden = nativePreview || nodes.retry.hidden;
         row.hidden = nodes.pipeline.hidden && row.querySelector(".media-output-pipeline-check")?.hidden !== false;
         root.classList.toggle("is-empty", [...root.children].every(node => node.hidden));
@@ -404,6 +406,17 @@
   // Last confirmed settings rebuild ("sequence:item"); undefined before the
   // first snapshot, so an existing rebuild is not announced on page load.
   let appliedSeen, lossSeen, troubleSeen;
+  // An iPhone suspends the App that left the screen, and the cast with it. The TV is
+  // missed only after the return, so the message then names the reason.
+  const RETURNED_MS=60000;
+  let leftCasting=false,returnedAt=0;
+  document.addEventListener?.("visibilitychange",()=>{
+    if(document.documentElement.dataset.hostPlatform!=="ios")return;
+    if(document.hidden)leftCasting=casting;
+    else returnedAt=Date.now();
+  });
+  let casting=false;
+  const lostAway=()=>leftCasting&&(document.hidden||Date.now()-returnedAt<RETURNED_MS);
   function sync(data, options) {
     // One confirmation per settings rebuild that Rust committed for this
     // connection and item, once the receiver plays the new file.
@@ -414,9 +427,12 @@
     if(key||appliedSeen===undefined)appliedSeen=key;
     // The song just came back to this device: say so once, wherever the user is.
     const lost=data?.cast?.auto_reconnect?data.media_output?.recovery?.id??true:null;
-    if(lossSeen!==undefined&&lost!==null&&lost!==lossSeen&&options.host)
-      options.onNotice?.(lossText({...data,cast:{...data.cast,auto_reconnect:null,phase:"waiting_network"}},options.t));
+    if(lossSeen!==undefined&&lost!==null&&lost!==lossSeen&&options.host){
+      options.onNotice?.(lostAway()?options.t("cast.lostAway"):lossText({...data,cast:{...data.cast,auto_reconnect:null,phase:"waiting_network"}},options.t));
+      leftCasting=false;
+    }
     if(lost!==null||lossSeen===undefined)lossSeen=lost;
+    casting=selected(data);
     for (const root of document.querySelectorAll("[data-media-output]")) {
       let instance=instances.get(root);
       if (!instance) {instance=create(root, options);instances.set(root,instance);}

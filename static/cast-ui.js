@@ -107,8 +107,11 @@
   }
   function settleOutput(){networkRequestPending=false;pending=foregroundPending();paint();syncPresentation();}
   const request=(route,body={})=>apiPost(route,body,{timeoutMs:25000});
+  // On an iPhone the page's own connections do not survive a stay in the background;
+  // the App's channel to the Host does.
+  const read=path=>(globalThis.fetchHostApi||fetch)(path,{cache:"no-store"});
   async function readState(){
-    const response=await fetch("/api/state",{cache:"no-store"}),payload=await response.json();
+    const response=await read("/api/state"),payload=await response.json();
     if(!response.ok||payload.ok!==true)throw Error();
     return payload.data;
   }
@@ -128,7 +131,8 @@
     }
     const epoch=snapshot?.state_epoch;
     const accepted=await request(`/api/cast/${operation}`,payload);
-    await refresh();
+    // The Host has accepted it: a state that cannot be read now comes with the next snapshot.
+    await refresh().catch(()=>{});
     if(accepted.superseded===true&&payload.discovery_operation_id!==undefined)return;
     await waitUntil(()=>snapshot?.state_epoch!==epoch||
       operation==="discover"&&Number(cast().operation_id)>accepted.operation_id||
@@ -402,8 +406,11 @@
   const CHOICES={
     picture:{label:"cast.picture",command:"cast.set_device_picture",field:"picture"},
     mode:{label:"cast.delivery",command:"cast.set_device_mode",field:"mode"},
+    size:{label:"cast.size",command:"cast.set_device_height",field:"height"},
     rate:{label:"cast.rate",command:"cast.set_device_bit_rate",field:"bit_rate"},
     frames:{label:"cast.frames",command:"cast.set_device_frame_rate",field:"frame_rate"},
+    // Belongs to the output that runs, so only the connected device has it.
+    offset:{label:"mediaOutput.mode",field:"offset_mode"},
   };
   // What was picked although it does not work here, by device.
   const wanted=new Map();
@@ -456,7 +463,12 @@
     return setChoice(key,pick.name,pick.value,{anyway:true}).then(()=>{wanted.delete(key);});
   }
   async function setChoice(key,name,value,extra){
-    const {command,field}=CHOICES[name],number=name==="rate"||name==="frames",before=deliveryLocked(key);
+    if(name==="offset"){
+      const next=await request("/api/player/output",{offset_mode:value});
+      if(acceptHostStateSnapshot(next))render();
+      return;
+    }
+    const {command,field}=CHOICES[name],number=["size","rate","frames"].includes(name),before=deliveryLocked(key);
     await setDeviceMode(key,number&&value!=="auto"?Number(value):value,command,field,extra);
     // The picture just took over how it is sent.
     if(!before&&deliveryLocked(key))lockedMessage(key);
@@ -544,7 +556,7 @@
         row.innerHTML='<div class="cast-device-head"><span class="presentation-device-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3.5" width="20" height="14" rx="2.4"/><path d="M8 21h8M6.1 10.8a2.6 2.6 0 0 1 2.6 2.6M6.1 7.5a5.9 5.9 0 0 1 5.9 5.9"/></svg></span>'
           +'<div class="cast-device-copy"><h4><button type="button" class="cast-device-toggle" aria-expanded="false"></button></h4><p class="cast-device-summary"><span></span> <span class="cast-device-more" aria-hidden="true"><span></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></p></div>'
           +'<button type="button" class="toolbar-button panel-header-pill" data-cast-connect></button></div><div class="cast-device-options" hidden>'
-          +`<div class="cast-fields">${field("picture","cast.picture.help")}${field("mode","cast.delivery.help")}${field("rate")}${field("frames")}</div>`
+          +`<div class="cast-fields">${field("picture","cast.picture.help")}${field("mode","cast.delivery.help")}${field("size","cast.size.help")}${field("rate")}${field("frames")}${field("offset","mediaOutput.modeHelp")}</div>`
           +'<div class="cast-notice" role="status" hidden><p class="cast-mode-label"></p><button type="button" class="toolbar-button panel-header-pill" data-cast-notice></button></div>'
           +'<div class="cast-compatibility"><div><p class="cast-field-title"></p><p class="cast-mode-label cast-found"></p></div><button type="button" class="toolbar-button panel-header-pill" data-cast-compatibility-test hidden></button></div>'
           +'<p class="cast-mode-label cast-this-run" hidden></p></div>';
@@ -576,10 +588,13 @@
       // The connected device is here to be managed, so it starts open.
       const open=openDevice===null?selected:openDevice===device.device_key;
       toggle.setAttribute("aria-expanded",String(open));row.classList.toggle("is-open",open);row.querySelector(".cast-device-options").hidden=!open;
+      const output=selected?state.data?.media_output:null,noDelay=output&&window.BilikaraMediaOutput?.dspUnavailable(output)||"";
       for(const button of row.querySelectorAll("[data-cast-help]")){
-        const name=t(button.dataset.castHelp==="cast.delivery.help"?"cast.delivery":"cast.picture");
+        const name=t({"cast.delivery.help":"cast.delivery","mediaOutput.modeHelp":"mediaOutput.mode","cast.size.help":"cast.size"}[button.dataset.castHelp]||"cast.picture");
         button.setAttribute("aria-label",`${name} · ${t("common.moreInfo")}`);
-        fillHelp(row.querySelector("#"+button.getAttribute("aria-describedby")),t(button.dataset.castHelp));
+        // An iPhone stops the App that left the screen, whatever the picture is.
+        const away=button.dataset.castHelp==="cast.picture.help"&&document.documentElement.dataset.hostPlatform==="ios"?`\n${t("cast.picture.helpAway")}`:"";
+        fillHelp(row.querySelector("#"+button.getAttribute("aria-describedby")),t(button.dataset.castHelp==="mediaOutput.modeHelp"&&noDelay||button.dataset.castHelp)+away);
       }
       const effective=["file","live"].includes(preference.effective_mode)?preference.effective_mode:preference.mode||"auto";
       const summary=row.querySelector(".cast-device-summary");
@@ -597,6 +612,9 @@
         locked?effective:preference.mode||"auto",preferencesBlocked||locked);
       // Rates belong to a picture that is composited throughout.
       const rates=[...value.bit_rates||[]].sort((a,b)=>a-b),frames=value.frame_rates||[],composited=picture==="composited";
+      const heights=value.heights||[],height=profile?.height||heights[0],size=row.querySelector('[data-cast-field="size"]');
+      size.hidden=!composited||!heights.length;
+      if(heights.length)paintChoice(row,"size",[auto(`${heights[0]}p`),...heights.map(lines=>({value:lines,name:`${lines}p`}))],profile?.automatic?.height===false?height:"auto",preferencesBlocked);
       const mbps=rate=>`${rate/1000} Mbps`,fps=count=>t("cast.frames.value",{count});
       const automatic=profile?.automatic||{bit_rate:true,frame_rate:true},bitRate=profile?.bit_rate||value.bit_rates?.[0],frameRate=profile?.frame_rate||frames[0];
       row.querySelector('[data-cast-field="rate"]').hidden=!composited||!rates.length;
@@ -604,6 +622,12 @@
       const onlyRate=frames.length===1;
       if(rates.length)paintChoice(row,"rate",[auto(automatic.bit_rate?mbps(bitRate):""),...rates.map(rate=>({value:rate,name:mbps(rate)}))],automatic.bit_rate?"auto":bitRate,preferencesBlocked);
       if(frames.length)paintChoice(row,"frames",[...onlyRate?[]:[auto(automatic.frame_rate?fps(frameRate):"")],...frames.map(rate=>option(String(rate),fps(rate)))],onlyRate?frames[0]:automatic.frame_rate?"auto":frameRate,preferencesBlocked||onlyRate);
+      // A whole song is made again with another delay, so that nothing is spliced there.
+      const offset=row.querySelector('[data-cast-field="offset"]');
+      offset.hidden=output?.target!=="cast"||output.delivery_mode==="file";
+      if(!offset.hidden){
+        paintChoice(row,"offset",["splice","gradual"].map(value=>({value,name:t(`mediaOutput.${value}`)})),output.offset_mode||"splice",preferencesBlocked||output.busy||Boolean(noDelay));
+      }
       paintNotice(row,{selected,picture,preference,barred,automatic});
       const tested=window.BilikaraCastSelfTest?.findings(t,profile?.tested)||"",test=row.querySelector("[data-cast-compatibility-test]");
       // What this machine is too slow for, as far as it is on offer.
@@ -791,23 +815,9 @@
     const reconnecting=Boolean(cast().auto_reconnect);
     const waiting=waitingForNetwork();
     if (waiting || reconnecting) text(byId("ktv-host-room-status"), t(waiting ? "cast.phase.waiting_network" : "cast.phase.recovering"));
-    const quickDisconnect = connected && !mobile && !reconnecting && !waiting;
-    const entryKey=reconnecting?"cast.menuManage":canRetryNow()||canReconnectFresh()?"cast.reconnect":quickDisconnect?"cast.disconnect":connected||mobile&&snapshot?.room_name?"cast.menuManage":"cast.connect";
-    byId("cast-output-manage").hidden = !quickDisconnect;
-    // Without a device there is nothing to switch on: its place offers the one
-    // thing to do. With one, the switch is there and the tools stand below it.
-    const media = state.data?.media_output;
-    const idle = !connected && !reconnecting && !waiting && media?.authorized !== true && ![media?.target, media?.requested_target].includes("cast");
-    const settings = byId("cast-settings"), entry = byId("cast-open");
-    settings.classList.toggle("is-idle", idle);
-    const place = settings.querySelector(idle ? ".cast-heading" : ".cast-menu-tools"), tool = entry.parentElement;
-    if (tool.parentElement !== place) {
-      const focused = document.activeElement === entry;
-      if (idle) place.append(tool); else byId("cast-output-manage").after(tool);
-      if (focused) entry.focus({preventScroll: true});
-    }
-    byId("cast-open").setAttribute("aria-haspopup", quickDisconnect ? "false" : "dialog");
-    byId("cast-open").classList.toggle("action-destructive",entryKey==="cast.disconnect");byId("cast-open").dataset.i18n=entryKey;byId("cast-open").textContent=t(entryKey);byId("cast-open").disabled=pending||(!reconnecting&&!discovering()&&snapshot?.busy===true);
+    byId("ktv-host-room-status").dataset.tone = waiting ? "error" : connected && !reconnecting ? "on" : "";
+    const entryKey=reconnecting?"cast.menuManage":canRetryNow()||canReconnectFresh()?"cast.reconnect":connected||mobile&&snapshot?.room_name?"cast.menuManage":"cast.connect";
+    byId("cast-open").dataset.i18n=entryKey;byId("cast-open").textContent=t(entryKey);byId("cast-open").disabled=pending||(!reconnecting&&!discovering()&&snapshot?.busy===true);
     const scanning=view==="scan";
     const dialogKey=waiting||connected||snapshot?.room_name?"cast.manage":"cast.title";
     byId("cast-device-list").hidden=scanning;
@@ -843,6 +853,8 @@
     const submit=byId("cast-submit");submit.hidden=!snapshot?.room_name||(!connected&&recovery)||listed||waiting&&!scanning;
     submit.disabled=pending||waitBlocked||reconnecting||(cast().phase==="recovering"&&!canReconnectFresh())||snapshot?.busy===true&&!discovering()||assistance.session?.status==="connecting";
     submit.textContent=t(pending?"cast.working":canReconnectFresh()?"cast.reconnect":connected?"cast.disconnect":"ktv.check");submit.classList.toggle("cast-primary",!connected);submit.classList.toggle("action-destructive",connected&&!canReconnectFresh());
+    // A name without a state or an action says nothing: the list names the device.
+    if(!connected&&submit.hidden)byId("cast-authorization-step").hidden=true;
     // Beside Disconnect a Cancel would only repeat the close button, and beside
     // the one that ends an operation it would be a second Cancel.
     // A room that is kept but not connected is in no list: here it can be let go.
@@ -853,6 +865,7 @@
     // A local receiver prepare must finish before dismissal. Discovery and
     // camera permission keep their independent cancellation behavior.
     byId("cast-close").disabled=localPrepare||selfTest?.busy()||cast().self_test?.running===true;
+    placeError();
     // A Remote-assisted check fails on the Host worker; show its stage here too.
     const stored=!connected&&!pending&&ofConnection(String(snapshot?.error_code||""))&&snapshot?.error_stage?snapshot.error_code:"";
     if(actionError||stored){
@@ -940,7 +953,17 @@
     const node=byId("cast-error");text(node,value);
     node.nextElementSibling.hidden=document.documentElement.dataset.hostPlatform!=="ios"||!UNREACHED.includes(code);
   };
-  let actionError="",storedShown=false;
+  let actionError="",storedShown=false,atForm=false;
+  // What went wrong stands with the state of the list and its buttons. Only a typed
+  // address is answered at its form, and a scan under its picture.
+  function placeError(){
+    const line=byId("cast-error").parentElement,retry=byId("cast-network-retry").parentElement;
+    const actions=byId("cast-wait-actions"),entry=byId("cast-dlna-entry");
+    if(view==="devices"&&!atForm){if(line.previousElementSibling!==actions)actions.after(line,retry);}
+    else if(retry.nextElementSibling!==entry)entry.before(line,retry);
+  }
+  // The wait had already gone on to its next attempt: that is what was asked for.
+  const OVERTAKEN=["cast_not_waiting","cast_not_recovering"];
   function showError(error){
     if(error?.name==="AbortError")return;
     const code=String(error?.code||"");
@@ -959,13 +982,16 @@
   let resting=null;
   async function action(button,work,{cancel=false}={}){
     if(button.disabled||actions.has(button)||pending&&!cancel)return;
-    actions.add(button);pending=foregroundPending();actionError="";showSentence("cast-error",false);
-    const wasOpen=opened,focused=document.activeElement===button;
+    actions.add(button);pending=foregroundPending();actionError="";atForm=byId("cast-dlna-entry").contains(button);showSentence("cast-error",false);
+    // On iOS a list that gets the focus opens its picker again, right after the choice.
+    const picker=button.localName==="select"&&document.documentElement.dataset.hostPlatform==="ios";
+    const wasOpen=opened,focused=!picker&&document.activeElement===button;
     if(focused)resting=button;
     const disabled=button.disabled;button.disabled=true;button.setAttribute("aria-busy","true");paint();
     try{await work();}catch(error){
-      if(error?.code==="cast_revision_conflict")try{await refresh();}catch{/* Retain the original actionable error. */}
-      if(!wasOpen||opened)showError(error);
+      const overtaken=OVERTAKEN.includes(error?.code);
+      if(overtaken||error?.code==="cast_revision_conflict")try{await refresh();}catch{/* Retain the original actionable error. */}
+      if(!overtaken&&(!wasOpen||opened))showError(error);
     }
     finally{actions.delete(button);pending=foregroundPending();button.disabled=disabled;button.removeAttribute("aria-busy");paint();if(resting===button)resting=null;syncPresentation();
       // A button that is gone can hold the focus until the next frame.
@@ -983,7 +1009,7 @@
   const startScan=()=>{
     setView("scan");
     if(mobile){void openScanner(scanner.capture);return;}
-    void action(byId("cast-open"),async()=>{const r=await fetch("/api/ktv/host",{cache:"no-store"});const p=await r.json();if(!r.ok||!p.ok)throw Error();applyAssistance(p.data);});
+    void action(byId("cast-open"),async()=>{const r=await read("/api/ktv/host");const p=await r.json();if(!r.ok||!p.ok)throw Error();applyAssistance(p.data);});
   };
   const startDiscovery=()=>{if(!snapshot?.connected&&!discovering()&&!discoverButton.disabled)discoverButton.click();};
   function show(next=snapshot?.connected||snapshot?.room_name||waitingForNetwork()?"devices":"scan"){
@@ -1008,7 +1034,7 @@
     if(menuWaits&&!force){state.presentationSettingsOpen=true;syncPresentationPanelVisibility();}
     menuWaits=false;
     // What opened the dialog may be gone once a device is connected.
-    const target=[previousFocus,byId("cast-output-manage"),byId("cast-open"),byId("presentation-settings-toggle")].find(node=>node?.getClientRects().length&&!node.disabled);
+    const target=[previousFocus,byId("cast-open"),byId("presentation-settings-toggle")].find(node=>node?.getClientRects().length&&!node.disabled);
     target?.focus({preventScroll:true});window.BilikaraHostWindow?.postMessage("cast-close");}
   // Opens the existing acquisition: the local scanner on a mobile Host, the
   // Remote assistance chooser on desktop. Pairing still waits for a scan.
@@ -1029,8 +1055,7 @@
     snapshot?.connection_type==="purek"?{retain_room:true}:{});
   byId("cast-open").addEventListener("click",()=>{
     if(cast().auto_reconnect||waitingForNetwork()){show("devices");return;}
-    if(snapshot?.connected&&!mobile){void action(byId("cast-open"),disconnectConnected);return;}
-    if(mobile&&(snapshot?.connected||snapshot?.room_name)){show("devices");return;}
+    if(snapshot?.connected||mobile&&snapshot?.room_name){show("devices");return;}
     if(lastView()==="scan"){show("scan");startScan();return;}
     show("devices");startDiscovery();
   });
@@ -1049,7 +1074,6 @@
     const next=event.key==="Home"?0:event.key==="End"?tabs.length-1:(at+1)%tabs.length;
     chooseView(tabs[next].dataset.castView);tabs[next].focus();
   });
-  byId("cast-output-manage").addEventListener("click",()=>show("devices"));
   byId("cast-close").addEventListener("click",close);
   byId("cast-remove").addEventListener("click",()=>void action(byId("cast-remove"),()=>castAction("disconnect")));
   let backdrop=false;
@@ -1230,7 +1254,7 @@
   selfTest=window.BilikaraCastSelfTest?.create({snapshot:()=>state.data,translate:t,post:request,refresh,
     closeExternalScreen,externalScreenChanging,disconnect:payload=>castAction("disconnect",payload),castBusy:()=>pending||castWorking(),
     selfTestAvailable:()=>Boolean(cast().self_test),error:message=>setAppMessage(message,true),
-    getReport:async()=>{const response=await fetch("/api/cast/self-test/report",{cache:"no-store"}),value=await response.json();if(!response.ok||!value.ok)throw value;return value.data;},
+    getReport:async()=>{const response=await read("/api/cast/self-test/report"),value=await response.json();if(!response.ok||!value.ok)throw value;return value.data;},
     // Phones hand the file to the system: iOS saves or shares it, the Android
     // App only shares it, because its page cannot download.
     saveReport:hostPlatform()==="android"?null:()=>hostPlatform()==="ios"

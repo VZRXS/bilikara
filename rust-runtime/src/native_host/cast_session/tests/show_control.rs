@@ -505,6 +505,65 @@ fn quick_presses_lead_to_one_new_address() {
     assert_eq!(played.collect::<Vec<_>>(), ["song-one", "song-three"]);
 }
 
+/// Several steps of the pitch or the delay are one break, about a second after
+/// the last of them, and the song goes on where it would have been by then.
+#[test]
+#[ignore = "real composited cast and loopback receiver"]
+fn another_pitch_or_delay_begins_one_new_address() {
+    let _serial = serial();
+    for picture in PICTURES {
+        let tv = Tv::new(picture);
+        let delay = |ms: i32| json!({"type":"adjust","delta_ms":ms});
+        let steps = [1, 2, 3].map(|step| json!({ "key_shift": step }));
+        for (path, steps) in [
+            ("/api/player/key-shift", steps),
+            ("/api/player/av-delay-action", [50; 3].map(delay)),
+        ] {
+            let before = (position(&tv.host.snapshot()), Instant::now());
+            let uri = tv.address();
+            for step in steps {
+                tv.host.post(path, step).unwrap();
+                thread::sleep(Duration::from_millis(250));
+            }
+            assert_eq!(tv.told(), [""; 0], "{picture}: somebody still turns it");
+            eventually("a new address", || tv.address() != uri);
+            let control = tv.control("adjust");
+            assert_eq!(control["way"], "new_address", "{picture}: {control}");
+            // The Host waits at the target until the receiver plays there.
+            let target = position(&tv.host.snapshot());
+            let on = tv.wait_for_sound(target + 0.3);
+            let late = position(&on) - before.0 - before.1.elapsed().as_secs_f64();
+            assert!((-2.0..1.0).contains(&late), "{picture}: {late}");
+            assert_eq!(tv.told(), NEW_ADDRESS, "{picture} {path}");
+            // Its own stream has it from the beginning: nothing more follows.
+            thread::sleep(Duration::from_millis(1_500));
+            assert_eq!(tv.told(), [""; 0], "{picture} {path}");
+        }
+        // The volume and the track are made into the stream, and so is a delay
+        // that is to change gradually.
+        tv.host
+            .post("/api/player/volume", json!({"volume_percent": 60}))
+            .unwrap();
+        thread::sleep(Duration::from_millis(1_200));
+        assert_eq!(tv.told(), [""; 0], "{picture}: volume");
+        tv.host
+            .post("/api/player/output", json!({"offset_mode": "gradual"}))
+            .unwrap();
+        tv.host
+            .post("/api/player/av-delay-action", delay(-50))
+            .unwrap();
+        thread::sleep(Duration::from_millis(1_200));
+        tv.host
+            .post("/api/player/output", json!({"offset_mode": "splice"}))
+            .unwrap();
+        thread::sleep(Duration::from_millis(1_200));
+        assert_eq!(tv.told(), [""; 0], "{picture}: gradual");
+        // It is one play of the song.
+        let state = with_app(|app| app.native_core_snapshot()).unwrap();
+        assert_eq!(state.session_played.len(), 1);
+    }
+}
+
 /// A pause on the way to another address holds at once for the Host, and for
 /// the receiver as soon as it plays.
 #[test]

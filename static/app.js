@@ -4251,7 +4251,9 @@ function renderPlayerFullscreenButton() {
     : supportsPlayerFullscreen()
       ? t("player.fullscreenDisabled")
       : t("player.fullscreenUnsupported");
-  const signature = JSON.stringify({ active, enabled, label, title });
+  // While a TV plays the song there is no picture here to enlarge. The way out stays.
+  const hidden = !active && state.data?.media_output?.target === "cast";
+  const signature = JSON.stringify({ active, enabled, label, title, hidden });
 
   if (signature === state.playerFullscreenButtonRenderSignature) {
     return;
@@ -4261,6 +4263,7 @@ function renderPlayerFullscreenButton() {
   if (button.disabled !== !enabled) {
     button.disabled = !enabled;
   }
+  button.hidden = hidden;
   setTextContent(elements.playerFullscreenLabel, label);
   setElementAttribute(button, "aria-pressed", String(active));
   setElementAttribute(button, "aria-label", active ? t("player.fullscreenExit") : title);

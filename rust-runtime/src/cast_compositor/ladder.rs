@@ -6,20 +6,38 @@
 //! at, kept over its segments, and the last one that worked in this process.
 use super::switches::Switches;
 use bilikara_rust::composite_ladder::{
-    Cause, Level, MAX_ATTEMPTS, Place, Situation, Step, next, start,
+    Cause, Level, MAX_ATTEMPTS, Place, Situation, Step, after_lost_call, next, start,
 };
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
-/// The companion's number of a level, plus 256 on the second adapter; 0 before
-/// any worked.
+/// The companion's number of a level, plus `SECOND` on the second adapter and
+/// `LOST` after a call that never came back; 0 before any worked.
 pub(super) type Worked = Arc<AtomicU32>;
+const SECOND: u32 = 256;
+const LOST: u32 = 512;
 
 /// Shared by every output of the Host until it restarts.
 pub(super) fn process() -> Worked {
     static WORKED: OnceLock<Worked> = OnceLock::new();
     WORKED.get_or_init(Worked::default).clone()
 }
+
+/// The App is on the screen again. iOS lets none in the background use the
+/// graphics device, and what worked there without it is no reason to go on
+/// without it. What a lost call holds stays lost.
+pub(super) fn forget(worked: &Worked) {
+    let _ = worked.fetch_update(Ordering::AcqRel, Ordering::Acquire, |last| {
+        (last & LOST == 0).then_some(0)
+    });
+}
+
+pub(super) fn lost(worked: &Worked) -> bool {
+    worked.load(Ordering::Acquire) & LOST != 0
+}
+
+/// Apple's systems encode H.264 in hardware only (`l2_encoder` in the companion).
+const SOFTWARE_H264: bool = !cfg!(any(target_os = "macos", target_os = "ios"));
 
 pub(super) struct Ladder {
     place: Place,
@@ -42,7 +60,7 @@ impl Ladder {
         let last = worked.load(Ordering::Acquire);
         let last = Level::from_wire(last & 255).map(|level| Place {
             level,
-            second: last > 255,
+            second: last & SECOND != 0,
         });
         Self {
             place: if switches.gpu {
@@ -89,13 +107,13 @@ impl Ladder {
         self.steps.push(step);
         Some(step)
     }
-    /// A call never came back. Its thread still holds the device and the encoder,
-    /// so later outputs stay away from both until the Host restarts.
+    /// A call never came back: later outputs stay away from what its thread holds
+    /// until the Host restarts.
     pub(super) fn lost(&mut self) {
         if self.active {
-            self.place = Level::CpuSoftwareEncode.into();
+            self.place = after_lost_call(SOFTWARE_H264).into();
             let level = self.place.level.wire();
-            self.worked.store(level, Ordering::Release);
+            self.worked.store(level | LOST, Ordering::Release);
         }
     }
     /// A song's pictures came out at `level`, which the companion may have
@@ -108,8 +126,9 @@ impl Ladder {
             .then(|| self.step(Cause::NoHardwareEncoder, Situation::default()))
             .flatten();
         self.proved = true;
-        let place = self.place.level.wire() + 256 * u32::from(self.place.second);
-        self.worked.store(place, Ordering::Release);
+        let place = self.place.level.wire() + SECOND * u32::from(self.place.second);
+        let lost = self.worked.load(Ordering::Acquire) & LOST;
+        self.worked.store(place | lost, Ordering::Release);
         step
     }
 }
@@ -147,13 +166,41 @@ mod tests {
         let mut first = Ladder::new(GPU, worked.clone());
         assert_eq!(first.proved(Level::GpuFull), None);
         first.lost();
-        let software = Place::from(Level::CpuSoftwareEncode);
+        let software = Place::from(after_lost_call(SOFTWARE_H264));
+        assert!(!software.level.uses_gpu());
         assert_eq!(first.following().place(), software, "a new address");
         assert_eq!(Ladder::new(GPU, worked.clone()).place(), software);
         // Without the switch there is no level to remember.
         let untouched = Worked::default();
         Ladder::new(Switches::default(), untouched.clone()).lost();
         assert_eq!(untouched.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn what_worked_in_the_background_is_forgotten_on_the_screen_but_a_lost_call_is_not() {
+        let worked = Worked::default();
+        let mut away = Ladder::new(GPU, worked.clone());
+        assert_eq!(away.proved(Level::GpuFull), None);
+        away.step(Cause::Unavailable, Situation::default());
+        away.proved(Level::CpuHardwareEncode);
+        assert_ne!(
+            Ladder::new(GPU, worked.clone()).place().level,
+            Level::GpuFull
+        );
+        forget(&worked);
+        assert_eq!(
+            Ladder::new(GPU, worked.clone()).place().level,
+            Level::GpuFull
+        );
+        // Its thread still holds the device, whatever works beside it.
+        assert!(!lost(&worked));
+        away.lost();
+        assert!(lost(&worked));
+        let kept = Ladder::new(GPU, worked.clone()).place();
+        away.proved(kept.level);
+        forget(&worked);
+        assert_eq!(Ladder::new(GPU, worked.clone()).place(), kept);
+        assert!(!kept.level.uses_gpu());
     }
 
     #[test]

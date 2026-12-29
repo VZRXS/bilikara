@@ -123,9 +123,14 @@ pub fn recommended(receiver: &Evidence, machine: Option<Speed>) -> Shown {
 
 /// kbit/s of "automatic" for a composited picture. Twice the pictures share
 /// the same bits, but neighbours resemble each other: half as much again
-/// keeps the look.
-pub fn usual_bit_rate(frame_rate: u32) -> u32 {
-    if frame_rate > 30 { 12_000 } else { 8_000 }
+/// keeps the look. A smaller picture of `height` lines needs about half.
+pub fn usual_bit_rate(frame_rate: u32, height: u32) -> u32 {
+    match (height >= 1080, frame_rate > 30) {
+        (true, true) => 12_000,
+        (true, false) => 8_000,
+        (false, true) => 6_000,
+        (false, false) => 4_000,
+    }
 }
 
 /// Whether the machine could make `frame_rate` composited pictures a second;
@@ -218,7 +223,9 @@ mod tests {
                 assert_eq!(recommended(&receiver, machine), Shown::Songs);
             }
         }
-        assert_eq!([usual_bit_rate(30), usual_bit_rate(60)], [8_000, 12_000]);
+        let usual = |height| [30, 60].map(|rate| usual_bit_rate(rate, height));
+        assert_eq!(usual(1080), [8_000, 12_000]);
+        assert_eq!(usual(720), [4_000, 6_000]);
     }
 
     #[test]

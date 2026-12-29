@@ -24,6 +24,7 @@ use crate::native_host::{ApiError, AssetSource};
 use crate::system_fonts::{self, Lent};
 use cosmic_text::{FontSystem, SwashCache, fontdb};
 use serde_json::Value;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 mod han;
@@ -69,6 +70,8 @@ pub(crate) struct Toast {
     pub title: String,
     pub expires_at_ms: u64,
 }
+/// The end of a card that stays as long as the still picture of a pause does.
+const STAYS: u64 = u64::MAX - 1;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Feedback {
     pub key: String,
@@ -208,7 +211,7 @@ fn expiry(value: &Value, now_ms: u64) -> Result<u64, ApiError> {
 
 impl Model {
     /// `{"toast": {key,label,title,expires_at} | null,
-    ///   "feedback": [{key,kind,label,value,expires_at}], "labels": {...},
+    ///   "feedback": [{key,kind,label,value,expires_at} or, for a pause, stays], "labels": {...},
     ///   "language": "zh"|"en"|"ja", "theme": "light"|"dark"|"blue",
     ///   "motion": bool}`; times are epoch ms.
     pub(crate) fn parse(body: &Value, now_ms: u64) -> Result<Self, ApiError> {
@@ -301,7 +304,11 @@ impl Model {
                         },
                         label: bounded(f, "label", 40)?,
                         value: bounded(f, "value", 40)?,
-                        expires_at_ms: expiry(f, now_ms)?,
+                        expires_at_ms: match &f["stays"] {
+                            Value::Bool(true) => STAYS,
+                            Value::Null => expiry(f, now_ms)?,
+                            _ => return Err(ApiError::invalid("Invalid cast overlay")),
+                        },
                     })
                 })
                 .collect::<Result<_, ApiError>>()?,
@@ -475,6 +482,8 @@ pub(crate) struct View {
     regional: bool,
     /// Entries and exits, for a reader that takes one image per picture.
     animated: bool,
+    /// The present segment is the still picture of a pause.
+    stands: AtomicBool,
     card: Mutex<Option<Card>>,
     state: Mutex<ViewState>,
 }
@@ -530,6 +539,7 @@ impl View {
             session: None,
             regional: std::env::var_os("BILIKARA_CAST_LAYERS").is_none_or(|v| v != "off"),
             animated: false,
+            stands: AtomicBool::new(false),
             card: Mutex::new(None),
             // Generation 0 is the empty overlay both sides start with.
             state: Mutex::new(ViewState {
@@ -609,6 +619,13 @@ impl View {
         self.set_card(card);
     }
 
+    /// The coming segment is the still picture of a pause. Only over that one a
+    /// card stays: a receiver that stood still by itself plays on at once, long
+    /// before the page takes the card back.
+    pub(super) fn stands(&self, stands: bool) {
+        self.stands.store(stands, Ordering::Release);
+    }
+
     /// The up-next screen is over at once. Its exit is drawn over the song, and
     /// one that goes out in its own pictures has nobody who draws.
     pub(super) fn cut_screen(&self) {
@@ -622,6 +639,9 @@ impl View {
     }
     fn frame(&self) -> Frame {
         let mut model = self.hub.get().visible((self.clock)());
+        if !self.stands.load(Ordering::Acquire) {
+            model.feedback.retain(|f| f.expires_at_ms != STAYS);
+        }
         let mut card = self.card.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let (
             Some(Card::Status {
@@ -1498,6 +1518,28 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// The card of a pause has no end of its own, and is only for the still
+    /// picture that stands for it.
+    #[test]
+    fn the_card_of_a_pause_stays_over_its_still_picture_and_nowhere_else() {
+        let pause = json!({"feedback":[{"key":"p","kind":"pause","label":"已暂停","value":"","stays":true}]});
+        let hub = Arc::new(Hub::default());
+        hub.set(Model::parse(&pause, 1_000).unwrap());
+        // Long after any other card would have left.
+        let clock = Box::new(|| 3_600_000);
+        let view = View::with_clock(hub, Arc::new(|_| None), 640, 360, clock);
+        assert!(!view.needed(), "the song");
+        view.stands(true);
+        assert!(view.needed(), "its pause");
+        view.stands(false);
+        assert!(!view.needed(), "and the song again");
+        for wrong in [json!(false), json!("yes")] {
+            let mut other = pause.clone();
+            other["feedback"][0]["stays"] = wrong;
+            assert!(Model::parse(&other, 1_000).is_err());
         }
     }
 

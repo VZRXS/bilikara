@@ -34,7 +34,7 @@ test('a paused picture switch stays on the receiver without a local restart', {
   await host.api('/api/cast/connect', {device_key:device});
   await page.locator('#presentation-settings-toggle').click();
   await page.waitForFunction(() => state.data.cast?.connected);
-  await page.locator('#cast-output-manage:visible, #cast-open[aria-haspopup="dialog"]:visible').click();
+  await page.locator('#cast-open').click();
   await page.locator('[data-cast-choice="picture"]').selectOption('composited');
   const active = await waitFor(async () => {
     const s = await host.api('/api/state');

@@ -29,6 +29,7 @@ function fixture(initial={}) {
       for(const name of (node.className||'').split(/\s+/).filter(Boolean))this.children.set('.'+name,node);
       return node;
     }
+    remove(){const siblings=this.parentElement?.childNodes;if(siblings)siblings.splice(siblings.indexOf(this),1);this.parentElement=null;}
     append(...nodes){for(const node of nodes)this.insertBefore(node,null);}
     prepend(node){this.insertBefore(node,this.childNodes[0]??null);}
     addEventListener(key,fn){this.listeners[key]=fn;}
@@ -36,21 +37,22 @@ function fixture(initial={}) {
     getClientRects(){return this.hidden||this.parentElement?.hidden?[]:[{}];}
   }
   const root=new Node(),page=new Node(),errors=[],observers=new Set(),scanButton=new Node(),scanTool=new Node(),scans=[],created=[];
-  // Where the menu and Settings keep the switch, the delay setting and the check of this machine.
-  const places={heading:new Node(),tools:new Node(),pipeline:new Node()};
+  // Where the menu and Settings keep the switch and the check of this machine.
+  const places={heading:new Node(),pipeline:new Node()};
   root.parentElement=page;root.dataset.mediaOutput='settings';
   // The real #cast-open already owns local camera / Remote invitation /
   // authorization and connected management. The output component must reuse it.
   scanButton.closest=selector=>selector==='.cast-scan-tool'?scanTool:null;
   scanButton.addEventListener('click',()=>scans.push('existing-scan-flow'));
   root.querySelector('select').options=[new Node(),new Node()];root.querySelector('.media-output-mode').firstElementChild=new Node();
-  const context={BilikaraNativeOutput:{decoderKind:()=> 'mse'},document:{querySelectorAll:selector=>selector==='[data-media-output]'?[root]:[],querySelector:selector=>({'#cast-settings .cast-heading':places.heading,'#cast-settings .cast-menu-tools':places.tools})[selector]??null,getElementById:id=>({'cast-open':scanButton,'cast-pipeline-row':places.pipeline})[id]??null,createElement:()=>{const node=new Node();created.push(node);return node;}},getComputedStyle:()=>({visibility:'visible'}),
+  let leave=()=>{};
+  const context={BilikaraNativeOutput:{decoderKind:()=> 'mse'},document:{documentElement:page,addEventListener:(key,fn)=>{if(key==='visibilitychange')leave=fn;},querySelectorAll:selector=>selector==='[data-media-output]'?[root]:[],querySelector:selector=>({'#cast-settings .cast-heading':places.heading})[selector]??null,getElementById:id=>({'cast-open':scanButton,'cast-pipeline-row':places.pipeline})[id]??null,createElement:()=>{const node=new Node();created.push(node);return node;}},getComputedStyle:()=>({visibility:'visible'}),
     MutationObserver:class{constructor(fn){this.fn=fn;}observe(){observers.add(this);}disconnect(){observers.delete(this);}}};
   context.window=context;vm.runInNewContext(readFileSync(new URL('../static/media-output.js',import.meta.url),'utf8'),context);
   const options={host:true,t:key=>key,onError:key=>errors.push(key),request:async()=>{throw Error('request failed');}};
   let data={...initial,media_output:{target:'local',requested_target:'local',status:'authorized',authorized:true,available:true,can_manage:true,offset_mode:'splice',busy:false,...initial.media_output}};
   const sync=patch=>{data={...data,...patch};context.BilikaraMediaOutput.sync(data,options);};sync();
-  return {root,page,places,options,errors,sync,scanButton,scans,created,setDecoder:kind=>{context.BilikaraNativeOutput=kind?{decoderKind:()=>kind}:undefined;},output:patch=>sync({media_output:{...data.media_output,...patch}}),
+  return {root,page,places,options,errors,away:hidden=>{context.document.hidden=hidden;leave();},sync,scanButton,scans,created,setDecoder:kind=>{context.BilikaraNativeOutput=kind?{decoderKind:()=>kind}:undefined;},output:patch=>sync({media_output:{...data.media_output,...patch}}),
     node:key=>root.querySelector(key),status:()=>root.querySelector('.media-output-status').textContent,
     fail:async()=>{await root.querySelector('.media-output-toggle').listeners.change();await new Promise(resolve=>setImmediate(resolve));},
     visibility:()=>{for(const observer of [...observers])observer.fn();}};
@@ -190,6 +192,22 @@ test('local output shows each automatic retry and the exhaustion error',()=>{
   assert.equal(f.node('.media-output-error').textContent,'cast.error.cast_reconnect_exhausted');
 });
 
+test('after an iPhone left the App a lost cast names that reason, once and for a minute',()=>{
+  for(const platform of ['ios','android']){
+    const f=fixture({cast:{phase:'active'}}),notices=[];f.page.dataset.hostPlatform=platform;
+    f.options.onNotice=message=>notices.push(message);
+    const lose=id=>{f.output({target:'local',requested_target:'local',status:'error',authorized:false,recovery:{id,phase:'recovering',remaining_ms:9000,retry_available:false}});
+      f.sync({player_status:{is_paused:false},cast:{phase:'recovering',auto_reconnect:{attempt:1,limit:3}}});};
+    const play=()=>{f.output({target:'cast',requested_target:'cast',status:'streaming',authorized:true,recovery:null});f.sync({cast:{phase:'active'}});};
+    play();f.away(true);f.away(false);lose(1);
+    assert.deepEqual(notices,[platform==='ios'?'cast.lostAway':'cast.lostPlaying'],platform);
+    // A later loss with the App on the screen is the TV's.
+    play();lose(2);assert.equal(notices.at(-1),'cast.lostPlaying');
+    // Left without a cast: nothing of it was lost by leaving.
+    f.away(true);f.away(false);play();lose(3);assert.equal(notices.at(-1),'cast.lostPlaying');
+  }
+});
+
 test('a lost TV says where the song plays now, once as a toast and then in the group',()=>{
   const f=fixture(),notices=[],recovery={id:7,phase:'recovering',remaining_ms:9000,retry_available:false};
   f.options.onNotice=message=>notices.push(message);
@@ -224,7 +242,7 @@ test('R8 14.3 an active standalone pipeline can still return to local without op
   const toggle=f.node('.media-output-toggle'),stop=f.node('.media-output-pipeline-test');
   assert.equal(stop.parentElement,f.places.pipeline,'the check of this machine is a setting');
   assert.equal(f.node('.media-output-targets').parentElement,f.places.heading,'the switch stands beside the menu\'s title');
-  assert.equal(f.node('.media-output-mode').parentElement,f.places.tools,'the delay setting ends the row of tools');
+  assert.equal(f.node('.media-output-mode').parentElement,null,'the delay setting belongs to the connected device');
   assert.equal(toggle.disabled,true);assert.equal(toggle.checked,false);
   assert.equal(stop.hidden,false);assert.equal(stop.textContent,'mediaOutput.pipelineStop');
   stop.click();stop.click();await new Promise(resolve=>setImmediate(resolve));

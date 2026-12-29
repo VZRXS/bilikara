@@ -250,6 +250,43 @@ test('an automatic picture shows what it became; bit rate and picture rate belon
   assert.equal(await page.evaluate(() => fixture.messages.at(-1)), '本机只能以 30 fps 合成画面。');
 });
 
+test('the size of a composited picture is a choice of the device', async t => {
+  const page = await openManage(t);
+  const row = page.locator('[data-cast-device="one"]'), size = row.locator('[data-cast-choice="size"]');
+  const paint = (device, height) => page.evaluate(({device, height}) => fixture.update({cast: {devices: {one: device}, heights: [1080, 720], bit_rates: [8000], frame_rates: [30],
+    profiles: {one: {bit_rate: 8000, frame_rate: 30, height: height || 1080, refused: [], automatic: {bit_rate: true, frame_rate: true, height: !height}}}}}), {device, height});
+  for (const picture of ['pure', 'transitions']) {
+    await paint({...unlocked, picture});
+    assert.equal(await size.isVisible(), false, `${picture}: songs keep their own size`);
+  }
+  await paint(locked);
+  assert.deepEqual(await size.evaluate(select => [...select.options].map(option => option.text)), ['自动 · 1080p', '1080p', '720p']);
+  assert.equal(await size.inputValue(), 'auto');
+  await size.selectOption('720');
+  assert.deepEqual((await commands(page)).at(-1), {command: 'cast.set_device_height', device_key: 'one', height: 720, revision: 5});
+  await page.evaluate(() => fixture.resolve(structuredClone(fixture.state.data)));
+  await paint(locked, 720);
+  assert.equal(await size.inputValue(), '720');
+});
+
+test('how a delay is applied stands with the connected device, only while its live output runs', async t => {
+  const page = await openManage(t);
+  const choice = key => page.locator(`[data-cast-device="${key}"] [data-cast-choice="offset"]`);
+  const output = (patch, cast = {}) => page.evaluate(({patch, cast, locked}) => fixture.update({cast: {phase: 'active', connected: true, selected: 'one', output_enabled: true, devices: {one: locked}, ...cast},
+    media_output: {...fixture.state.data.media_output, target: 'cast', delivery_mode: 'live', pipeline_level: 'L2', offset_mode: 'splice', ...patch}}), {patch, cast, locked});
+  await output({target: 'local'});
+  assert.equal(await choice('one').isVisible(), false, 'local playback follows at once');
+  await output({delivery_mode: 'file'});
+  assert.equal(await choice('one').isVisible(), false, 'a whole song is made again');
+  await output({});
+  assert.deepEqual([await choice('one').isVisible(), await choice('one').inputValue()], [true, 'splice']);
+  await choice('one').selectOption('gradual');
+  assert.deepEqual(await page.evaluate(() => { const {path, payload} = fixture.calls.at(-1); return {path, payload}; }), {path: '/api/player/output', payload: {offset_mode: 'gradual'}});
+  await page.evaluate(() => fixture.resolve(structuredClone(fixture.state.data)));
+  await output({offset_mode: 'gradual', pipeline_level: null});
+  assert.deepEqual([await choice('one').inputValue(), await choice('one').isDisabled()], ['gradual', true]);
+});
+
 test('a reported problem offers what asks less of the receiver, for this output only', async t => {
   const page = await openManage(t);
   const active = {phase: 'active', connected: true, owns_playback: true, generation: 1, selected: 'one', picture: 'composited', effective_mode: 'live', output_enabled: true};

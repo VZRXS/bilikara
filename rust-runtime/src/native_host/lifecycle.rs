@@ -74,11 +74,15 @@ struct State {
     saved: f64,
     changed: bool,
 }
-pub(super) struct Log(Mutex<State>);
+pub(super) struct Log {
+    state: Mutex<State>,
+    /// When the App came back to the screen last.
+    returned: tokio::sync::watch::Sender<Option<std::time::Instant>>,
+}
 impl Default for Log {
     fn default() -> Self {
         let now = now();
-        Self(Mutex::new(State {
+        let state = Mutex::new(State {
             run: Run {
                 schema_version: 1,
                 ..Run::default()
@@ -88,12 +92,26 @@ impl Default for Log {
             seen: now,
             saved: 0.0,
             changed: false,
-        }))
+        });
+        Self {
+            state,
+            returned: tokio::sync::watch::Sender::new(None),
+        }
     }
 }
 impl Log {
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
-        self.0.lock().unwrap_or_else(|p| p.into_inner())
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+    pub(super) fn returned(&self) -> Option<std::time::Instant> {
+        *self.returned.borrow()
+    }
+    /// Resolves when the App comes back to the screen the next time.
+    pub(super) async fn returns(&self) {
+        let mut returned = self.returned.subscribe();
+        if returned.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
     }
     fn enter(&self, phase: Phase, seconds: Option<f64>, now: f64) {
         let mut state = self.state();
@@ -202,6 +220,9 @@ impl Lifecycle {
         }
         if phase == Phase::Foreground {
             context.network.listener.check();
+            let now = Some(std::time::Instant::now());
+            context.network.lifecycle.returned.send_replace(now);
+            crate::cast_compositor::back_on_screen();
             context.network.wake(network::RefreshReason::Resume);
         }
     }

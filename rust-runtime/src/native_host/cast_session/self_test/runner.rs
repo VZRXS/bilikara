@@ -399,7 +399,14 @@ pub(super) async fn run(
         // more is another question than whether anything arrives.
         let chosen = target.as_ref().and_then(|r| {
             let key = renderer_key(r);
-            with_app(|app| Ok(app.native().cast.profiles.quality(&key))).ok()
+            with_app(|app| {
+                Ok(app
+                    .native()
+                    .cast
+                    .profiles
+                    .quality_at_full_size(&key, u32::MAX))
+            })
+            .ok()
         });
         let quality = Quality {
             frame_rate: FRAME_RATES[0],

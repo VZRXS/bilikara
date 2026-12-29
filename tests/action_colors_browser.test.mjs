@@ -197,7 +197,7 @@ test('a loss is named in one color, and nothing else is', {skip: process.platfor
     }
     assert.deepEqual(DANGER.filter(selector => found.has(selector)), platform === 'remote' ? ['[data-action="remove"]'] : DANGER, platform);
     if (platform === 'desktop') {
-      assert.ok(['cast-open', 'ktv-host-approve'].every(id => disconnects.has(id)), `the menu's Disconnect and the assistance were there: ${[...disconnects]}`);
+      assert.ok(['cast-wait-disconnect', 'ktv-host-approve'].every(id => disconnects.has(id)) && !disconnects.has('cast-open'), `the dialog's Disconnect and the assistance were there, none in the menu: ${[...disconnects]}`);
       await enter(states[0]); // Without a dialog above it.
       await checkBanner(page);
     }

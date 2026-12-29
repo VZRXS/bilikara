@@ -181,7 +181,7 @@ commands. Read it before changing casting.
 - **A receiver is asked for before it is told anything:** one bare TCP connection of two seconds at most
   (`rust-runtime/src/dlna/reach.rs`). Silence ends the attempt as `cast_network`; a refusal goes on. Only such
   a failure is retried by itself, for five minutes, once per change of the Host's own addresses or default network
-  (`cast_session/network_retry.rs`). It never reads a Wi-Fi name, holds no playback or lease while it waits, and
+  (`cast_session/network_retry.rs`), and every three seconds while a phone that just came back to the App wakes its Wi-Fi. It never reads a Wi-Fi name, holds no playback or lease while it waits, and
   ends with whatever anybody does about casting next.
 - Normal Pure K Disconnect may retain an already Host-authorized room for later
   reconnection. A retained room or historical error is not an active output
@@ -200,7 +200,8 @@ commands. Read it before changing casting.
   next attempt. A song that cannot be decoded is passed over; a broken pipeline first resumes the
   same song. Only generated program media clears the consecutive-failure count.
 - What a person asks for during a show goes to the receiver through `worker/show_control.rs`: its own
-  Pause and Play, and a new address for a seek or another song by hand. Songs that follow each other,
+  Pause and Play, and a new address for a seek, another song by hand, or another pitch or delay once nobody
+  turns it any more (a gradual delay, the volume and the track change in the stream). Songs that follow each other,
   and the first one after an empty queue, stay in the one stream without any command. A receiver that
   does not take part gets a still picture or the change in its stream; `live_pause` keeps what is known
   about its pauses, also from pure media. No clock of the show counts the time that the receiver stood
@@ -217,9 +218,12 @@ commands. Read it before changing casting.
   passes the choice; C never reads the environment. A platform adds one backend file behind that header.
 - A driver can keep a call into the companion forever. `cast_compositor/pulse.rs` watches those calls:
   one that does not come back ends the composited picture, nobody waits for its thread, and later outputs
-  of the process use the processor. Do not put a wait of our own inside a watched call without a beat.
+  of the process compose with the processor. They always keep a level that the system can encode: Apple's
+  have H.264 in hardware only. Time in which iOS had suspended the App never counts as a driver's silence.
+  Do not put a wait of our own inside a watched call without a beat. Such a thread keeps its place among the
+  session's blocking threads (`worker::BLOCKING`), which also read the files for a receiver: keep room for more.
   `rust/src/composite_ladder.rs` alone decides which level replaces a failed part, and an output
-  never goes back up. An output texture stays referenced until its packet is out.
+  never goes back up. The return of the App to the screen starts later outputs at the first level again. An output texture stays referenced until its packet is out.
 - On Android `rust/src/overlay_ladder.rs` orders the overlay levels: Skia (Cargo feature
   `cast-skia`, test builds only), regional GLES 2 upload, whole upload. The picture in which a level
   fails is drawn again by the next one. Draw overlay content only through `overlay/paint.rs`
@@ -233,7 +237,8 @@ commands. Read it before changing casting.
   where no earlier picture is missing and back only at a key picture of the song; composed pictures
   take the song's own reorder delay so that decoding times go on. With the `transitions` picture
   this is accepted; the composited picture does it only for a receiver whose test showed that it
-  follows such changes, and only for songs of the screens' size. Never assume it for an untested one.
+  follows such changes, and only for songs as high as the usual screen, whose width the screens then take
+  (1906x1080 is common). Never assume it for an untested one.
 - A higher picture rate that fails falls back to the usual one before pure media.
 - The show's generator never waits for the AppState lock, which a commit holds
   until the checkpoint is on disk. It decides from its last copy; its own
@@ -459,7 +464,7 @@ An action that waits for the network, the Host or a native call:
 3. Restores state and text in `finally`, never after a fixed time.
 4. Keeps the way to cancel it enabled.
 5. Keeps its width and takes back the focus that disabling dropped (`keepBusyPlace` in
-   `static/export-guard.js`).
+   `static/export-guard.js`). A list on iOS is left alone: the focus would open its picker again.
 
 - A late reply closes the question, menu or details it belongs to, never one opened since.
 - Opening a panel or switching a tab needs no busy state.
@@ -640,7 +645,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
   it says where the song plays now. A request that failed is not told as a stopped output. Clear a passing
   error when menu or dialog closes or the device changes.
 - That state stands in the menu only, never on the Host's player page. What stops the song there, or gives the
-  screen to somebody else, is one toast while the menu is closed. Remote's playback sheet, which has no such
+  screen to somebody else, is one toast while the menu is closed. On an iPhone it names the reason when the
+  App had left the screen. Remote's playback sheet, which has no such
   menu, keeps one line while its controls are held, waiting or failing.
 - The device dialog (`#cast-modal`) has two views, Devices and Scan QR code. It opens in the one used last;
   a connection that begins moves to the list. The camera runs only in the scan view. On every client its preview
@@ -649,6 +655,9 @@ Choose a component by its role and reuse the shared definition. How to choose em
   views stand still, only the body scrolls, and nothing of the menu is repeated here.
 - A found device can be connected at once: the search stops, found rows stay, and the button keeps its busy
   state through later lists until the authoritative final snapshot.
+- State, its buttons and what went wrong stand together above the list, so that nobody has to look for one below
+  the devices. Only a typed address is answered at its form, and a scan under its picture. A name without a state
+  or an action is not repeated below the list.
 - A receiver out of reach keeps its error, and one muted line below says that another network is tried by itself,
   with its own Cancel; searching and other devices stay one press away. On the Remote that scanned, the Cancel of
   the session ends it. It is not shown as connecting.
@@ -665,7 +674,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
   itself.
 - The compatibility test shows one thing at a time: what is being prepared, "Look at the TV" with what is about
   to appear, the question, the verdict. A song that did not play is never called a success, the raw facts wait
-  behind one disclosure row, and the device dialog steps back until the test closes.
+  behind one disclosure row, and the device dialog steps back until the test closes. Once it is over every way of
+  closing works; without a choice nothing is cast.
 - The compatibility test opens from its device row only while the snapshot has `cast.self_test`. It has no
   second Pure K input: it uses the prepared room of its row and shows a mismatch instead of retrying in
   silence.
@@ -681,7 +691,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - While a receiver plays without the L1 or L2 pipeline (`media_output.pipeline_level`), pitch, delay and the
   way a delay is applied are disabled on Host and Remote, with the reason in their help and as their
   description. Never infer the level from receiver metadata.
-- A change of pitch or delay reaches the receiver two seconds later or more; do not present it as immediate.
+- A change of pitch or delay reaches the receiver two seconds later or more; do not present it as immediate. The
+  help of the delivery says how long, and that a composited picture breaks off for a moment.
   With file delivery the file is made again: show `media_output.file_regenerating` as pending and confirm
   when the receiver has resumed (see `docs/cast-media-output.md`).
 
@@ -1021,6 +1032,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
   cannot be selected; fields, titles, links and diagnostics can.
 - iOS dialogs keep the native dock in place, covered and without input; fullscreen hides it. Its selection
   takes theme tokens and versioned updates, never a sampled color.
+- While a TV plays the song the Host offers no fullscreen: there is no picture to enlarge. The way out of one
+  stays.
 - Fullscreen on one screen starts without controls. Only deliberate movement, touch or keys show them, not
   focus or hover from a change of layout. They and the pointer stay while the reader scrubs. The audience
   window never has video controls.

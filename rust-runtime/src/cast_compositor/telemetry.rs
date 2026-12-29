@@ -365,6 +365,9 @@ pub struct Report {
     pub fallback: Option<&'static str>,
     pub decoder: Option<Component>,
     pub encoder: Option<Component>,
+    /// Where the first song was to run: lower than the best level once a call of
+    /// this process never came back or another level was the one that worked.
+    pub first_level: Option<&'static str>,
     /// Where the companion last decoded, composed and encoded a song.
     pub level: Option<&'static str>,
     /// Every move to another level, and the device recreated at the same one.
@@ -482,6 +485,11 @@ impl Recorder {
         self.with(|s| {
             s.report.backend = Some(backend);
             s.report.fallback = fallback;
+        });
+    }
+    pub fn begins_at(&self, level: Level) {
+        self.with(|s| {
+            s.report.first_level.get_or_insert(level.name());
         });
     }
     pub fn sample(&self, sample: Sample) {

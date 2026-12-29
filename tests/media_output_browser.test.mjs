@@ -132,11 +132,7 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
     const switchGeometry=n=>{const s=getComputedStyle(n);return Object.fromEntries(['width','height','borderRadius'].map(k=>[k,s[k]]));};
     assert.deepEqual(await settings.locator('.cache-preview-switch').evaluate(switchGeometry),await page.locator('label[for="update-automatic-checkbox"] .cache-preview-switch').evaluate(switchGeometry),'DLNA uses the existing settings switch geometry');
     assert.ok(await settings.locator('.media-output-targets').evaluate(n=>n.getBoundingClientRect().height>=44));
-    const runtimeSelectStyle=n=>{const s=getComputedStyle(n);return [s.height,s.minHeight,s.borderRadius,s.fontSize,s.fontWeight,s.appearance];};
-    assert.deepEqual(await settings.locator('select').evaluate(runtimeSelectStyle),await page.locator('#cache-quality-select').evaluate(runtimeSelectStyle),'inline output choice shares the runtime select definition');
-    assert.deepEqual(await settings.locator('select').evaluate(runtimeSelectStyle),android?['44px','44px','999px','12px','700','none']:['34px','34px','999px','12px','700','none']);
-    assert.equal(await settings.locator('.runtime-settings-select-shell').evaluate(n=>{const s=getComputedStyle(n),a=n.getBoundingClientRect(),b=n.firstElementChild.getBoundingClientRect();return s.overflow+' '+s.borderRadius+' '+a.height+' '+(Math.abs(a.width-b.width)<1);}),(android?'visible':'hidden')+' 999px 34 true','the visible pill is 34px high; a phone keeps the native select around it as the touch target');
-    assert.equal(await settings.locator('.media-output-mode').evaluate(n=>{const a=n.firstElementChild.getBoundingClientRect(),b=n.lastElementChild.getBoundingClientRect();return Math.abs((a.top+a.bottom-b.top-b.bottom)/2)<1;}),true,'delay mode label and select share one row');
+    assert.equal(await settings.locator('select').count(),0,'how a delay is applied stands with the connected device');
     await page.locator(android?'[data-android-page="playback"]':'#work-rail-playback').count().then(async count=>{if(count)await page.locator(android?'[data-android-page="playback"]':'#work-rail-playback').click();});
     await page.locator('#presentation-host-announcement').waitFor({state:'visible'});
     assert.equal(await page.evaluate(()=>window.outputIdentity.controls===elements.presentationHostControls&&window.outputIdentity.announcement===elements.presentationHostAnnouncement&&window.outputIdentity.progress===elements.presentationHostProgress),true,'DLNA reuses the original dual-screen console nodes');

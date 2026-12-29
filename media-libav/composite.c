@@ -783,11 +783,14 @@ static int l2_transcode_next(LiveInput *in) {
     }
 }
 
-/* Output rate: the source rate, halved until it is at most the requested cap. */
+/* Output rate: the source rate, halved until it is at most the requested cap. A
+ * container's average is only close to it: the rounded times of a song with 60
+ * pictures a second may say 60.0003, and that is not a reason to drop every other one. */
 static AVRational l2_rate(AVRational source, AVRational cap) {
+    const AVRational most = av_mul_q(cap, (AVRational){103, 100});
     if (source.num <= 0 || source.den <= 0 || av_q2d(source) > 240) source = (AVRational){30, 1};
-    while (av_cmp_q(source, cap) > 0) source = av_mul_q(source, (AVRational){1, 2});
-    return source;
+    while (av_cmp_q(source, most) > 0) source = av_mul_q(source, (AVRational){1, 2});
+    return av_cmp_q(source, cap) > 0 ? cap : source;
 }
 typedef struct {
     const char *name, *options;

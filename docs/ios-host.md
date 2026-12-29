@@ -170,8 +170,10 @@ through its own audio queue with the `audio` background mode. The output control
 Remote controls and the change to the next song, as for every native output. The page's media is
 held meanwhile and gets the place back through the usual seek command. While playback is paused,
 without a song, during the in-app Remote or with a connected receiver, the app has only the extra
-time, so a cast ends shortly after the phone is locked. **Dim the screen while casting** (off by
-default) makes the open phone bearable.
+time, so a cast ends shortly after the phone is locked. The help of the TV picture says so, and after
+the return one message names this reason instead of a TV that went away. A composited picture ends
+sooner than a song that is sent as it is, because iOS keeps an app in the background off the GPU.
+**Dim the screen while casting** (off by default) makes the open phone bearable.
 
 When the phone is locked while a lost cast is being recovered or handed back:
 

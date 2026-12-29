@@ -29,6 +29,7 @@ async function open(t, width = 700, language = 'zh', hasTouch = true, share = fa
   const errors = []; page.on('pageerror', e => errors.push(e.message)); t.after(() => assert.deepEqual(errors, []));
   const trigger = '<button type="button" class="toolbar-button cast-action" data-cast-compatibility-test>Test</button>';
   await page.setContent(`<style>${read('accent-palette.css')}\n${read('styles.css')}\n${read('ui-surfaces.css')}\n${read('cast-ui.css')}</style><div class="cast-device">${trigger}<button id="cast-close">Close</button></div><button id="cast-open">Manage</button><video id="retained-video"></video>`);
+  await page.addScriptTag({ content: read('export-guard.js') });
   await page.addScriptTag({ content: read('cast-self-test.js') });
   await page.addScriptTag({ content: `globalThis.hostText = (state => { ${hostText}; return t; })(${JSON.stringify({ language, translations: dictionary })});` });
   await page.evaluate(({ language, share, save }) => {
@@ -515,6 +516,25 @@ const remaining = {
   zh: n => `还剩 ${n} 秒，未回答会自动继续。`, ja: n => `残り ${n} 秒。未回答の場合は自動で進みます。`,
   en: n => `${n} ${n === 1 ? 'second' : 'seconds'} left. Unanswered questions continue automatically.`,
 };
+for (const way of ['close button', 'press outside', 'Escape']) test(`a finished test ends with the ${way}, and nothing is cast`, async t => {
+  const page = await open(t, 390), dialog = page.locator('#cast-self-test');
+  const leave = async () => {
+    if (way === 'close button') return page.locator('[data-test-close]').click();
+    if (way === 'Escape') return page.keyboard.press('Escape');
+    const box = await dialog.boundingBox(); return page.mouse.click(box.x + box.width / 2, box.y / 2);
+  };
+  await page.evaluate(() => fixture.update({ generation: 2, running: true, stage: 's6', cell: 'live_a', showing: true }));
+  assert.equal(await page.locator('[data-test-close]').isDisabled(), true, 'a running one is cancelled by its own button');
+  await page.evaluate(() => fixture.update({ stage: 's7', handoff_available: true }));
+  assert.equal(await page.locator('[data-test-close]').isDisabled(), false);
+  await leave();
+  await page.waitForFunction(() => fixture.calls.length === 1);
+  assert.deepEqual(await page.evaluate(() => fixture.calls), [{ path: '/api/cast/self-test/handoff', payload: { generation: 2, start_casting: false } }]);
+  assert.equal(await dialog.isVisible(), true, 'until the Host has let the receiver go');
+  await page.evaluate(() => { fixture.update({ running: false, handoff_available: false, report_available: true }); fixture.resolve('handoff'); });
+  await dialog.waitFor({ state: 'hidden' });
+});
+
 for (const language of ['zh', 'en', 'ja']) test(`short question deadline and handoff choice ${language}`, async t => {
   const page = await open(t, 700, language);
   await page.clock.install();

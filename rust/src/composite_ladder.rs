@@ -167,6 +167,18 @@ pub fn start(asked: Option<Level>, worked: Option<Place>) -> Place {
     }
 }
 
+/// Where later outputs begin after a call that never came back. Its thread still
+/// holds the device and the encoder, so they stay away from both. A system whose
+/// only H.264 encoder is the hardware's has nothing to compose with then: there
+/// they stay away from the device alone, and open an encoder of their own.
+pub fn after_lost_call(software_h264: bool) -> Level {
+    if software_h264 {
+        Level::CpuSoftwareEncode
+    } else {
+        Level::CpuHardwareEncode
+    }
+}
+
 /// The place to run after `at` failed, or `None` when only the rules for a
 /// failed song are left. `taken` are the steps of this output so far.
 ///
@@ -288,6 +300,12 @@ mod tests {
         let to = next(level.into(), cause, taken, now)?;
         assert!(!to.second, "nobody spoke of a second adapter");
         Some(to.level)
+    }
+
+    #[test]
+    fn a_lost_call_leaves_a_level_that_the_system_can_encode() {
+        assert_eq!(after_lost_call(true), CpuSoftwareEncode);
+        assert_eq!(after_lost_call(false), CpuHardwareEncode);
     }
 
     /// Every cell of the first move of an output, by level from the best.

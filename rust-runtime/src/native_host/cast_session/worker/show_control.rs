@@ -10,9 +10,12 @@
 //! at the same place. A seek and another song by hand begin a new address at
 //! their target. A receiver that does not take part gets the change drawn into
 //! its stream. Songs that follow each other by themselves never come here.
+//! Another pitch or delay is made into the stream like the volume, and once
+//! nobody turns it any more it begins a new address too.
 use super::live_pause::{HOLD_LIMIT, IDLE_CLOSE, PLAY_LIMIT};
 use super::*;
 use crate::app_state::cast::LivePause as Support;
+use bilikara_rust::output_audio::OffsetMode;
 use diagnostics::{
     CompositeControl, CompositeControlKind as Kind, CompositeControlWay as Way, LivePauseFacts,
 };
@@ -22,6 +25,39 @@ const SETTLE: Duration = Duration::from_millis(300);
 /// A receiver that reads the stream and does not say that it plays is taken to
 /// play after this much of it.
 const SAYS_PLAYING: Duration = Duration::from_secs(5);
+
+/// Pitch and delay stay the same this long before they begin a new address:
+/// steps that follow each other cost one break.
+const ADJUSTED: Duration = Duration::from_millis(800);
+/// About how long a new address takes until it plays. After another pitch or
+/// delay the song goes on where it would have been by then.
+const REOPENS: f64 = 0.8;
+/// So near its end a song keeps its address, and hears the rest of the change
+/// when its stream gets there.
+const LAST_ADJUSTED: f64 = 8.0;
+
+/// What a stream was made with that the receiver should not hear only when it
+/// has played all it has. A gradual delay is meant to come slowly, without a
+/// break; the volume is turned step by step.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Sound {
+    /// The incarnation of the song.
+    song: String,
+    item: String,
+    key_shift: i32,
+    offset_ms: i32,
+}
+impl Sound {
+    pub fn now(app: &crate::app_state::AppState) -> Option<Self> {
+        let facts = app.native_output_audio_facts().ok()?;
+        Some(Self {
+            song: facts.source.1,
+            item: facts.source.0,
+            key_shift: facts.settings.key_shift,
+            offset_ms: facts.settings.av_offset_ms,
+        })
+    }
+}
 
 /// A published stream and what the receiver did with it.
 pub(super) struct Running {
@@ -49,6 +85,10 @@ pub(super) struct Running {
     sought: bool,
     /// The Host left the song by its Next, not by a choice in the list.
     pub next_pressed: bool,
+    /// What the receiver hears, or will without another address.
+    sound: Option<Sound>,
+    /// What it should hear instead, and since when.
+    adjusted: Option<(Sound, Instant)>,
 }
 
 /// The receiver stands still by itself.
@@ -233,6 +273,7 @@ impl Running {
         bytes_before: u64,
         sinks: Vec<String>,
         pause_due: bool,
+        sound: Option<Sound>,
     ) -> Self {
         show.shared.await_receiver();
         Self {
@@ -253,6 +294,8 @@ impl Running {
             pause_due,
             sought: false,
             next_pressed: false,
+            sound,
+            adjusted: None,
         }
     }
     /// The receiver stands still and nobody asked it to go on.
@@ -699,6 +742,61 @@ impl Stage<'_> {
         Ok(None)
     }
 
+    // ---- pitch and delay ----
+
+    /// Whether somebody turned them and has stopped to.
+    fn adjusted(&self, r: &mut Running) -> Result<Option<Leave>, ApiError> {
+        let shared = r.show.shared.clone();
+        let (now, gradual, fixed, busy, duration) = with_app(|app| {
+            let now = Sound::now(app);
+            let s = &app.native().cast;
+            let gradual = s.offset_mode == OffsetMode::Gradual;
+            let fixed = s.paused || s.one_address;
+            Ok((now, gradual, fixed, s.control.is_some(), s.duration))
+        })?;
+        // Between two songs there is nothing to hear.
+        let Some(now) = now else { return Ok(None) };
+        // Another song, or the picture of a pause: what follows is made with it.
+        let same = (r.sound.as_ref()).is_some_and(|made| made.song == now.song);
+        if !same || fixed {
+            (r.sound, r.adjusted) = (Some(now), None);
+            return Ok(None);
+        }
+        let made = r.sound.as_mut().expect("the same song");
+        if gradual {
+            made.offset_ms = now.offset_ms;
+        }
+        if *made == now {
+            r.adjusted = None;
+            return Ok(None);
+        }
+        let since = match &r.adjusted {
+            Some((wanted, since)) if *wanted == now => *since,
+            _ => {
+                r.adjusted = Some((now, Instant::now()));
+                return Ok(None);
+            }
+        };
+        // Another press leads on, and an address that does not play yet is not left.
+        if since.elapsed() < ADJUSTED || busy || shared.awaited() {
+            return Ok(None);
+        }
+        r.adjusted = None;
+        let position = shared.on_air(&now.item);
+        let Some(position) = position.filter(|at| at + LAST_ADJUSTED < duration) else {
+            // Not on the screen yet, or nearly over: the stream has it in time.
+            r.sound = Some(now);
+            let way = Some(Way::InStream);
+            self.note(r.output, Kind::Adjust, way, None, shared.known_lag());
+            return Ok(None);
+        };
+        let moved = update(self.0.id, |s| {
+            s.position = bounded_position(position + REOPENS, s.duration);
+            s.observation_sequence = s.observation_sequence.saturating_add(1);
+        });
+        Ok(moved.map(|()| Leave::Asked(Kind::Adjust, since)))
+    }
+
     // ---- what the receiver does ----
 
     /// One answer of the receiver, with its position if that is this stream's.
@@ -852,7 +950,7 @@ impl Stage<'_> {
             self.pause(r).await?;
         }
         let Some(hold) = &mut r.hold else {
-            return Ok(None);
+            return self.adjusted(r);
         };
         let reader = self.0.endpoint.reader_activity(r.generation);
         // The Host's own fault says nothing about the receiver.

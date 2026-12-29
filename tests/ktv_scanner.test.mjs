@@ -465,7 +465,7 @@ test('Host home guidance renders in all locales and returns to the KTV wording w
  const {scanner}=environment();
  const context={window:{BilikaraKtvScanner:scanner},snapshot:{room_kind:'home',room_name:'Synthetic',connected:false},assistance:{devices:[],session:null},
   officialOwner:'',officialUrl:homePrefix+'fixture',pending:false,mobile:true,opened:true,localPrepare:false,actionError:'',storedShown:false,
-  state:{data:{}},byId:node,document:{activeElement:null},fillHelp:(target,value)=>{target.textContent=value;},paintPipelineCheck(){},paintReceivers(){},candidateKey:()=>'',active:()=>false,
+  state:{data:{}},byId:node,document:{activeElement:null},fillHelp:(target,value)=>{target.textContent=value;},paintPipelineCheck(){},paintReceivers(){},placeError(){},candidateKey:()=>'',active:()=>false,
   scanner:{setDisabled(){}},modal:{classList:{toggle(){}},querySelectorAll:()=>[]},selfTest:null,view:'scan',actions:new Set()};
  const part=(source,first,next)=>{
   const start=sourceIndex(source,first);

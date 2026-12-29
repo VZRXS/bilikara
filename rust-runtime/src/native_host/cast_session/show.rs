@@ -41,7 +41,7 @@ pub(super) mod cards;
 pub(crate) mod host;
 pub(super) mod passing;
 use host::{LISTED, Link};
-use passing::{Compose, Composer, Passes, Passing, screen_size};
+use passing::{Compose, Composer, Passes, Passing, Screens, screen_size};
 
 pub(super) const FPS: (u32, u32) = (30, 1);
 /// H.264 level of 1080p with up to 60 pictures a second.
@@ -168,30 +168,37 @@ pub(super) fn plan(
     plan_at(kinds, platform, Quality::default())
 }
 
-/// With one of the offered rates. MPEG-2 needs more bits for the same picture
-/// and stays at 720p and 30 pictures.
+/// With one of the offered rates and sizes. MPEG-2 needs more bits for the same
+/// picture and stays at 720p, or less, and 30 pictures.
 fn plan_at(
     kinds: u32,
     platform: Option<Arc<dyn Compositor>>,
-    Quality {
+    quality: Quality,
+) -> Result<Plan, &'static str> {
+    let Quality {
         bit_rate,
         frame_rate,
-    }: Quality,
-) -> Result<Plan, &'static str> {
+        height,
+    } = quality;
     let mpeg2 = match bit_rate {
         8_000 => 7_500_000,
         rate => (rate * 1000).max(5_000_000),
     };
     let (video, (width, height), bit_rate) =
         match platform.filter(|_| kinds & composite::KIND_EXTERNAL != 0) {
-            Some(platform) => (Video::External(platform), (1920, 1080), bit_rate * 1000),
+            Some(platform) => (Video::External(platform), quality.size(), bit_rate * 1000),
             None if kinds & composite::KIND_H264 != 0 => (
                 Video::Transcode(TranscodeCodec::H264),
-                (1920, 1080),
+                quality.size(),
                 bit_rate * 1000,
             ),
             None if kinds & composite::KIND_MPEG2 != 0 => {
-                (Video::Transcode(TranscodeCodec::Mpeg2), (1280, 720), mpeg2)
+                let size = Quality {
+                    height: height.min(720),
+                    ..quality
+                }
+                .size();
+                (Video::Transcode(TranscodeCodec::Mpeg2), size, mpeg2)
             }
             None => return Err("composite_unavailable"),
         };
@@ -640,12 +647,12 @@ impl Show {
         session.recorder.stop_requested();
         self.stream.cancel();
         if let Some(mut task) = self.task.take() {
-            let told = Instant::now();
-            while tokio::time::timeout(Duration::from_millis(50), &mut task)
-                .await
-                .is_err()
-            {
-                let limit = LOST_AT_END.saturating_sub(told.elapsed());
+            // Rounds and not the clock: a system that suspends the App in between
+            // does not make the call late.
+            let round = Duration::from_millis(50);
+            let mut limit = LOST_AT_END;
+            while tokio::time::timeout(round, &mut task).await.is_err() {
+                limit = limit.saturating_sub(round);
                 let silent = session.pulse.silent();
                 if silent.is_some_and(|silent| silent >= LOST || limit.is_zero()) {
                     // The thread stays with the driver that keeps it, and with
@@ -764,6 +771,10 @@ pub(super) async fn start(
                 .session
                 .recorder
                 .planned(plan.encoder(), plan.fallback);
+            if matches!(plan.video, Video::Transcode(TranscodeCodec::H264)) {
+                let level = shared.session.place().level;
+                shared.session.recorder.begins_at(level);
+            }
             let preflight = diagnostics::MediaPreflight {
                 video_codec: Some(match plan.video {
                     Video::Transcode(TranscodeCodec::Mpeg2) => diagnostics::Codec::Mpeg2,
@@ -1798,7 +1809,8 @@ impl Generator {
     /// too, so that a receiver sees one change between two songs at most.
     fn fit_screen(&mut self, segment: &Segment, host: &host::View) {
         let song = segment.item.as_ref().or(segment.leads_to.as_ref());
-        let Some(item) = song.filter(|_| self.passes.is_some_and(|p| !p.one_size)) else {
+        let screens = self.passes.map_or(Screens::Fixed, |p| p.screens);
+        let Some(item) = song.filter(|_| screens != Screens::Fixed) else {
             return;
         };
         let known = {
@@ -1827,7 +1839,7 @@ impl Generator {
             Some(size)
         });
         if let Some(size) = size {
-            self.screen = screen_size(size, (self.plan.width, self.plan.height));
+            self.screen = screen_size(screens, size, (self.plan.width, self.plan.height));
         }
     }
 
@@ -2127,6 +2139,7 @@ impl Generator {
         let host = self.link.view();
         self.fit_screen(segment, &host);
         let view = self.view();
+        view.stands(segment.source == CompositeSource::Hold && segment.card.is_none());
         view.begin_segment(
             segment.card.clone(),
             segment.until_us.map(|until| until - self.offset_us),
@@ -2793,8 +2806,66 @@ mod tests {
         let begun = Instant::now();
         show.stop().await;
         assert!(begun.elapsed() < Duration::from_secs(1));
-        assert_eq!(session.place().level, Level::CpuSoftwareEncode);
+        assert!(session.place().level >= Level::CpuHardwareEncode);
         drop(release);
+    }
+
+    #[test]
+    fn threads_that_a_driver_keeps_leave_room_for_the_next_output() {
+        let runtime = worker::session_runtime().unwrap();
+        let mut held = Vec::new();
+        runtime.block_on(async {
+            for _ in 0..3 {
+                let (release, kept) = std::sync::mpsc::channel::<()>();
+                let show = generating(move |shared| {
+                    let _call = shared.session.pulse.enter();
+                    let _ = kept.recv();
+                    Ok(())
+                });
+                let session = show.shared.session.clone();
+                held.push(release);
+                tokio::time::timeout(Duration::from_secs(2), async {
+                    while session.pulse.silent().is_none() {
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                })
+                .await
+                .expect("it has a thread");
+                session.pulse.skip(LOST);
+                show.stop().await;
+            }
+            // Another receiver reads its file while a producer runs.
+            let (end, running) = std::sync::mpsc::channel::<()>();
+            let producer = tokio::task::spawn_blocking(move || running.recv());
+            let file = tokio::fs::metadata(env!("CARGO_MANIFEST_DIR"));
+            tokio::time::timeout(Duration::from_secs(2), file)
+                .await
+                .expect("the file is read")
+                .unwrap();
+            drop(end);
+            let _ = producer.await;
+        });
+        drop(held);
+    }
+
+    #[tokio::test]
+    async fn time_in_which_the_app_was_suspended_does_not_make_a_call_late() {
+        let (release, kept) = std::sync::mpsc::channel::<()>();
+        let mut show = generating(move |shared| {
+            let _call = shared.session.pulse.enter();
+            let _ = kept.recv();
+            Ok(())
+        });
+        let session = show.shared.session.clone();
+        while session.pulse.silent().is_none() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        show.check().await.unwrap();
+        session.pulse.suspended(Duration::from_secs(4439));
+        show.check().await.expect("nobody ran in that time");
+        drop(release);
+        show.stop().await;
+        assert_eq!(session.place().level, Level::GpuFull);
     }
 
     #[tokio::test]
@@ -2871,6 +2942,7 @@ mod tests {
                 let quality = Quality {
                     bit_rate,
                     frame_rate,
+                    ..Default::default()
                 };
                 let made = |kind| {
                     let plan = plan_at(kind, None, quality).unwrap();
@@ -2879,6 +2951,24 @@ mod tests {
                 assert_eq!(made(composite::KIND_H264), (h264, (frame_rate, 1)));
                 assert_eq!(made(composite::KIND_MPEG2), (mpeg2, FPS));
             }
+        }
+        if std::env::var_os("BILIKARA_TEST_CAST_SHOW_SIZE").is_some() {
+            return;
+        }
+        let size = |kind, height| {
+            let quality = Quality {
+                height,
+                ..Default::default()
+            };
+            let plan = plan_at(kind, None, quality).unwrap();
+            (plan.width, plan.height)
+        };
+        for (height, h264, mpeg2) in [
+            (1080, (1920, 1080), (1280, 720)),
+            (720, (1280, 720), (1280, 720)),
+        ] {
+            assert_eq!(size(composite::KIND_H264, height), h264);
+            assert_eq!(size(composite::KIND_MPEG2, height), mpeg2);
         }
     }
 

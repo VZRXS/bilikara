@@ -190,7 +190,9 @@ function checkDecodingTimes(bytes,name){
 
 // Songs in their own pictures between composited screens. The encoder of those
 // is a stand-in: Linux packages no H.264 one. Everything else is the product.
-test('songs pass through a composited stream unchanged',{timeout:180000,skip:process.platform!=='linux'&&'the stand-in for a platform encoder exists only for Linux'},async t=>{
+// The second song lacks the rim of the screens, like the many of 1906x1080: they take its width.
+// The third is a song of 720 lines, and that size is chosen for the receiver.
+for(const [shape,song,screen] of [['of its size','320x180','320x180'],['a little wider','952x540','960x540'],['of the chosen size','1280x720',720]])test(`songs pass through a composited stream ${shape} unchanged`,{timeout:180000,skip:process.platform!=='linux'&&'the stand-in for a platform encoder exists only for Linux'},async t=>{
   const companion=process.env.BILIKARA_TEST_LIBAV_COMPANION;
   assert.ok(companion&&path.isAbsolute(companion)&&existsSync(companion),'actual L2 companion is required');
   const home=mkdtempSync(path.join(tmpdir(),'bilikara-cast-passing-'));t.after(()=>rmSync(home,{recursive:true,force:true}));
@@ -203,14 +205,15 @@ test('songs pass through a composited stream unchanged',{timeout:180000,skip:pro
   // Reordered pictures and a key picture every two seconds, like real songs.
   // Two pictures shown before each of those need the group before it.
   env.BILIKARA_TEST_CAST_VIDEO=path.join(home,'song.mp4');
-  await run(['-f','lavfi','-i','testsrc2=s=320x180:r=25','-t','30','-c:v','libx264','-preset','veryfast','-pix_fmt','yuv420p','-bf','2','-g','50','-keyint_min','50','-sc_threshold','0','-x264-params','open-gop=1',env.BILIKARA_TEST_CAST_VIDEO]);
+  await run(['-f','lavfi','-i',`testsrc2=s=${song}:r=25`,'-t','30','-c:v','libx264','-preset','veryfast','-pix_fmt','yuv420p','-bf','2','-g','50','-keyint_min','50','-sc_threshold','0','-x264-params','open-gop=1',env.BILIKARA_TEST_CAST_VIDEO]);
   for(const [key,name,frequency,codec] of [['BILIKARA_TEST_CAST_AUDIO','tone.m4a',440,['-c:a','aac']],['BILIKARA_TEST_CAST_SECOND_AUDIO','second.mp4',660,['-c:a','flac','-strict','-2']]]){
     env[key]=path.join(home,name);
     await run(['-f','lavfi','-i',`sine=frequency=${frequency}:sample_rate=48000:duration=30`,'-ac','2',...codec,env[key]]);
   }
   env.BILIKARA_TEST_CAST_HOME=path.join(home,'cast-data');mkdirSync(env.BILIKARA_TEST_CAST_HOME);
   Object.assign(env,{BILIKARA_TEST_CAST_L1:'1',BILIKARA_TEST_CAST_COMPOSITED:'1',BILIKARA_TEST_CAST_PASSING:'1',BILIKARA_TEST_CAST_PASSING_BREAKS_US:'17000000',BILIKARA_TEST_CAST_X264:'1',BILIKARA_TEST_FIXTURE_FFMPEG:ffmpeg,
-    BILIKARA_TEST_CAST_SHOW_SIZE:'320x180',BILIKARA_TEST_NODE:process.execPath,BILIKARA_CF_API_URL:'',BILIKARA_CATALOG_SHEETS_URL:''});
+    BILIKARA_TEST_NODE:process.execPath,BILIKARA_CF_API_URL:'',BILIKARA_CATALOG_SHEETS_URL:''});
+  if(typeof screen==='number')env.BILIKARA_TEST_CAST_HEIGHT=String(screen);else env.BILIKARA_TEST_CAST_SHOW_SIZE=screen;
   const cast=await runNative(binary,['--exact','native_host::node_receiver_tests::node_receiver_live_output_integration','--ignored','--nocapture'],env,120000,root);
   assert.equal(cast.status,0,cast.stdout+cast.stderr);assert.match(cast.stdout,/1 passed; 0 failed; 0 ignored/);
   // Every slice of a file, by content.
@@ -257,7 +260,7 @@ test('songs pass through a composited stream unchanged',{timeout:180000,skip:pro
 // under the Host's overlay. Linux packages no H.264 encoder, so this is the
 // companion's software MPEG-2 transcode; platform hardware encoders share
 // the muxer, overlay and session contract but need their own devices.
-test('continuous composited cast (L2): a pause and the next song in one stream, a seek and a chosen song in new ones',{timeout:300000},async t=>{
+test('continuous composited cast (L2): a pause and the next song in one stream, a pitch, a seek and a chosen song in new ones',{timeout:300000},async t=>{
   const companion=process.env.BILIKARA_TEST_LIBAV_COMPANION;
   assert.ok(companion&&path.isAbsolute(companion)&&existsSync(companion),'actual L2 companion is required');
   const home=mkdtempSync(path.join(tmpdir(),'bilikara-cast-l2-'));t.after(()=>rmSync(home,{recursive:true,force:true}));
@@ -435,8 +438,8 @@ test('continuous composited cast (L2): a pause and the next song in one stream, 
     assert.ok(blue(last.end,[120,120,200,170])>0.95,`${name}: video elsewhere`);
     return {runs,seconds,at};
   };
-  // Audio on the same clock: 440 Hz, then +2 semitones, also under the next
-  // address. The next song starts at its own (neutral) key. Each new segment
+  // Audio on the same clock: 440 Hz, then +2 semitones under every address of
+  // this song that follows. The next song starts at its own (neutral) key. Each new segment
   // fades its audio in over a few hundred milliseconds.
   const sounds=(name,{at},run,frequency)=>{
     const heard=at(run.start,0.8,0.5);
@@ -444,10 +447,13 @@ test('continuous composited cast (L2): a pause and the next song in one stream, 
   };
   const raised=440*2**(2/12);
   {
-    const show=await watch('composited-opening',['video','held','video']),[opening,held,resumed]=show.runs;
-    assert.ok(show.seconds(held)>1.8&&show.seconds(held)<3.6,`held picture ${show.seconds(held)}`);
-    const begin=show.at(opening.start,0.6,0.4);
+    const show=await watch('composited-opening',['video']),begin=show.at(show.runs[0].start,0.6,0.4);
     assert.ok(Math.abs(begin.frequency-440)<4,`opening 440 Hz ${JSON.stringify(begin)}`);
+  }
+  {
+    const show=await watch('composited-tuned',['video','held','video']),[opening,held,resumed]=show.runs;
+    assert.ok(show.seconds(held)>1.8&&show.seconds(held)<3.6,`held picture ${show.seconds(held)}`);
+    sounds('the new pitch',show,opening,raised);
     sounds('after the pause',show,resumed,raised);
   }
   {

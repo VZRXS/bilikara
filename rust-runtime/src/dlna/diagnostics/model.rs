@@ -316,6 +316,8 @@ choices!(CompositeControlKind {
     Seek,
     // Another song, by hand.
     Change,
+    // Another pitch or delay.
+    Adjust,
     // Someone used the receiver's own remote control.
     ReceiverPause,
     ReceiverResume,

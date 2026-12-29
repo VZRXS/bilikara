@@ -185,7 +185,7 @@ test('one device at a time shows its options, each choice with its own help',asy
     const help=row('two').locator(`[data-cast-help="${key}"]`),bubble=page.locator('#'+await help.getAttribute('aria-describedby'));
     assert.ok((await help.getAttribute('aria-label')).startsWith(dictionary.zh[label]));
     const lines=await bubble.evaluate(n=>[...n.querySelectorAll('.help-item')].map(item=>[getComputedStyle(item).display,item.querySelector('strong').textContent,item.textContent]));
-    assert.equal(lines.length,key==='cast.picture.help'?4:3,'one line per choice');
+    assert.equal(lines.length,4,'one line per choice, and for the delivery how soon a change applies');
     assert.ok(lines.every(([display,name,text])=>display==='block'&&text.startsWith(name)&&text.length>name.length),JSON.stringify(lines));
     assert.equal(lines.map(line=>line[2]).join('\n'),dictionary.zh[key]);
   }
@@ -577,6 +577,29 @@ test('Check again keeps its place while it or another action runs',async t=>{
   assert.deepEqual([await probe.isVisible(),await probe.isEnabled()],[true,true]);
   await page.evaluate(()=>fixture.update({cast_connection:{output:{status:'streaming',pipeline_level:'L1'}}}));
   assert.equal(await probe.isVisible(),false,'a running output has nothing to check');
+});
+
+test('while a TV is waited for, state, buttons and error stand together above the list',async t=>{
+  const page=await openManage(t,{width:390,height:844,platform:'ios'}),error=page.locator('#cast-error'),retry=page.locator('#cast-wait-reconnect');
+  await page.evaluate(()=>fixture.update({cast:{phase:'waiting_network',connected:false,busy:false,operation_id:4,selected:'one',waiting_network:{remaining_ms:600000,attempts:1,limit_ms:600000}},
+    cast_connection:{room_name:'Living room',connected:false}}));
+  const answer=async code=>{const asked=await page.evaluate(()=>fixture.calls.length);await retry.click();await page.waitForFunction(asked=>fixture.calls.length>asked,asked);
+    await page.evaluate(code=>fixture.reject(code,'/api/cast/retry-now'),code);await idle(page,'#cast-wait-reconnect');};
+  await answer('cast_recovering');
+  assert.equal(await error.innerText(),dictionary.zh['cast.error.cast_recovering'],'a sentence of its own');
+  const edges=await page.evaluate(()=>['cast-status','cast-wait-actions','cast-error','cast-devices'].map(id=>document.getElementById(id).getBoundingClientRect().top));
+  assert.deepEqual([...edges].sort((a,b)=>a-b),edges,JSON.stringify(edges));
+  // The list names the device; its name alone below would say nothing.
+  assert.equal(await page.locator('#cast-room-name').isVisible(),false);
+  // The next attempt had already begun: that is what was asked for.
+  await answer('cast_not_waiting');assert.equal(await error.isVisible(),false);
+  // A typed address is answered at its form.
+  await page.evaluate(()=>fixture.update({cast:{phase:'idle',waiting_network:null},cast_connection:{room_name:null}}));
+  await page.locator('#cast-dlna-entry summary').click();await page.locator('#cast-dlna-url').fill('http://192.168.1.20:49152/description.xml');
+  const asked=await page.evaluate(()=>fixture.calls.length);await page.locator('#cast-dlna-connect').click();
+  await page.waitForFunction(asked=>fixture.calls.length>asked,asked);await page.evaluate(()=>fixture.reject('cast_http'));
+  await error.waitFor({state:'visible',timeout:5000});
+  assert.equal(await page.evaluate(()=>document.getElementById('cast-network-retry').parentElement.nextElementSibling.id),'cast-dlna-entry');
 });
 
 // Retry now first settles the local playback status; a Disconnect or an
@@ -971,6 +994,19 @@ test('temporary preferences and Manage geometry remain stable at 700/360/320px i
     });
     assert.deepEqual(geometry.close,[32,32]);assert.deepEqual(geometry.title,['18px','24px']);assert.equal(geometry.inset,20);
     assert.ok(Math.abs(geometry.top-16)<=1&&Math.abs(geometry.right-16)<=1,JSON.stringify(geometry));
+  }
+});
+
+test('a list whose choice was sent gets the focus back, except on iOS where that opens it again',async t=>{
+  for(const platform of ['ios','desktop']){
+    const page=await openManage(t,{width:390,height:844,platform}),mode=page.locator('[data-cast-device="one"] [data-cast-choice="mode"]');
+    await mode.focus();await mode.selectOption('live');assert.equal(await mode.isDisabled(),true);
+    // Disabled, it loses the focus, here with the next frame. From then on only the page itself gives it back.
+    await page.evaluate(()=>{const list=document.querySelector('[data-cast-device="one"] [data-cast-choice="mode"]');list.blur();window.opened=0;list.addEventListener('focus',()=>{opened+=1;});});
+    await page.evaluate(()=>fixture.resolve({...state.data,cast:{...state.data.cast,devices:{one:{mode:'live'}}}}));await idle(page,'[data-cast-choice="mode"]');
+    assert.deepEqual([await page.evaluate(()=>opened>0),await mode.evaluate(node=>document.activeElement===node)],platform==='ios'?[false,false]:[true,true],platform);
+    const help=await page.locator('[data-cast-field="picture"] .cache-advanced-tooltip').first().textContent();
+    assert.equal(help.includes(dictionary.zh['cast.picture.helpAway']),platform==='ios',platform);
   }
 });
 

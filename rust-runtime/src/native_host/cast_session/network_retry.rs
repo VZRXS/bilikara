@@ -22,6 +22,10 @@ use std::time::Instant;
 const KEEP: Duration = Duration::from_secs(300);
 /// Addresses come before the routes and the neighbours are ready.
 const SETTLE: Duration = Duration::from_secs(1);
+/// A phone that comes back to the App after a while needs a moment for its Wi-Fi:
+/// so long the same network is asked again, this often.
+const WAKING: Duration = Duration::from_secs(45);
+const AGAIN: Duration = Duration::from_secs(3);
 /// Before asking again where this system does not allow an output yet.
 const NOT_ALLOWED_YET: Duration = Duration::from_secs(2);
 
@@ -53,8 +57,9 @@ struct Retry {
     operation: u64,
     room_generation: u64,
     count: Count,
-    /// The network of the last attempt, by generation.
+    /// The network of the last attempt, by generation, and when it ended.
     tried: u64,
+    asked: Instant,
     /// The newest one, and since when.
     seen: (u64, Instant),
     not_before: Instant,
@@ -166,6 +171,7 @@ pub(super) fn arm(
         room_generation: state.room_generation,
         count,
         tried: network,
+        asked: now,
         seen: (network, now),
         not_before: now,
     });
@@ -184,7 +190,8 @@ enum Question {
 }
 
 /// Whether to ask now. Forgets a target that nobody waits for any more.
-pub(super) fn due(app: &mut AppState) -> Option<Trial> {
+/// `returned` is when the App came back to the screen.
+pub(super) fn due(app: &mut AppState, returned: Option<Instant>) -> Option<Trial> {
     let barred = app.native_remote_mode_guard().is_err() || app.native_session_choice_pending();
     let change = app.native().network.change();
     let state = &mut app.native().cast;
@@ -201,8 +208,9 @@ pub(super) fn due(app: &mut AppState) -> Option<Trial> {
     if retry.seen.0 != change.generation {
         retry.seen = (change.generation, now);
     }
+    let waking = returned.is_some_and(|at| at.elapsed() < WAKING) && retry.asked.elapsed() >= AGAIN;
     if busy
-        || retry.tried == change.generation
+        || retry.tried == change.generation && !waking
         || !change.lan_available
         || now < retry.not_before.max(retry.seen.1 + SETTLE)
     {
@@ -216,7 +224,11 @@ pub(super) fn due(app: &mut AppState) -> Option<Trial> {
     Some(Trial {
         serial: retry.serial,
         network: change.generation,
-        trigger: change.last_reason,
+        trigger: if retry.tried == change.generation {
+            RefreshReason::Resume
+        } else {
+            change.last_reason
+        },
         question,
     })
 }
@@ -321,6 +333,7 @@ fn note(
     let state = &mut app.native().cast;
     let retry = state.retry(trial.serial)?;
     retry.tried = trial.network;
+    retry.asked = Instant::now();
     retry.count.retries = retry.count.retries.saturating_add(1);
     let retries = retry.count.retries;
     if let Some(trace) = &state.trace {

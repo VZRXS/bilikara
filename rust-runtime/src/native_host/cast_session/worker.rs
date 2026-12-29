@@ -200,6 +200,22 @@ fn record<T>(
     operation.result.map_err(|e| error(e.code.as_str()))
 }
 
+/// The threads for work that blocks: the mux or the generator of an output, and
+/// every read of a file that a receiver asks for. A call that never comes back
+/// from a driver keeps its thread (`Show::stop`), so few of them would leave the
+/// next output without one, on whatever receiver.
+const BLOCKING: usize = 16;
+/// How long the end of a session waits for such a call.
+pub(super) const ABANDONED: Duration = Duration::from_secs(5);
+
+pub(super) fn session_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(BLOCKING)
+        .enable_all()
+        .build()
+}
+
 pub(super) fn run(context: Arc<HostContext>) {
     run_with_probe(context, &DeliverySupport::probe);
 }
@@ -208,12 +224,7 @@ pub(super) fn run_with_probe(
     context: Arc<HostContext>,
     probe_delivery: &dyn Fn() -> Option<DeliverySupport>,
 ) {
-    let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .max_blocking_threads(2)
-        .enable_all()
-        .build()
-    else {
+    let Ok(runtime) = session_runtime() else {
         let operation = with_app(|app| {
             app.native().cast.worker_started = false;
             app.native().cast.pending = None;
@@ -228,7 +239,7 @@ pub(super) fn run_with_probe(
     runtime.block_on(async {
         while !context.stop.load(Ordering::Acquire) {
             let (probe, pending, trial) = with_app(|app| {
-                let trial = network_retry::due(app);
+                let trial = network_retry::due(app, context.network.lifecycle.returned());
                 let s = &mut app.native().cast;
                 if s.self_test_handoff_active || s.self_test.running {
                     return Ok((false, None, None));
@@ -420,6 +431,7 @@ pub(super) fn run_with_probe(
             restore(id, None);
         }
     });
+    runtime.shutdown_timeout(ABANDONED);
 }
 
 async fn discover(
@@ -728,7 +740,12 @@ async fn wait_network(
         .wait
         .as_ref()
         .ok_or_else(|| error("cast_not_waiting"))?;
-    wait_for_retry(wait, retry.deadline, context.subscribe_network(), cancel).await?;
+    // The App is on the screen again: whoever comes back does not wait for the next look.
+    tokio::select! {
+        biased;
+        waited = wait_for_retry(wait, retry.deadline, context.subscribe_network(), cancel) => waited?,
+        () = context.network.lifecycle.returns() => {}
+    }
     let generic = with_app(|app| {
         let generation = app.native().network.generation();
         let state = &mut app.native().cast;
@@ -4469,7 +4486,8 @@ async fn play_show(
                     Some(next) => next.sinks.clone(),
                     None => query_capabilities(client, id, trace, connection, begun, cancel).await,
                 };
-                let (hub, wanted) = with_app(|app| {
+                let (hub, wanted, sound) = with_app(|app| {
+                    let sound = show_control::Sound::now(app);
                     let cast = &app.native().cast;
                     let wanted = show::Wanted {
                         permits_mpeg2: cast.receiver_capabilities()["declared"]["mpeg2"] != "no",
@@ -4477,7 +4495,7 @@ async fn play_show(
                         passes: cast.passes(),
                         before: opening.as_ref().map(|next| next.before.clone()),
                     };
-                    Ok((cast.overlay.clone(), wanted))
+                    Ok((cast.overlay.clone(), wanted, sound))
                 })?;
                 // A newer press ends this start, wherever it is.
                 let attempt = cancel.child_token();
@@ -4578,7 +4596,7 @@ async fn play_show(
                 let track =
                     Track::after_start(client, published.uri.clone(), &started, &attempt, |_, _| {}).await;
                 let pause_due = with_app(|app| Ok(app.native().cast.receiver_stands()))?;
-                let r = Running::new(show, (output, generation), track, bytes_before, sinks, pause_due);
+                let r = Running::new(show, (output, generation), track, bytes_before, sinks, pause_due, sound);
                 // A newer press leads elsewhere, also from an address that the
                 // receiver has just fetched.
                 if attempt.is_cancelled() && !cancel.is_cancelled() {

@@ -20,6 +20,7 @@ try {
   const choose = async picture => {
     const before = f.uri;
     s = await f.state();
+    if (process.env.BILIKARA_TEST_CAST_HEIGHT) await f.client.api('/api/cast/command', {command: 'cast.set_device_height', device_key: device, height: Number(process.env.BILIKARA_TEST_CAST_HEIGHT)});
     await f.client.api('/api/cast/command', {command: 'cast.set_device_picture', device_key: device, revision: s.revision, picture});
     s = await waitFor(async () => { const s = await f.state(); return s.media_output.pipeline_level === 'L2' && f.uri !== before && !s.media_output.busy && s; }, `the ${picture} show`, 30000);
     assert.equal(s.media_output.picture, picture);

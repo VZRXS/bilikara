@@ -410,6 +410,34 @@ fn waiting_host(host: &Host, renderer: Renderer, paused_at: Option<f64>) -> Canc
 }
 
 #[test]
+fn coming_back_to_the_app_tries_a_lost_receiver_at_once() {
+    use crate::native_host::lifecycle::{Lifecycle, Phase};
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let receiver = Receiver::new();
+    let cancel = waiting_host(&host, receiver.renderer(), None);
+    let attempts = || {
+        with_app(|app| {
+            let wait = app.native().cast.reconnect.as_ref();
+            Ok(wait.and_then(|r| r.wait.as_ref()).map(|wait| wait.attempts))
+        })
+        .unwrap()
+    };
+    let before = attempts().unwrap();
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(attempts(), Some(before), "nothing changed yet");
+    Lifecycle(Arc::downgrade(&host.context)).enter(Phase::Foreground, None);
+    let until = Instant::now() + Duration::from_secs(2);
+    while attempts() == Some(before) {
+        assert!(Instant::now() < until, "still waiting");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!cancel.is_cancelled());
+}
+
+#[test]
 fn lock_screen_supersedes_a_network_wait_search_before_it_connects() {
     use crate::native_host::native_output::controller::{enter_background, leave_background};
     let _serial = GLOBAL_APP_TEST_LOCK

@@ -133,15 +133,17 @@
                   <svg width="18" height="18" viewBox="2 2 20 20" aria-hidden="true">
                     <use href="#android-remote-mode-icon" width="24" height="24"/>
                   </svg>
-                  <span data-i18n="internetRemote.appConnection">手机 App 点歌</span>
-                  <span class="cache-contextual-info-region cache-advanced-info">
-                    <button type="button" class="cache-advanced-info-button" aria-expanded="false"
-                      aria-describedby="app-remote-help" data-i18n-aria-label="internetRemote.appConnection"
-                      aria-label="手机 App 点歌">
-                      <span class="contextual-info-glyph" aria-hidden="true">i</span>
-                    </button>
-                    <span class="cache-advanced-tooltip" id="app-remote-help" role="tooltip"
-                      data-i18n="internetRemote.appConnectionHelp">在手机 App 的「播放」页，点击连接 Host 图标，扫描此二维码并确认连接。</span>
+                  <span class="help-label">
+                    <span data-i18n="internetRemote.appConnection">手机 App 点歌</span>
+                    <span class="cache-contextual-info-region cache-advanced-info">
+                      <button type="button" class="cache-advanced-info-button" aria-expanded="false"
+                        aria-describedby="app-remote-help" data-i18n-aria-label="internetRemote.appConnection"
+                        aria-label="手机 App 点歌">
+                        <span class="contextual-info-glyph" aria-hidden="true">i</span>
+                      </button>
+                      <span class="cache-advanced-tooltip" id="app-remote-help" role="tooltip"
+                        data-i18n="internetRemote.appConnectionHelp">在手机 App 的「播放」页，点击连接 Host 图标，扫描此二维码并确认连接。</span>
+                    </span>
                   </span>
                 </div>
               </div>
@@ -290,13 +292,13 @@
                     </svg>
                   </span>
                   <div>
-                    <div class="presentation-panel-label-row cache-contextual-info-region">
+                    <div class="presentation-panel-label-row help-label cache-contextual-info-region">
                       <h3 class="cache-panel-label" id="cast-title" data-i18n="cast.menuTitle">无线投屏</h3>
                       <span class="cache-advanced-info">
                         <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="cast-info" data-i18n-aria-label="common.moreInfo" aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
                         <span class="cache-advanced-tooltip" id="cast-info" role="tooltip" popover="manual" data-i18n="cast.help">设备列表：自动查找局域网内支持 DLNA 的电视和盒子。
 扫描二维码：扫描投屏设备显示的二维码，部分设备需要微信授权或在微信中扫码。
-开关：连接设备后显示。关闭后恢复本机播放，连接保留。</span>
+开关：连接设备后可用。关闭后恢复本机播放，连接保留。</span>
                       </span>
                     </div>
                     <p class="cache-panel-hint cast-output" id="cast-output">
@@ -305,14 +307,11 @@
                     </p>
                   </div>
                 </div>
+                <span class="cast-scan-tool">
+                  <button type="button" class="toolbar-button settings-tool-button cache-retry-current-button" id="cast-open" data-i18n="cast.connect" aria-haspopup="dialog" aria-controls="cast-modal">连接设备</button>
+                </span>
               </div>
               <div class="cast-menu-body">
-                <div class="cast-menu-tools">
-                  <span class="cast-scan-tool">
-                    <button type="button" class="toolbar-button settings-tool-button cache-retry-current-button" id="cast-open" data-i18n="cast.connect" aria-haspopup="dialog" aria-controls="cast-modal">连接设备</button>
-                  </span>
-                  <button type="button" class="toolbar-button settings-tool-button cache-retry-current-button" id="cast-output-manage" data-i18n="cast.menuManage" aria-haspopup="dialog" aria-controls="cast-modal" hidden>管理设备</button>
-                </div>
                 <div data-media-output="settings" hidden></div>
               </div>
             </section>
@@ -326,7 +325,7 @@
                   </svg>
                 </span>
                 <div>
-                  <div class="presentation-panel-label-row cache-contextual-info-region">
+                  <div class="presentation-panel-label-row help-label cache-contextual-info-region">
                     <p class="cache-panel-label" data-i18n="display.outputPanelTitle">外接屏幕</p>
                     <span class="cache-advanced-info">
                       <button type="button" class="cache-advanced-info-button" aria-expanded="false"
@@ -345,35 +344,38 @@
                     data-i18n="display.presentationSelectDisplay">请选择观众屏</p>
                 </div>
               </div>
-              <button type="button" class="presentation-output-switch" id="presentation-output-button" role="switch"
-                aria-checked="false" data-i18n-aria-label="display.toggleDualOutput">
-                <span class="presentation-output-switch-thumb" aria-hidden="true"></span>
-              </button>
-              <button type="button" class="toolbar-button settings-tool-button cache-retry-current-button presentation-detect-button"
-                id="presentation-detect-button" data-i18n="display.detectAgain" hidden>重新检测</button>
               <button type="button" class="presentation-choose-button" id="presentation-choose-button" aria-expanded="false"
                 aria-controls="presentation-output-choices" data-i18n-aria-label="display.targetTitle" aria-label="选择屏幕" hidden>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
                   stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
               </button>
+              <button type="button" class="toolbar-button settings-tool-button cache-retry-current-button presentation-detect-button"
+                id="presentation-detect-button" data-i18n="display.detectAgain" hidden>重新检测</button>
+              <button type="button" class="presentation-output-switch" id="presentation-output-button" role="switch"
+                aria-checked="false" data-i18n-aria-label="display.toggleDualOutput">
+                <span class="presentation-output-switch-thumb" aria-hidden="true"></span>
+              </button>
             </div>
             <div id="presentation-output-choices" hidden>
               <div class="presentation-target-section">
-                <div class="presentation-target-actions">
-                  <button type="button" class="toolbar-button ghost presentation-identify-button settings-tool-button"
-                    id="presentation-identify-button" data-i18n-title="display.identifyDisplays"
-                    data-i18n-aria-label="display.identifyDisplays" title="识别屏幕" aria-label="识别屏幕" disabled>
-                    <span class="presentation-identify-glyph" aria-hidden="true"><span>1</span><span>2</span></span>
-                    <span data-i18n="display.identifyDisplays">识别屏幕</span>
-                  </button>
-                  <button type="button" class="icon-button presentation-refresh-button" id="presentation-refresh-button"
-                    data-i18n-title="display.refreshDisplays" data-i18n-aria-label="display.refreshDisplays"
-                    title="刷新显示器" aria-label="刷新显示器">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                      stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5"></path>
-                    </svg>
-                  </button>
+                <div class="presentation-target-heading">
+                  <p class="cache-panel-label" id="presentation-target-title" data-i18n="display.targetTitle">选择屏幕</p>
+                  <div class="presentation-target-actions">
+                    <button type="button" class="toolbar-button ghost presentation-identify-button settings-tool-button"
+                      id="presentation-identify-button" data-i18n-title="display.identifyDisplays"
+                      data-i18n-aria-label="display.identifyDisplays" title="识别屏幕" aria-label="识别屏幕" disabled>
+                      <span class="presentation-identify-glyph" aria-hidden="true"><span>1</span><span>2</span></span>
+                      <span data-i18n="display.identifyDisplays">识别屏幕</span>
+                    </button>
+                    <button type="button" class="icon-button presentation-refresh-button" id="presentation-refresh-button"
+                      data-i18n-title="display.refreshDisplays" data-i18n-aria-label="display.refreshDisplays"
+                      title="刷新显示器" aria-label="刷新显示器">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5"></path>
+                      </svg>
+                    </button>
+                  </div>
                 </div>
                 <div class="presentation-display-map" id="presentation-display-map" hidden></div>
                 <div class="presentation-display-list" id="presentation-display-list" aria-live="polite"></div>
@@ -381,7 +383,7 @@
               <div class="presentation-host-target-section hidden" id="presentation-host-target-section">
                 <div class="presentation-target-heading">
                   <div>
-                    <div class="presentation-panel-label-row cache-contextual-info-region">
+                    <div class="presentation-panel-label-row help-label cache-contextual-info-region">
                       <p class="cache-panel-label" data-i18n="display.hostTargetTitle">Host 目标位置</p>
                       <span class="cache-advanced-info">
                         <button type="button" class="cache-advanced-info-button" aria-expanded="false"
@@ -1106,7 +1108,7 @@
                   </label>
                 </div>
                 <div id="background-playback-settings" class="settings-switch-row" hidden>
-                  <div class="settings-switch-name cache-contextual-info-region">
+                  <div class="settings-switch-name help-label cache-contextual-info-region">
                     <span id="background-playback-label" data-i18n="playback.background.label">锁屏后继续播放</span>
                     <span class="cache-advanced-info">
                       <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="background-playback-help" data-i18n-aria-label="common.moreInfo"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
@@ -1128,7 +1130,7 @@
               </div>
               <div class="settings-section-card cast-settings-card" id="cast-preferences-card">
                 <div id="cast-wifi-settings" class="settings-switch-row" hidden>
-                  <div class="settings-switch-name cache-contextual-info-region">
+                  <div class="settings-switch-name help-label cache-contextual-info-region">
                     <span id="cast-wifi-label"></span>
                     <span class="cache-advanced-info">
                       <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="cast-wifi-help" data-i18n-aria-label="common.moreInfo"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
@@ -1141,7 +1143,7 @@
                   </label>
                 </div>
                 <div id="cast-download-pacing-settings" class="settings-switch-row" hidden>
-                  <div class="settings-switch-name cache-contextual-info-region">
+                  <div class="settings-switch-name help-label cache-contextual-info-region">
                     <span id="cast-download-pacing-label">投屏时下载让路</span>
                     <span class="cache-advanced-info">
                       <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="cast-download-pacing-help" data-i18n-aria-label="common.moreInfo"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
@@ -1154,7 +1156,7 @@
                   </label>
                 </div>
                 <div id="cast-dim-settings" class="settings-switch-row" hidden>
-                  <div class="settings-switch-name cache-contextual-info-region">
+                  <div class="settings-switch-name help-label cache-contextual-info-region">
                     <span id="cast-dim-label" data-i18n="cast.dim.label">投屏时调暗屏幕</span>
                     <span class="cache-advanced-info">
                       <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="cast-dim-help" data-i18n-aria-label="common.moreInfo"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
@@ -1223,7 +1225,7 @@
                   <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
                 </label>
                 <div id="account-share-setting" class="settings-switch-row" hidden>
-                  <div class="settings-switch-name cache-contextual-info-region">
+                  <div class="settings-switch-name help-label cache-contextual-info-region">
                     <span id="account-share-label" data-i18n="stats.v2.share">允许 Remote 查看账号统计</span>
                     <span class="cache-advanced-info">
                       <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="account-share-help" data-i18n-aria-label="common.moreInfo"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>

@@ -83,7 +83,7 @@ test('the camera stops when the scan view leaves the panel or the device list ta
   assert.deepEqual(await cameras(page), {calls: 4, live: 0, shown: false, bound: false});
   // Managing a listed room opens the list and does not ask for the camera.
   await page.evaluate(() => fixture.update({cast_connection: {room_name: 'Living room'}}));
-  await page.locator('#cast-output-manage').evaluate(button => button.click());
+  await page.locator('#cast-open').evaluate(button => button.click());
   await page.waitForFunction(() => !document.getElementById('cast-modal').classList.contains('hidden'));
   await page.waitForTimeout(400);
   assert.equal(await page.locator('#cast-view-devices').getAttribute('aria-selected'), 'true');

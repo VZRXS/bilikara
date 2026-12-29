@@ -235,6 +235,7 @@ native_host::cast_session::tests::show_control::a_refused_pause_is_drawn_and_lea
 native_host::cast_session::tests::show_control::a_seek_begins_at_its_target_under_a_new_address
 native_host::cast_session::tests::show_control::an_address_that_nobody_fetches_goes_back_to_the_host_and_is_remembered
 native_host::cast_session::tests::show_control::an_unconfirmed_pause_is_drawn_and_not_learned
+native_host::cast_session::tests::show_control::another_pitch_or_delay_begins_one_new_address
 native_host::cast_session::tests::show_control::another_song_by_hand_begins_a_new_address_with_its_countdown
 native_host::cast_session::tests::show_control::quick_presses_lead_to_one_new_address
 native_host::cast_session::tests::show_control::songs_that_follow_each_other_stay_in_one_stream

@@ -102,7 +102,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     // B5b (R8 §14.3, user decision): with no device connected the switch stays off and disabled. It neither opens
     // acquisition nor starts the standalone pipeline; the separate add-device entry (#cast-open) owns scanning.
     assert.equal(await toggle.isDisabled(),true);assert.equal(await toggle.isChecked(),false);
-    assert.equal(await targets.isVisible(),false,'without a device there is nothing to switch on');
+    assert.equal(await targets.isVisible(),true,'the switch keeps its place');
     assert.deepEqual(outputPosts,[]);
     await page.locator('#cast-open').click();
     await page.locator('#cast-modal').waitFor({state:'visible'});
@@ -134,7 +134,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     assert.equal(await page.locator('#cast-modal').isVisible(),false,'a missing backend cannot turn the mode switch into a scanner launcher');
     await page.waitForFunction(()=>!BilikaraMediaOutput.busy()&&state.data?.media_output?.target==='local'
       &&!state.data.media_output.busy&&!document.querySelector('#cast-settings .media-output-toggle[aria-busy="true"]'));
-    await page.locator(platform==='desktop'?'#cast-output-manage':'#cast-open').click();
+    await page.locator('#cast-open').click();
     await page.locator('#cast-modal').waitFor({state:'visible'});
     assert.equal(await toggle.isChecked(),false);
     await page.locator('[aria-describedby="cast-dialog-info"]').click();
@@ -216,7 +216,8 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
       assert.equal(await toggle.isChecked(),false);assert.equal(await toggle.isDisabled(),true,`${label}: no device means the switch is off and disabled`);
       const notConnected=await page.evaluate(()=>t('mediaOutput.status.notConnected'));
       assert.equal(await toggle.getAttribute('aria-label'),await page.evaluate(()=>t('mediaOutput.dlna'))+' · '+notConnected,`${label}: accessible name carries the reason`);
-      assert.equal(await targets.isVisible(),false,`${label}: without a device its action takes the switch's place`);
+      assert.equal(await targets.isVisible(),true,`${label}: the switch keeps its place`);
+      assert.equal(await targets.locator('.cache-preview-switch').evaluate(n=>getComputedStyle(n).opacity),'0.52',`${label}: and is dimmed`);
       assert.equal(await status.isVisible(),false,`${label}: no duplicate disconnected caption inside the card`);
       assert.equal(await page.locator('#ktv-host-room-status').innerText(),notConnected,`${label}: heading keeps the visible connection summary`);
     };
@@ -242,8 +243,6 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
       assert.equal(g.inside,true,`${label}: entry and icon stay inside the group`);assert.equal(g.overlap,false,`${label}: entry and icon do not overlap`);
     }
     await page.evaluate(()=>setLanguage('zh'));await settle(page);
-    // The switch is away while nothing is connected.
-    assert.equal(await targets.isVisible(),false);
     assert.equal(await page.locator('#cast-modal').isVisible(),false);assert.deepEqual(outputPosts,[]);
     // The entry opens the existing acquisition dialog: local scan (mobile) or Remote request (desktop), plus plain DLNA.
     await entry.click();await page.locator('#cast-modal').waitFor({state:'visible'});
@@ -257,13 +256,13 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     await waitForOutput(connectedLocal,'finish connecting and return playback to local');
     await page.locator('#cast-close').click();await page.locator('#cast-modal').waitFor({state:'hidden'});
     assert.equal(await entry.getAttribute('data-media-output-add-device'),null,'a connected device removes the add-device role');
-    assert.equal(await entry.innerText(),await page.evaluate(key=>t(key),mobile?'cast.menuManage':'cast.disconnect'));
-    assert.equal(await entry.getAttribute('aria-haspopup'),mobile?'dialog':'false');
+    assert.equal(await entry.innerText(),await page.evaluate(()=>t('cast.menuManage')),'Disconnect is in the dialog alone');
+    assert.equal(await entry.getAttribute('aria-haspopup'),'dialog');
     assert.equal(await toggle.isEnabled(),true,'an authorized device enables the switch');
     assert.notEqual(await status.isVisible()&&await status.innerText(),await page.evaluate(()=>t('mediaOutput.status.notConnected')));
-    if(mobile){await entry.click();await page.locator('#cast-modal').waitFor({state:'visible'});
-      assert.equal(await page.locator('#cast-dlna-entry').isVisible(),false,'mobile Manage opens management, not a new connection');
-      await page.locator('#cast-close').click();await page.locator('#cast-modal').waitFor({state:'hidden'});}
+    await entry.click();await page.locator('#cast-modal').waitFor({state:'visible'});
+    assert.equal(await page.locator('#cast-dlna-entry').isVisible(),false,'Manage opens management, not a new connection');
+    await page.locator('#cast-close').click();await page.locator('#cast-modal').waitFor({state:'hidden'});
     // The switch commands below receive fixture snapshots. Pause polling only
     // after real connection and local handback have both completed.
     await page.evaluate(()=>{
@@ -281,8 +280,9 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     // Restore polling against the real Rust output, which stayed local during the simulated switch.
     await page.evaluate(()=>{fetchState=window.realFetchState;});
     if(!mobile){
-      // Desktop keeps its disconnect shortcut; disconnecting restores the add-device role.
-      await entry.click();
+      // Disconnecting restores the add-device role.
+      await entry.click();await page.locator('#cast-modal').waitFor({state:'visible'});
+      await page.locator('#cast-modal button:visible',{hasText:await page.evaluate(()=>t('cast.disconnect'))}).click();
       await page.waitForFunction(()=>{
         const {cast_connection,media_output:output,cast}=state.data||{};
         const button=document.getElementById('cast-open');
@@ -291,15 +291,15 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
           &&button?.hasAttribute('data-media-output-add-device')&&!button.matches(':disabled,[aria-busy="true"]')
           &&control&&!control.hasAttribute('aria-busy');
       });
-      assert.equal(await page.locator('#cast-modal').isVisible(),false,'disconnect does not open a dialog');
+      await page.locator('#cast-close').click();await page.locator('#cast-modal').waitFor({state:'hidden'});
       assert.equal(await toggle.isDisabled(),true);
-      // Drain a real poll that could otherwise overwrite the fixture's native output.
-      await page.evaluate(()=>{fetchState=async()=>{};});
-      await page.waitForFunction(()=>!state.statePollInFlight);
     }
+    // Drain a real poll that could otherwise overwrite the fixture's native output.
+    await page.evaluate(()=>{fetchState=async()=>{};});
+    await page.waitForFunction(()=>!state.statePollInFlight);
     // An already running standalone (native) pipeline can still be switched back to local.
-    await page.evaluate(mobile=>{if(mobile)fetchState=async()=>{};state.data.state_revision++;
-      Object.assign(state.data.media_output,{authorized:false,target:'native',requested_target:'native',status:'streaming',busy:false});render();},mobile);
+    await page.evaluate(()=>{state.data.state_revision++;
+      Object.assign(state.data.media_output,{authorized:false,target:'native',requested_target:'native',status:'streaming',busy:false});render();});
     assert.equal(await toggle.isChecked(),false);assert.equal(await toggle.isDisabled(),true,'standalone output leaves the DLNA switch off');
     const stop=page.locator('#cast-pipeline-row .media-output-pipeline-test');
     assert.equal(await stop.innerText(),await page.evaluate(()=>t('mediaOutput.pipelineStop')));

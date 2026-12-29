@@ -35,6 +35,17 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 
+/// The App came back to the screen: composing starts with the graphics device
+/// again.
+pub(crate) fn back_on_screen() {
+    ladder::forget(&ladder::process());
+}
+
+/// For reports: a call into the companion never came back in this process.
+pub(crate) fn lost_call() -> bool {
+    ladder::lost(&ladder::process())
+}
+
 /// One Annex B access unit; SPS/PPS precede every key unit. Times are source
 /// microseconds on the requested frame grid.
 #[derive(Clone, Debug, PartialEq, Eq)]

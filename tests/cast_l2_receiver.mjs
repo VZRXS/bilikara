@@ -1,6 +1,6 @@
-// The continuous composited cast (L2) over the actual HTTP endpoint. Edits, a
-// pause that the receiver refuses and the song after this one stay in one
-// stream; a seek and another song by hand begin a new address. The receiver
+// The continuous composited cast (L2) over the actual HTTP endpoint. A pause
+// that the receiver refuses and the song after this one stay in one stream;
+// another pitch, a seek and another song by hand begin a new address. The receiver
 // only captures bytes; the outer test decodes them (video and audio) with
 // FFmpeg.
 import assert from 'node:assert/strict';
@@ -56,8 +56,13 @@ try{
   // Restart cuts the opening AAC even when it misses the 440 Hz sample window.
   const opening = (await f.client.api('/api/cast/report')).diagnostics.cast.output.composite_timing;
   assert.equal(opening.segments_finished,0,'the opening must be one uninterrupted segment before edits');
-  // A pitch edit is rendered live, without touching the receiver.
+  // Another pitch is heard at once under a new address, where the song is;
+  // what the receiver still holds of the old one would delay it.
   await f.remote.api('/api/player/key-shift',{key_shift:2});
+  const at=(await f.state()).cast.position;
+  const tuned=await waitFor(()=>f.uri!==uri&&f.uri,'the address of the new pitch');
+  s=await waitFor(async()=>{const s=await f.state();return s.cast.position>=at&&s;},'the song goes on where it was');
+  assert.ok(s.cast.position<at+4,`the song goes on where it was: ${at} -> ${s.cast.position}`);
   await delay(2000);
   // A receiver that refuses Pause is not asked for anything else: its stream
   // holds the picture (silence), and play continues from there.
@@ -67,7 +72,7 @@ try{
   await delay(2500);
   await f.command('play');await f.status('streaming');
   await delay(1500);
-  assert.equal(f.uri,uri);assert.equal(setActions(),sets,'edits and a pause keep the address');
+  assert.equal(f.uri,tuned);assert.equal(setActions(),sets+1,'a pause keeps the address');
   // A seek near the end, under a new address: the song ends, the 3 s card, then the next song. The
   // songs last 30 s: about 20 s of delays fit in before the first one would
   // end by itself, show a card of its own and be re-entered by this seek.
@@ -75,7 +80,7 @@ try{
   const open = await waitFor(() => savedPlayback()?.played.find(entry =>
     entry.item_id === first && entry.ended_at == null), 'outgoing playback was persisted');
   await f.command('seek-absolute',{target_seconds:27});
-  const sought=await waitFor(()=>f.uri!==uri&&f.uri,'the address of the seek');
+  const sought=await waitFor(()=>f.uri!==tuned&&f.uri,'the address of the seek');
   s=await f.state();
   assert.ok(s.cast.position>=27&&s.cast.position<28.5,`the Host is at the target: ${s.cast.position}`);
   const ended = await waitFor(() => {
@@ -114,27 +119,30 @@ try{
   assert.ok(savedPlayback()?.played.some(entry => entry.item_id === second && entry.ended_at != null));
   assert.equal((await f.state()).current_item.id, third, 'the card does not advance the queue twice');
   await delay(2500);
-  assert.equal(f.uri,chosen);assert.equal(setActions(),sets+2,'one address for the seek and one for Next');
+  assert.equal(f.uri,chosen);assert.equal(setActions(),sets+3,'one address each for the pitch, the seek and Next');
   const cast=(await f.client.api('/api/cast/report')).diagnostics.cast;
   const outputs=cast.recent_outputs.filter(o=>o.composite_timing);
   assert.deepEqual(outputs.at(-1).composite_timing,cast.output.composite_timing);
   assert.deepEqual(outputs.at(-1).composite_controls,cast.output.composite_controls);
-  const shows=outputs.slice(-3),total=name=>shows.reduce((sum,o)=>sum+o.composite_timing[name],0);
-  assert.deepEqual(shows.map(o=>o.composite_controls.map(c=>[c.kind,c.way])),
-    [[['pause','in_stream'],['resume','in_stream']],[['seek','new_address']],[['change','new_address']]]);
-  for(const control of shows.flatMap(o=>o.composite_controls)){
+  const shows=outputs.slice(-4),total=name=>shows.reduce((sum,o)=>sum+o.composite_timing[name],0);
+  assert.deepEqual(shows.map(o=>(o.composite_controls??[]).map(c=>[c.kind,c.way])),
+    [[],[['adjust','new_address'],['pause','in_stream'],['resume','in_stream']],[['seek','new_address']],[['change','new_address']]]);
+  for(const control of shows.flatMap(o=>o.composite_controls??[])){
     assert.deepEqual(Object.keys(control).sort(),['confirmed_ms','kind','receiver_lag_ms','way']);
     assert.equal(control.confirmed_ms!==null,control.way==='new_address');
   }
-  for(const {composite_timing:timing} of shows){
+  for(const [index,{composite_timing:timing}] of shows.entries()){
     assert.deepEqual(Object.keys(timing).sort(),['last_audio_gap_us','last_silence_fill_us','lead_ms','min_lead_ms',
       'segments_finished','silent_cuts','total_audio_gap_us','total_silence_fill_us']);
     assert.ok(timing.last_silence_fill_us>=0&&timing.total_silence_fill_us>=timing.last_silence_fill_us);
-    assert.ok(Object.values(timing).every(Number.isSafeInteger));
-    assert.ok(timing.min_lead_ms<=timing.lead_ms);
+    // The first address is left before its stream has built up a lead of which to know the least.
+    const {min_lead_ms:least,...counts}=timing;
+    assert.ok(Object.values(counts).every(Number.isSafeInteger));
+    assert.ok(index===0&&least===null||Number.isSafeInteger(least)&&least<=timing.lead_ms,`${index}: ${JSON.stringify(timing)}`);
     assert.equal(timing.last_audio_gap_us,0);
     assert.equal(timing.total_audio_gap_us,0);
   }
+  assert.deepEqual([shows[0].composite_timing.segments_finished,shows[0].composite_timing.silent_cuts],[1,0],'the opening is one uninterrupted segment');
   assert.ok(total('silent_cuts')>=3&&total('segments_finished')>=6);
   assert.equal(f.actions.filter(a=>a==='Pause').length,1);
   assert.ok(!f.actions.includes('Seek'),'a live stream is never sought');
@@ -155,7 +163,7 @@ try{
   const {headers}=await transfer(f.uri,{method:'HEAD'});
   assert.equal(headers['accept-ranges'],'none','pure media uses the saved live delivery mode instead of the mode at connect time');
   assert.equal(s.cast_connection.output.target_room_id,connection);assert.equal(f.registrations,1);
-  for(const [name,address] of [['composited-opening',uri],['composited',sought],['composited-next',chosen]]){
+  for(const [name,address] of [['composited-opening',uri],['composited-tuned',tuned],['composited',sought],['composited-next',chosen]]){
     const show=await waitFor(()=>f.media.find(m=>m.uri===address),`complete ${name} capture`,30000);
     writeFileSync(path.join(process.env.BILIKARA_TEST_CAST_HOME,`${name}.ts`),show.bytes);
   }

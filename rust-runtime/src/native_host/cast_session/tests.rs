@@ -1864,18 +1864,28 @@ fn a_receivers_quality_and_insistence_are_kept_on_disk() {
     }
     command(json!({"command":"cast.set_device_frame_rate","device_key":key,"frame_rate":60}))
         .unwrap();
+    for lines in [json!(360), json!("720"), Value::Null] {
+        let body = json!({"command":"cast.set_device_height","device_key":key,"height":lines});
+        assert!(command(body).is_err());
+    }
+    command(json!({"command":"cast.set_device_height","device_key":key,"height":720})).unwrap();
     command(json!({"command":"cast.use_anyway","device_key":key})).unwrap();
     let kept = profiles::Profiles::load(&host.context.directory);
     let profile = kept.get(&key).unwrap();
     let chosen = Quality {
         bit_rate: 12_000,
         frame_rate: 60,
+        height: 720,
     };
     assert_eq!((profile.quality(), profile.anyway), (chosen, true));
     with_app(|app| {
         let cast = &mut app.native().cast;
         cast.selected = Some(key.clone());
         assert_eq!(cast.quality(), chosen);
+        // The screens between songs take the size of the song.
+        let picture = std::mem::replace(&mut cast.picture, Picture::Transitions);
+        assert_eq!(cast.quality().height, 1080);
+        cast.picture = picture;
         // What helps depends on what runs.
         cast.owns_playback = true;
         cast.connected = true;
@@ -1986,8 +1996,7 @@ fn an_automatic_picture_follows_the_test_and_this_machine() {
             row["automatic"].clone(),
         )
     };
-    let automatic =
-        |bit_rate: bool, frame_rate: bool| json!({"bit_rate":bit_rate,"frame_rate":frame_rate});
+    let automatic = |bit_rate: bool, frame_rate: bool| json!({"bit_rate":bit_rate,"frame_rate":frame_rate,"height":true});
     assert_eq!(rates(), (json!(8_000), json!(30), automatic(true, true)));
     command(json!({"command":"cast.set_device_frame_rate","device_key":key,"frame_rate":60}));
     assert_eq!(rates(), (json!(12_000), json!(60), automatic(true, false)));
@@ -2139,12 +2148,16 @@ fn a_picture_between_songs_is_kept_beside_what_older_versions_read() {
         state.profiles.change("tv", now, |profile| {
             profile.tested = Some(profiles::Tested::new(&evidence, "tv".into(), now));
         });
-        state.passes().map(|p| (p.one_size, p.notices))
+        state.passes().map(|p| (p.screens, p.notices))
     };
     for (seen, between, composited) in [
-        (None, Some((false, false)), None),
-        (Some(false), Some((true, false)), None),
-        (Some(true), Some((false, false)), Some((true, true))),
+        (None, Some((Screens::Song, false)), None),
+        (Some(false), Some((Screens::Fixed, false)), None),
+        (
+            Some(true),
+            Some((Screens::Song, false)),
+            Some((Screens::AsHigh, true)),
+        ),
     ] {
         assert_eq!(passes(Picture::Transitions, seen), between, "{seen:?}");
         assert_eq!(passes(Picture::Composited, seen), composited, "{seen:?}");

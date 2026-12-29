@@ -406,14 +406,11 @@ fn run(
     cancel: CancellationToken,
     answers: mpsc::Receiver<AnswerEnvelope>,
 ) {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .max_blocking_threads(2)
-        .enable_all()
-        .build();
+    let runtime = worker::session_runtime();
     let mut handed_off = false;
     match runtime {
-        Ok(runtime) => runtime.block_on(async {
+        Ok(runtime) => {
+            runtime.block_on(async {
             let watcher_context = context.clone();
             let watcher_cancel = cancel.clone();
             let watch = tokio::spawn(async move {
@@ -437,7 +434,9 @@ fn run(
             }
             cancel.cancel();
             let _ = watch.await;
-        }),
+            });
+            runtime.shutdown_timeout(worker::ABANDONED);
+        }
         Err(_) => trace.finish(true),
     }
     update(generation, |s| {

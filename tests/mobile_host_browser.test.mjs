@@ -551,8 +551,8 @@ test('casting from an iPhone can dim the screen: two idle minutes, one tap back,
   assert.equal(await page.evaluate(()=>localStorage.getItem('bilikara.cast.dim')),'on');
   for(const [language,width] of [['zh',360],['en',320],['ja',320]]){
     await page.setViewportSize({width,height:740});await page.evaluate(language=>setLanguage(language),language);
-    const row=await page.locator('#cast-dim-settings').evaluate(n=>{const r=n.getBoundingClientRect(),s=n.querySelector('.cache-preview-switch').getBoundingClientRect(),h=n.querySelector('button').getBoundingClientRect();
-      return {inside:r.left>=0&&r.right<=innerWidth+.5,fits:n.scrollWidth<=n.clientWidth+1,line:Math.abs((s.top+s.bottom)/2-(h.top+h.bottom)/2)<2,text:n.querySelector('span').textContent};});
+    const row=await page.locator('#cast-dim-settings').evaluate(n=>{const r=n.getBoundingClientRect(),s=n.querySelector('.cache-preview-switch').getBoundingClientRect(),h=n.querySelector('button').getBoundingClientRect(),words=document.createRange();words.selectNodeContents(n.querySelector('span'));const text=words.getBoundingClientRect();
+      return {inside:r.left>=0&&r.right<=innerWidth+.5,fits:n.scrollWidth<=n.clientWidth+1,line:Math.abs((s.top+s.bottom)/2-(text.top+text.bottom)/2)<2&&Math.abs((h.top+h.bottom)/2-text.bottom+7)<3,text:n.querySelector('span').textContent};});
     assert.deepEqual([row.inside,row.fits,row.line],[true,true,true],JSON.stringify(row));
   }
   await label.scrollIntoViewIfNeeded();await screenshot(page,'ios-cast-dim-option');
@@ -849,9 +849,10 @@ for (const platform of ['desktop', 'android', 'ios']) test(`${platform} display 
       assert.ok((await list.textContent()).trim().length > 0);
       assert.equal(await outlined(), info?.displays?.[0]?.id === 'mirror', expected);
       if (expected === 'no_targets') assert.match(await list.textContent(), /extended mode, not mirrored, then detect again/, 'both steps are named');
-      // Without a screen the row says so and offers to look again in the switch's place; there is nothing to choose.
+      // Without a screen the row says so and offers to look again before the switch, which cannot be used; there is nothing to choose.
       assert.deepEqual(await page.evaluate(() => ['presentation-output-button', 'presentation-detect-button', 'presentation-choose-button', 'presentation-output-choices']
-        .map(id => document.getElementById(id).hidden)), [true, false, true, true], expected);
+        .map(id => document.getElementById(id).hidden)), [false, false, true, true], expected);
+      assert.equal(await page.locator('#presentation-output-button').isDisabled(), true, expected);
       assert.equal(await page.locator('#presentation-detect-button').isDisabled(), busy, expected);
       assert.equal(await page.locator('#presentation-output-status').textContent(), await page.evaluate(expected =>
         t(expected === 'no_targets' ? 'display.presentationNoExternalDisplay' : `display.discovery.${expected}`), expected), expected);
@@ -900,6 +901,14 @@ for (const platform of ['desktop', 'android', 'ios']) test(`${platform} display 
       assert.ok(shapes[0].right < shapes[1].left && shapes[0].height === shapes[1].height && shapes[1].height >= 44, JSON.stringify(shapes));
     }
   });
+for (const platform of ['desktop', 'android', 'ios']) test(`${platform} offers no fullscreen while a TV plays the song`, {skip:unavailable,timeout:60000}, async t => {
+  const {page} = await open(t, platform), button = page.locator('#player-fullscreen-button');
+  const target = value => page.evaluate(value => { fetchState = async () => {}; state.eventSource?.close();
+    state.data.media_output = {...state.data.media_output, target: value}; renderPlayerFullscreenButton(); }, value);
+  await target('local'); assert.equal(await button.isVisible(), true);
+  await target('cast'); assert.equal(await button.isVisible(), false, 'there is no picture here to enlarge');
+  await target('local'); assert.equal(await button.isVisible(), true);
+});
 async function screenshot(page,name) {
   if (!process.env.BILIKARA_MOBILE_UI_EVIDENCE) return;
   mkdirSync(process.env.BILIKARA_MOBILE_UI_EVIDENCE,{recursive:true});
@@ -2154,6 +2163,7 @@ test('Selected phone Request tab stays fully visible when labels or viewport dim
   // An edge fades only where it cuts a tab, not for the few pixels of padding behind the last one.
   const ends = async width => {
     await page.setViewportSize({width, height: 740});
+    await measure(); // The page first brings the selected tab back into view.
     const both = [];
     for (const left of [0, 9999]) {
       await strip.evaluate((node, left) => {node.scrollLeft = left;}, left);

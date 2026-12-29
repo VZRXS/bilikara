@@ -8,13 +8,24 @@
 use super::*;
 use crate::{cast_compositor::telemetry::Passed, experimental_libav::copied::CopiedFacts};
 
+/// The size of the screens around a song.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Screens {
+    /// One size, and only songs of that size pass: the receiver lost the
+    /// picture when it changed.
+    Fixed,
+    /// The song's width if it is as high as the usual screen, like the many
+    /// songs of 1906x1080. Every other song is composed: what is drawn over a
+    /// small one would be as coarse as the song.
+    AsHigh,
+    /// The song's, and a song of any size passes.
+    Song,
+}
+
 /// Which songs pass and when they are composed all the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Passes {
-    /// The screens keep one size, and only songs of that size pass. The
-    /// receiver lost the picture when it changed, or the stream has to be able
-    /// to go over to composed pictures at any time.
-    pub one_size: bool,
+    pub screens: Screens,
     /// Requests and feedback are drawn over the song.
     pub notices: bool,
     /// Composed pictures may need the level of 60 a second.
@@ -32,7 +43,7 @@ impl Passes {
             && song.rotation == 0
             && matches!(song.profile, 66 | 77 | 100)
             && song.level <= if self.fast { 42 } else { 41 };
-        if self.one_size && !same_size {
+        if self.screens != Screens::Song && !same_size {
             Err("size")
         } else if self.notices && !like_ours {
             Err("format")
@@ -44,8 +55,13 @@ impl Passes {
 
 /// A receiver need not scale the screens around an ordinary wide song. Every
 /// other shape gets the usual ones.
-pub(super) fn screen_size(song: (u32, u32), usual: (u32, u32)) -> (u32, u32) {
+pub(super) fn screen_size(screens: Screens, song: (u32, u32), usual: (u32, u32)) -> (u32, u32) {
     let (width, height) = song;
+    match screens {
+        Screens::Fixed => return usual,
+        Screens::AsHigh if height != usual.1 => return usual,
+        Screens::AsHigh | Screens::Song => {}
+    }
     let wide = (width * 9).abs_diff(height * 16) <= height;
     let even = width.is_multiple_of(2) && height.is_multiple_of(2);
     if wide && even && width >= 640 && width <= usual.0 && height <= usual.1 {
@@ -629,23 +645,29 @@ mod tests {
             rotation: 90,
             ..wide
         };
-        let passes = |one_size, notices| Passes {
-            one_size,
+        let passes = |screens, notices| Passes {
+            screens,
             notices,
             fast: false,
         };
         let (size, format) = (Err("size"), Err("format"));
         for (rule, admitted) in [
-            (passes(false, false), [Ok(()); 4]),
-            (passes(true, false), [Ok(()), size, Ok(()), Ok(())]),
-            (passes(true, true), [Ok(()), size, format, format]),
+            (passes(Screens::Song, false), [Ok(()); 4]),
+            (
+                passes(Screens::Fixed, false),
+                [Ok(()), size, Ok(()), Ok(())],
+            ),
+            (
+                passes(Screens::AsHigh, true),
+                [Ok(()), size, format, format],
+            ),
         ] {
             let found = [wide, small, fast, turned].map(|song| rule.admits(&song, screen));
             assert_eq!(found, admitted, "{rule:?}");
         }
         let faster = Passes {
             fast: true,
-            ..passes(true, true)
+            ..passes(Screens::AsHigh, true)
         };
         assert_eq!(faster.admits(&fast, screen), Ok(()));
     }
@@ -660,7 +682,8 @@ mod tests {
             (854, 480),
             (640, 360),
         ] {
-            assert_eq!(screen_size(size, usual), size, "{size:?}");
+            assert_eq!(screen_size(Screens::Song, size, usual), size, "{size:?}");
+            assert_eq!(screen_size(Screens::Fixed, size, usual), usual, "{size:?}");
         }
         // Upright, square, old, odd, tiny or larger than the encoder's.
         for size in [
@@ -671,7 +694,21 @@ mod tests {
             (426, 240),
             (3840, 2160),
         ] {
-            assert_eq!(screen_size(size, usual), usual, "{size:?}");
+            for screens in [Screens::Fixed, Screens::AsHigh, Screens::Song] {
+                assert_eq!(screen_size(screens, size, usual), usual, "{size:?}");
+            }
+        }
+        // Under a picture that something may be drawn over at any time, only the
+        // width gives way.
+        for (size, taken) in [
+            ((1906, 1080), true),
+            ((1920, 1080), true),
+            ((1440, 1080), false),
+            ((1280, 720), false),
+            ((854, 480), false),
+        ] {
+            let screen = screen_size(Screens::AsHigh, size, usual);
+            assert_eq!(screen, if taken { size } else { usual }, "{size:?}");
         }
     }
 }

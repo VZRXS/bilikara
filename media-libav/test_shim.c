@@ -497,7 +497,8 @@ static void l2_blur_tests(void) {
 }
 
 /* A short MP4 of distinct pictures at 30 fps, written beside the program. */
-static void l2_test_movie(const char *path, int width, int height, int count, int full) {
+/* short_by: 1/30000 s that its last picture lacks. */
+static void l2_test_movie(const char *path, int width, int height, int count, int full, int short_by) {
     AVFormatContext *out = NULL;
     AVStream *stream;
     TestBits bits = {.data = av_mallocz(256)};
@@ -514,6 +515,7 @@ static void l2_test_movie(const char *path, int width, int height, int count, in
         f->pts = n; f->color_range = full ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
         AVPacket *p = test_encode(100u << 8 | 40, (uint32_t)n, f);
         av_packet_rescale_ts(p, (AVRational){1, 30}, stream->time_base);
+        if (n == count - 1) p->duration = 1000 - short_by;
         assert(av_write_frame(out, p) >= 0);
         av_packet_free(&p); av_frame_free(&f);
     }
@@ -548,7 +550,7 @@ static void l2_gpu_tests(void) {
     for (unsigned n = 0; n < sizeof(same) / sizeof(same[0]); ++n) for (uint32_t level = 0; level <= BM_L2_LEVEL_CPU_SOFTWARE; ++level) {
         const int hardware = level == BM_L2_LEVEL_GPU_FULL || level == BM_L2_LEVEL_GPU_READBACK;
         const int textures = level == BM_L2_LEVEL_GPU_FULL || level == BM_L2_LEVEL_GPU_UPLOAD;
-        if (!level) l2_test_movie(path, same[n].width, same[n].height, 40, same[n].full);
+        if (!level) l2_test_movie(path, same[n].width, same[n].height, 40, same[n].full, 0);
         q.l1.live.video.fd = l2_test_open(path);
         q.l1.live.start_us = same[n].start_us; q.fps_num = same[n].fps;
         q.width = same[n].out_width; q.height = same[n].out_height; q.overlay = same[n].overlay ? l2_test_overlay : NULL;
@@ -612,10 +614,25 @@ static void l2_gpu_tests(void) {
     }
     av_free(reference.bytes);
 
+    /* A song that seems a little faster than the output keeps every picture, and
+     * one of twice the rate every other one. The last has none after it to replace it. */
+    l2_test_movie(path, 64, 48, 40, 0, 20);
+    q.l1.live.video.fd = l2_test_open(path);
+    q.l1.live.start_us = 0; q.width = 64; q.height = 48; q.overlay = NULL; q.level = 0;
+    for (uint32_t fps = 30; fps >= 15; fps -= 15) {
+        test_l2 = (TestL2){.encoders = every, .gpu = 1};
+        q.fps_num = fps;
+        L2Run run = l2_run(&q);
+        assert(!run.status && !run.error && run.result.source_fps_milli > 30000 && run.result.source_fps_milli < 30100);
+        assert(run.packets == (fps == 30 ? 40 : 20) && run.result.planned_drops == (fps == 30 ? 0u : 19u));
+        av_free(run.bytes);
+    }
+    close(q.l1.live.video.fd);
+
     /* Without one of its parts a level does not start. It names the part, has
      * delivered nothing, and nothing of it stays allocated. */
     enum { FULL = BM_L2_LEVEL_GPU_FULL, READBACK, UPLOAD, COMPOSE, HARDWARE, SOFTWARE };
-    l2_test_movie(path, 64, 48, 40, 0);
+    l2_test_movie(path, 64, 48, 40, 0, 0);
     q.l1.live.start_us = 0; q.fps_num = 30; q.width = 98; q.height = 54; q.overlay = l2_test_overlay;
     q.l1.live.video.fd = l2_test_open(path);
     test_l2 = (TestL2){.encoders = every, .gpu = 1};
