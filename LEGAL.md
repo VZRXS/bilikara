@@ -31,6 +31,8 @@ This project is not affiliated with, endorsed by, sponsored by, or officially as
 
 If you use this project with Bilibili links, Bilibili video IDs, embedded players, APIs, cookies, account login data, or downloaded/cacheable media, you are solely responsible for complying with Bilibili's terms, rules, and applicable laws.
 
+bilikara refuses the content that Bilibili marks as licensed (series, films, documentaries and shows), as a course, for an uploader's supporters only, or as sold. It does so even if that content is free at the moment or the signed-in account has paid for it. Videos without such a mark are not reviewed: a missing refusal is no statement about their rights.
+
 This project does not grant permission to bypass access controls, technical restrictions, account restrictions, regional restrictions, paid-content restrictions, anti-abuse systems, or any other platform restrictions.
 
 ## 4. Third-Party Download and Processing Tools
@@ -51,7 +53,7 @@ Relevant references:
 
 ## 5. Local Cache and Downloaded Media
 
-This project may temporarily cache media files locally for playback purposes.
+This project may temporarily cache media files locally for playback purposes. The cache holds a few songs around the current one. It is emptied when the software ends; what a phone could not remove because the system ended the app is removed at the next start.
 
 Cached or downloaded media files are not part of this project's licensed source code. The rights to such media remain with their respective copyright holders and platforms.
 
@@ -115,4 +117,4 @@ If you redistribute this project, publish binary releases, provide installation 
 
 ## 12. Contact
 
-If you believe this project contains content, code, or documentation that infringes your rights, please contact the project maintainer or open an issue in the repository with sufficient details for review.
+If you believe that this project, or an entry of its shared song catalog, infringes your rights, please open a [content removal request](https://github.com/VZRXS/bilikara/issues/new?template=content-removal.yml) with sufficient details for review. The catalog holds links and descriptions of videos, never the videos themselves. Requests are public: do not include identity documents or private contact data.

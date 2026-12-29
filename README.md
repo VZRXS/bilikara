@@ -62,7 +62,7 @@
 
 <table><tr>
   <td width="65%" align="center" valign="top"><img src="images/cast_up_next.png" alt="电视上的切歌画面：下一首、后续点歌列表与倒计时" width="100%"><br><sub>切歌时的电视画面</sub></td>
-  <td width="35%" align="center" valign="top"><img src="images/cast_devices.png" alt="投屏设备窗口：设备列表与所选电视的选项" width="100%"><br><sub>投屏设备 → 设备列表</sub></td>
+  <td width="35%" align="center" valign="top"><img src="images/cast_devices.png" alt="管理设备窗口：设备列表与所选电视的选项" width="100%"><br><sub>投屏设备 → 管理设备</sub></td>
 </tr></table>
 
 ## 全屏与双屏播放
@@ -100,6 +100,7 @@
 
 - [BBDown](https://github.com/nilaoda/BBDown)
 - [FFmpeg](https://github.com/FFmpeg/FFmpeg)
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp)
 
 ## License 与使用边界
 
@@ -107,8 +108,12 @@
 
 `bilikara` 是用于本地 / 局域网卡拉 OK 点歌与播放管理的工具，不是 B 站下载器，也不应被作为视频、音频或其他平台内容的下载、保存、分发工具使用。
 
-本地缓存仅服务于当前播放流程。电脑版退出时会自动清理已缓存内容，手机版可在「我的」中手动清理；缓存媒体不属于本项目授权范围，相关权利仍归原权利人或对应平台所有。
+本地缓存仅服务于当前播放流程。软件退出时会自动清理已缓存内容；手机 App 被系统直接结束时来不及清理的部分，会在下次打开时清理，也可以在「我的」中手动清理。缓存媒体不属于本项目授权范围，相关权利仍归原权利人或对应平台所有。
+
+`bilikara` 不支持 Bilibili 的番剧、影视、课程等正版内容，以及充电专属和付费视频，免费或已付费的也不支持。
 
 使用者应自行确保使用场景符合相关法律法规、平台规则、版权要求，以及公开播放 / 商业使用所需的许可。请勿将本项目用于未经授权的下载、缓存、传播、公开播放、商业放映、规避访问限制、批量抓取或其他可能侵犯第三方权益或违反平台规则的用途。
+
+如需移除共享曲库或本项目中涉及你权利的内容，请[提交移除请求](https://github.com/VZRXS/bilikara/issues/new?template=content-removal.yml)。
 
 更完整的法律边界、第三方工具说明和责任说明请阅读 [LEGAL.md](LEGAL.md) 和 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。软件内也可以在「设置 → 高级与系统维护 → 开源许可」中查看各组件的许可证。

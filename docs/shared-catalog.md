@@ -6,6 +6,12 @@ Host. Python `shared_catalog.py` only transports configuration, validates native
 results and keeps the public entry signatures. The service uses the HTTP client and
 bounded append scheduling of `cloudflare_service`.
 
+## Removal
+
+The catalog lists karaoke videos only. A video that Bilibili refuses to show (`-404`) is deleted
+when somebody requests it. Rights holders ask through the form
+`.github/ISSUE_TEMPLATE/content-removal.yml`; an administrator deletes the entries.
+
 ## Providers and access
 
 Cloudflare/D1 is primary for search, name/artist browse and category pages. A valid
