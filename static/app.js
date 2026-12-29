@@ -21465,6 +21465,9 @@ function openConfirm(intent) {
     ...intent,
     focusElement: intent?.focusElement || document.activeElement,
   };
+  // A new question is always drawn, also over an equal one that still waits:
+  // the busy button of that one belongs to its own request.
+  state.confirmPopoverRenderSignature = "";
   renderConfirmPopover();
   resumeBackupBannerTimer();
   // The popover is the last element of the page. Start on its safe control: the

@@ -602,6 +602,44 @@ test('a late answer leaves the question asked since alone', {skip, timeout: 6000
   assert.equal(seen.sent, 1, 'one press sends one request');
 });
 
+// Request and Queue next are two buttons: both can wait at once, and both are told
+// that the song is there already. The second question is worded like the first one.
+for (const engine of [chromium, webkit]) for (const platform of ['desktop', 'android']) {
+  test(`${engine.name()} ${platform} an equal question that replaces a confirmed one can be answered`, {skip, timeout: 60000}, async t => {
+    const {page} = await open(t, engine, platform);
+    for (const language of ['zh', 'en', 'ja']) {
+      const seen = await page.evaluate(async language => {
+        state.eventSource?.close(); fetchState = async () => {}; pollHostState = async () => {}; render = () => {};
+        setLanguage(language);
+        const wait = () => new Promise(next => setTimeout(next, 50)), ok = elements.confirmOk, sent = [];
+        submitAddRequest = (url, position, options) => new Promise((accept, refuse) => sent.push({position, repeat: Boolean(options.allowRepeat), accept, refuse}));
+        validatedRequesterNameForAdd = () => 'Alice';
+        const duplicate = () => Object.assign(new Error('duplicate'), {code: 'duplicate_session_request', payload: {active_item: {display_title: 'Song', requester_name: 'Alice'}}});
+        const look = () => ({label: ok.textContent, disabled: ok.disabled, busy: ok.getAttribute('aria-busy'), position: state.confirmIntent?.position ?? null});
+        elements.urlInput.value = 'https://www.bilibili.com/video/BV1xx411c7mD';
+        handleAdd('tail'); handleAdd('next');
+        sent[0].refuse(duplicate()); await wait(); const first = look();
+        ok.click(); await wait(); const waiting = look();
+        sent[1].refuse(duplicate()); await wait(); const second = look();
+        sent[2].accept(true); await wait(); const answered = look();
+        ok.click(); await wait();
+        const requests = sent.map(({position, repeat}) => [position, repeat]);
+        sent[3]?.accept(true); await wait();
+        const closed = !state.confirmIntent; closeConfirm();
+        return {action: t('request.duplicateAction'), first, waiting, second, answered, requests, closed};
+      }, language);
+      const ready = position => ({label: seen.action, disabled: false, busy: null, position});
+      assert.deepEqual(seen.first, ready('tail'), language);
+      assert.deepEqual([seen.waiting.disabled, seen.waiting.busy], [true, 'true'], language);
+      assert.notEqual(seen.waiting.label, seen.action);
+      assert.deepEqual(seen.second, ready('next'), `${language}: the new question starts with its own button`);
+      assert.deepEqual(seen.answered, ready('next'), `${language}: the earlier reply leaves it alone`);
+      assert.deepEqual(seen.requests, [['tail', false], ['next', false], ['tail', true], ['next', true]]);
+      assert.equal(seen.closed, true);
+    }
+  });
+}
+
 test('a request that finishes late leaves a newly drawn song alone', {skip, timeout: 60000}, async t => {
   const {page} = await open(t, chromium, 'desktop', {history: true});
   const seen = await page.evaluate(async () => {
