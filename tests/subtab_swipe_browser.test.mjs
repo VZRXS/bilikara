@@ -762,7 +762,7 @@ for (const client of ['host', 'remote']) test(`in the dialogs of the ${client} a
   }
   await page.evaluate(() => { fetchState = async () => {}; state.eventSource?.close(); });
   // From the middle of `from`: what the finger does, and which tab is chosen then.
-  const drag = (row, from, dx, {hold = false} = {}) => page.evaluate(({row, from, dx, hold}) => {
+  const drag = (row, from, dx, {hold = false, track = []} = {}) => page.evaluate(({row, from, dx, hold, track}) => {
     const target = [...document.querySelectorAll(from)].find(n => n.getClientRects().length), box = target.getBoundingClientRect();
     const x = box.x + box.width / 2, y = box.y + Math.min(20, box.height / 2);
     const emit = (type, x, y) => {
@@ -770,12 +770,13 @@ for (const client of ['host', 'remote']) test(`in the dialogs of the ${client} a
       Object.defineProperties(event, {touches: {value: type === 'touchend' ? [] : touch}, changedTouches: {value: touch}});
       target.dispatchEvent(event);
     };
+    const parts = track.map(selector => target.querySelector(selector)), left = parts.map(node => node.getBoundingClientRect().left);
     emit('touchstart', x, y); emit('touchmove', x + dx / 4, y + 1); emit('touchmove', x + dx, y + 2);
-    const held = getComputedStyle(document.querySelector(from)).transform;
+    const held = parts.map((node, i) => node.getBoundingClientRect().left - left[i]);
     if (!hold) emit('touchend', x + dx, y + 2);
     const tabs = [...document.querySelectorAll(`${row} button`)].filter(n => n.getClientRects().length);
     return {held, chosen: tabs.findIndex(tab => tab.getAttribute('aria-selected') === 'true')};
-  }, {row, from, dx, hold});
+  }, {row, from, dx, hold, track});
   const settled = () => page.waitForFunction(() => document.getAnimations().every(a => a.playState !== 'running' || a.effect.getTiming().iterations === Infinity));
 
   // Rating: the song that plays and the one before it.
@@ -788,8 +789,11 @@ for (const client of ['host', 'remote']) test(`in the dialogs of the ${client} a
   await settled();
   const content = '.rating-modal [data-rating-content]';
   assert.equal((await drag('.rating-tabs', content, 0)).chosen, 1);
-  const back = await drag('.rating-tabs', content, 120);
-  assert.notEqual(back.held, 'none', 'the content gives way to the finger');
+  const back = await drag('.rating-tabs', content, 120, {track: ['.rating-cover', '.rating-song-title', '.rating-stars', '.song-detail-cover']});
+  const [cover, title, stars, coverBox] = back.held;
+  assert.ok(cover > 0 && title === cover, 'the cover and title move with the finger');
+  assert.equal(stars, 0, 'a drag must not displace the stars');
+  assert.equal(coverBox, cover, 'the clipping frame travels with the artwork');
   assert.equal(back.chosen, 0);
   await settled();
   assert.equal((await drag('.rating-tabs', content, 120)).chosen, 0, 'there is nothing before the first tab');

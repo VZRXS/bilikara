@@ -167,6 +167,7 @@ async function until(fn, label, timeout=5000) {const deadline=performance.now()+
    await page.locator("#open-rating-button").click();
    await page.locator('.rating-modal:not(.closing) [data-rating-tab="previous"]').click();
    await page.locator('.rating-modal:not(.closing) [data-rating-score="3"]').click();
+   assert.equal(await page.locator('.rating-modal:not(.closing) [data-rating-score="3"]').getAttribute('aria-pressed'),'true',role+' selected 3 before submitting');
    const before=(await stats()).calls.filter(c=>c.path==="/rate-song").length;
    const button=await page.locator('.rating-modal:not(.closing) .rating-actions [data-rating-submit]').elementHandle();
    await button.click();assert.equal(await button.getAttribute("aria-busy"),"true");

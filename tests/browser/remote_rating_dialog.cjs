@@ -96,7 +96,12 @@ module.exports = async function checkRatingDialog(page, item, notes, { role = 'r
   assert.equal(await modal.isVisible(),true,'A status update must not dismiss the dialog');
   assert.equal(await submit.isDisabled(),true);
   assert.equal(await modal.locator('[data-rating-score="2"]').getAttribute('aria-pressed'),'true','Read-only state shows the actual sent score');
+  await status('failed',2);
+  assert.equal(await submit.isDisabled(),false);
+  assert.equal(await modal.locator('[data-rating-score="4"]').getAttribute('aria-pressed'),'true','A delayed failed attempt leaves the new choice ready to retry');
+  await status('sending',2);
   await status('accepted',2);assert.equal(await submit.isDisabled(),true);
+  assert.equal(await modal.locator('[data-rating-score="2"]').getAttribute('aria-pressed'),'true','Only the accepted score is shown after success');
   await status('failed',2);assert.equal(await submit.isDisabled(),false);
   // An ineligible previous song remains viewable; submission is disabled.
   await modal.locator('[data-rating-tab="previous"]').click();assert.equal(await submit.isDisabled(),true);
@@ -111,6 +116,7 @@ module.exports = async function checkRatingDialog(page, item, notes, { role = 'r
   while(!release)await new Promise(r=>setTimeout(r,10));
   hold=false;release();release=null;
   await page.waitForFunction(()=>state.ratingPendingKeys.size===0);
+  assert.equal(await page.evaluate(()=>(elements.toastMessage || elements.appToast).textContent),'Fixture rating failed');
   assert.equal(await modal.isVisible(),true);assert.equal(await submit.isDisabled(),false);
   assert.equal(await submit.getAttribute('aria-busy'),null);await close();fail=false;
   // No current song, no eligible previous song, and no rating capability

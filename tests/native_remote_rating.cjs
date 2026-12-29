@@ -110,6 +110,15 @@ const vm = require('node:vm');
   Object.assign(prompt,{ratingPromptScore:2,ratingPromptScoreDirty:true});
   dialog.refreshOpenRatingPrompt(current);
   assert.equal(prompt.ratingPromptScore,2,'Unrelated snapshots keep the unsaved score');
+  // The previous attempt can still be on its way through polling or SSE
+  // when the user has already seen the HTTP failure and picked another score.
+  for (const status of ['sending','failed','sending','accepted']) {
+    prompt.data.song_ratings=[{play_id:'played',session_user_name:'Alice',status,score:4}];
+    dialog.refreshOpenRatingPrompt(current);
+    assert.equal(prompt.ratingPromptScore,2,status+' keeps the new choice separate from the sent score');
+    assert.equal(prompt.ratingPromptScoreDirty,true);
+    assert.equal(dialog.isItemRateable(current),status==='failed');
+  }
   singer='Bob';
   dialog.refreshOpenRatingPrompt(current);
   assert.equal(prompt.ratingPromptScore,5,'Another singer starts without the unsaved score');

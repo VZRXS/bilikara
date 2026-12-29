@@ -182,8 +182,8 @@
   }
   const visibleRows = () => new Set([...document.querySelectorAll(ROWS)].filter(row => row.getClientRects().length));
   /** Content that comes in from the side of the chosen tab. */
-  function enter(node, direction) {
-    return node.animate([{transform: `translateX(${direction * 24}px)`, opacity: 0}, {transform: "none", opacity: 1}], timing);
+  function enter(node, direction, travel = 24) {
+    return node.animate([{transform: `translateX(${direction * travel}px)`, opacity: 0}, {transform: "none", opacity: 1}], timing);
   }
   function contentOf(row, tab) {
     const nodes = row.dataset.tabContent ? document.querySelectorAll(row.dataset.tabContent) : [document.getElementById(tab.getAttribute("aria-controls"))];
