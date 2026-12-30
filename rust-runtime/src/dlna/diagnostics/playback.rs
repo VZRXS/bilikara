@@ -49,6 +49,8 @@ pub(crate) struct SongSwitch {
 pub(super) struct PlaybackTrace {
     #[serde(skip_serializing_if = "Option::is_none")]
     handback_source: Option<HandbackSource>,
+    #[serde(flatten)]
+    pub unfinished: super::evidence::Unfinished,
     pub entered_by: EnteredBy,
     pub ended_by: Option<EndedBy>,
     pub playback_generation: Option<u64>,

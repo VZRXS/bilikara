@@ -531,6 +531,8 @@ mod stays_stopped;
 mod tail_start;
 #[path = "tests/tail_wait.rs"]
 mod tail_wait;
+#[path = "tests/without_length.rs"]
+mod without_length;
 
 const OTHER_APP: &str = "http://fixture.invalid/another-app";
 

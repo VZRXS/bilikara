@@ -11,7 +11,10 @@
 mod evidence;
 pub(crate) use evidence::RoomEvidence;
 use evidence::SessionEvidence;
-pub(crate) use evidence::{EndCheck, EndDurationSource, EndGrace, EndMechanism, TransportPoll};
+pub(crate) use evidence::{
+    ClockLost, EndCheck, EndDurationSource, EndGrace, EndMechanism, Overdue, TakenOver,
+    TransportPoll,
+};
 mod playback;
 pub(crate) use playback::{EndAttempt, EndedBy, EnteredBy, EofGap, HandbackSource, SongSwitch};
 mod history;

@@ -534,6 +534,39 @@ pub fn track_relation_with_alias(
     }
 }
 
+/// Whose media a receiver plays instead of ours, without saying which. An
+/// address of its own is often the screen it shows while nothing plays.
+pub fn other_track_place(source: &str, receiver: &str) -> Option<&'static str> {
+    let uri = String::from_utf8(reported_track(source)?).ok()?;
+    let host = |uri: &str| {
+        let (scheme, rest) = uri.split_once("://")?;
+        if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") {
+            return None;
+        }
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let authority = rest[..end].rsplit('@').next()?;
+        let name = match authority.strip_prefix('[') {
+            Some(v6) => v6.split(']').next()?,
+            None => authority.split(':').next()?,
+        };
+        (!name.is_empty()).then(|| name.to_ascii_lowercase())
+    };
+    let Some(name) = host(&uri) else {
+        return Some("no_web_address");
+    };
+    if host(receiver).is_some_and(|own| own == name) {
+        return Some("receiver");
+    }
+    Some(match name.parse::<std::net::IpAddr>() {
+        Ok(ip) if ip.is_loopback() => "receiver",
+        Ok(std::net::IpAddr::V4(ip)) if ip.is_private() || ip.is_link_local() => "local_network",
+        Ok(std::net::IpAddr::V6(ip)) if ip.is_unique_local() || ip.is_unicast_link_local() => {
+            "local_network"
+        }
+        _ => "internet",
+    })
+}
+
 pub fn parse_position_info(source: &str) -> Result<PositionInfo, PolicyError> {
     let fields = response_fields(source, SoapAction::GetPositionInfo)?;
     let time = |key| {

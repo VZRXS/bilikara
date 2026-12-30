@@ -116,7 +116,7 @@ fn a_receiver_that_stops_after_waiting_at_the_end() {
 fn plays_out(mode: &str, l1: bool) -> Song {
     ends_soon(song(mode, l1), mode)
 }
-fn ends_soon(song: Song, mode: &str) -> Song {
+pub(super) fn ends_soon(song: Song, mode: &str) -> Song {
     if mode == "file" {
         song.play_until(3.0);
         return song;
