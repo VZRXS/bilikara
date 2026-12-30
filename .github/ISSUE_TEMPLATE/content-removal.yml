@@ -1,0 +1,32 @@
+name: 内容移除请求 / Content removal request
+description: 权利人请求移除共享曲库或本项目中的内容 / For rights holders
+title: "[内容移除] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        共享曲库只保存视频的链接和说明，不保存视频本身。移除后，视频仍在原平台上；如需删除视频，请联系原平台。
+        **此页面对所有人公开**，请勿填写身份证件、电话等个人信息。
+
+        The shared catalog holds links and descriptions, not the videos. **This page is public**: do not include identity documents or private contact data.
+  - type: textarea
+    id: content
+    attributes:
+      label: 需要移除的内容 / Content to remove
+      description: 每行一个 BV 号、视频链接，或本项目中的文件地址 / One BV number, video link or file of this project per line
+    validations:
+      required: true
+  - type: textarea
+    id: rights
+    attributes:
+      label: 权利说明 / Your rights
+      description: 你是哪些作品的权利人或代理人，以及可以公开核实的依据（例如官方主页） / Which works, as owner or agent, and where this can be checked publicly
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: 确认 / Confirmation
+      options:
+        - label: 以上内容属实，我有权提出此请求 / The above is true and I am entitled to make this request
+          required: true
