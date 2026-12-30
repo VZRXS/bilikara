@@ -617,7 +617,7 @@ for(const [platform,channel] of [['android',''],['ios',''],['ios','stable']])tes
     await go(page,'request');
     for(const language of ['zh','en','ja']){
       await page.evaluate(language=>setLanguage(language),language);
-      assert.equal(await page.evaluate(()=>[...document.querySelectorAll('#request-quick-panel > :not(#add-form, #catalog-upload-notice)')].filter(n=>n.getClientRects().length&&n.textContent.trim()).length),0,'no standing line below the request form');
+      assert.equal(await page.evaluate(()=>[...document.querySelectorAll('#request-quick-panel > :not(#add-form)')].filter(n=>n.getClientRects().length&&n.textContent.trim()).length),0,'no standing line below the request form');
     }
     for(const name of ['request','queue','users','my']){
       await go(page,name);

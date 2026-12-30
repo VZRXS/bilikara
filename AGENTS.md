@@ -165,9 +165,9 @@ commands. Read it before changing casting.
   receiver, and this machine's measured compositing speed), `cast-download-pacing.json`,
   `cast-early-switch.json` (devices with the early song change), `cast-session-ends.json` (typed,
   diagnostics only), `host-network.json` and
-  `catalog-upload.json` (Host upload preference and notice receipt). A missing upload file
-  defaults to on. An unreadable or malformed file turns uploads off. None is written before
-  native startup is Ready, a corrupt one never blocks startup, and the desktop import tool
+  `catalog-upload.json` (Host upload preference). A missing upload file
+  defaults to on, and no notice asks about it. An unreadable or malformed file turns uploads off.
+  None is written before native startup is Ready, a corrupt one never blocks startup, and the desktop import tool
   neither converts nor validates them. Versions without a new field refuse the whole
   `cast-devices.json`, and older ones are as strict with `cast-profiles.json`: the early song change
   therefore has a file of its own, replaced unless a later version saved it. No names or addresses in

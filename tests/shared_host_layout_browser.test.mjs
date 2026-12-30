@@ -132,7 +132,7 @@ test('Android semantic headings retain no visual track and tools keep their role
         assert.equal(await page.locator('.request-workspace-head').isVisible(), false,
           'Moving the heading and tabs must not leave an empty title row or separator');
         assert.equal(await page.locator('#request-quick-panel').evaluate(panel => [...panel.children]
-          .filter(node => !['add-form', 'request-session-user-notice', 'catalog-upload-notice' /* once, until it is answered */].includes(node.id) && node.getClientRects().length && node.compareDocumentPosition(document.getElementById('add-form')) & Node.DOCUMENT_POSITION_PRECEDING).length), 0,
+          .filter(node => !['add-form', 'request-session-user-notice'].includes(node.id) && node.getClientRects().length && node.compareDocumentPosition(document.getElementById('add-form')) & Node.DOCUMENT_POSITION_PRECEDING).length), 0,
           'No standing line follows the request form');
       }
     }

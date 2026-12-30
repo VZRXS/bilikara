@@ -2,14 +2,6 @@
    Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
    Copied, translated or ported code keeps this notice and NOTICE. */
 
-/* The one-time notice stands below the form that it is about, where the page is
-   empty: it lies over nothing. */
-.catalog-upload-notice { margin-top: 20px; padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--settings-group-bg); }
-.catalog-upload-notice[hidden] { display: none; }
-.catalog-upload-notice > p { margin: 0; }
-.catalog-upload-notice > .catalog-upload-notice-title { margin-bottom: 4px; font-size: var(--text-body); font-weight: 700; line-height: var(--text-body-line); }
-.catalog-upload-notice-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 14px; }
-
 /* Keep the name level with the switch across the full touch target. */
 .settings-switch-name[for="catalog-upload-toggle"] {
   align-self: stretch;

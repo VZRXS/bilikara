@@ -2,8 +2,8 @@
 // Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
 // Copied, translated or ported code keeps this notice and NOTICE.
 
-//! Device-local upload preference. Reading the catalog and adding songs do
-//! not depend on acknowledgement or delivery of an upload.
+//! Device-local upload preference, on until somebody turns it off in Settings.
+//! Reading the catalog and adding songs do not depend on the delivery of an upload.
 use super::*;
 use crate::app_state::native_session::NativeSession;
 use crate::native_host_storage::{publish_sidecar, regular_sidecar};
@@ -13,10 +13,8 @@ use std::io::{self, Read};
 const FILE: &str = "catalog-upload.json";
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct Settings {
     pub enabled: bool,
-    informed: bool,
 }
 
 // No native upload is permitted until the Host has loaded its preferences.
@@ -54,10 +52,7 @@ impl Upload {
         };
         match read() {
             Ok(settings) => Self::new(settings),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Self::new(Settings {
-                enabled: true,
-                informed: false,
-            }),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Self::new(Settings { enabled: true }),
             Err(_) => {
                 eprintln!("[catalog] cannot read upload settings, disabling contributions");
                 Self::default()
@@ -78,24 +73,16 @@ pub(super) fn route(
     method: &Method,
     body: &Value,
 ) -> Result<Value, ApiError> {
-    let mut next = session.upload.settings;
     match *method {
         Method::GET => {}
         Method::POST => {
-            let values = body
+            let enabled = body
                 .as_object()
-                .filter(|o| !o.is_empty())
-                .ok_or_else(|| ApiError::invalid("需要上传设置"))?;
-            for (key, value) in values {
-                match (key.as_str(), value.as_bool()) {
-                    ("enabled", Some(enabled)) => next.enabled = enabled,
-                    ("informed", Some(true)) => next.informed = true,
-                    _ => return Err(ApiError::invalid("上传设置无效")),
-                }
-            }
-            if next != session.upload.settings
-                || (session.upload.temporary && values.contains_key("enabled"))
-            {
+                .filter(|o| o.len() == 1)
+                .and_then(|o| o.get("enabled")?.as_bool())
+                .ok_or_else(|| ApiError::invalid("上传设置无效"))?;
+            let next = Settings { enabled };
+            if next != session.upload.settings || session.upload.temporary {
                 // Revoke in-flight work before disk I/O. An unsuccessful opt-in
                 // must never grant permission, even for the current run.
                 let disabling = session.upload.settings.enabled && !next.enabled;
@@ -109,10 +96,8 @@ pub(super) fn route(
                     &serde_json::to_vec(&next).expect("boolean settings"),
                 );
                 if disabling || saved.is_ok() {
-                    if next.enabled != session.upload.settings.enabled {
+                    if next != session.upload.settings {
                         session.upload = Upload::new(next);
-                    } else {
-                        session.upload.settings = next;
                     }
                     session.upload.temporary = saved.is_err();
                     session.revision += 1;
@@ -124,7 +109,7 @@ pub(super) fn route(
         }
         _ => return Err(ApiError::new(405, "method_not_allowed", "不支持此方法")),
     }
-    let mut response = json!(next);
+    let mut response = json!(session.upload.settings);
     if session.upload.temporary {
         response["temporary"] = json!(true);
     }
@@ -159,14 +144,11 @@ mod tests {
         assert!(!session.upload.permit.load(Ordering::Acquire));
         assert_eq!(
             route(&mut session, &directory, &Method::GET, &Value::Null).unwrap(),
-            json!({"enabled":false,"informed":false,"temporary":true})
+            json!({"enabled":false,"temporary":true})
         );
         assert!(Upload::load(&directory).settings.enabled);
         std::fs::remove_dir(blocked).unwrap();
-        assert_eq!(
-            post(&mut session, false).unwrap(),
-            json!({"enabled":false,"informed":false})
-        );
+        assert_eq!(post(&mut session, false).unwrap(), json!({"enabled":false}));
         assert!(!Upload::load(&directory).settings.enabled);
         std::fs::remove_dir_all(directory).unwrap();
     }
@@ -202,7 +184,7 @@ mod tests {
             };
             assert_eq!(
                 route(&host, &Method::GET, Value::Null).unwrap(),
-                json!({"enabled":true,"informed":false})
+                json!({"enabled":true})
             );
             for method in [Method::GET, Method::POST] {
                 assert_eq!(
@@ -212,8 +194,13 @@ mod tests {
                     403
                 );
             }
-            assert!(route(&host, &Method::POST, json!({"enabled":"false"})).is_err());
-            assert!(route(&host, &Method::POST, json!({"informed":false})).is_err());
+            for invalid in [
+                json!({}),
+                json!({"enabled":"false"}),
+                json!({"enabled":false,"other":true}),
+            ] {
+                assert!(route(&host, &Method::POST, invalid).is_err());
+            }
             contributor_key::settings(
                 &directory,
                 &Method::POST,
@@ -223,22 +210,17 @@ mod tests {
             let previous = catalog_append::completion(&directory);
             assert_ne!(previous.authorization, Default::default());
             assert_eq!(
-                route(
-                    &host,
-                    &Method::POST,
-                    json!({"enabled":false,"informed":true})
-                )
-                .unwrap(),
-                json!({"enabled":false,"informed":true})
+                route(&host, &Method::POST, json!({"enabled":false})).unwrap(),
+                json!({"enabled":false})
             );
             assert_eq!(
                 json!(catalog_upload::Upload::load(&directory).settings),
-                json!({"enabled":false,"informed":true})
+                json!({"enabled":false})
             );
             let disabled = catalog_append::permit();
             assert_eq!(
                 route(&host, &Method::POST, json!({"enabled":true})).unwrap(),
-                json!({"enabled":true,"informed":true})
+                json!({"enabled":true})
             );
             assert!(catalog_append::permit().load(Ordering::Acquire));
             for permit in [previous.permit.unwrap(), disabled] {

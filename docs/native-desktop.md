@@ -367,7 +367,7 @@ When a Bilibili song request succeeds, the native Host can immediately queue its
 metadata for the Catalog. Adding or refreshing an uploader or a favorite folder, also by itself
 after startup and login, can contribute all the new entries. A full queue or a failed delivery does not undo the local operation.
 
-The Host shows a one-time notice with the quick request and offers a default-on switch in Settings. Turning
+Uploads are on by default, without a question or a notice; the switch and what is sent stand in Settings. Turning
 uploads off cancels unsent song and source contributions and prevents automatic removal of
 missing videos (provider code -404). Requests already sent may finish. Turning uploads back
 on does not replay skipped work, including source pulls still in the queue. If new favorite
@@ -375,7 +375,7 @@ folders from the same uploader join a pending local-only batch after uploads res
 whole batch stays local. Catalog browsing, ratings, account sync and administrator actions
 are independent of the switch.
 
-The Host stores the switch and notice receipt in `catalog-upload.json` beside the unchanged
+The Host stores the switch in `catalog-upload.json` beside the unchanged
 checkpoint. A missing file means uploads are on. An unreadable or invalid file turns them
 off. If saving fails, turning uploads off still takes effect for this run. The Host warns
 that the next start will use the setting on disk. Turning uploads on requires a successful save.

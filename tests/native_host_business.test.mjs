@@ -308,12 +308,12 @@ test('upgrading an existing library keeps the upload preference out of its check
   const checkpoint = () => readFileSync(path.join(data, 'host-state.json'), 'utf8');
   let host = await start(directory);
   try {
-    assert.deepEqual(await host.api(endpoint), {enabled: true, informed: false});
+    assert.deepEqual(await host.api(endpoint), {enabled: true});
     await host.api('/api/session/startup-choice', {choice: 'continue'});
     const before = checkpoint();
     assert.equal(JSON.parse(before).schema_version, 3);
-    assert.doesNotMatch(before, /"(?:content|catalog_upload|informed)"\s*:/);
-    const off = {enabled: false, informed: true};
+    assert.doesNotMatch(before, /"(?:content|catalog_upload)"\s*:/);
+    const off = {enabled: false};
     await host.api(endpoint, off);
     assert.equal(checkpoint(), before);
     assert.deepEqual(JSON.parse(readFileSync(path.join(data, 'catalog-upload.json'))), off);
