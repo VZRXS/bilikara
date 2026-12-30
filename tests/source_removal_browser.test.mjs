@@ -758,12 +758,15 @@ test('mobile Host long press selects without moving its resident footer; swipe, 
   const bottomLayout=await sourceLayout(page,'320-page-footer');assert.equal(bottomLayout.page,'1');assert.equal(bottomLayout.items,6);
   await screenshot(page,'host-touch-320-page-footer');
   await exitSelection(footer);
+  // The hold is six times as long here: the new order has to arrive within it.
+  await page.evaluate(()=>{const real=window.setTimeout;window.usualTimers=()=>{window.setTimeout=real;};
+    window.setTimeout=(run,delay,...rest)=>real.call(window,run,delay===450?2700:delay,...rest);});
   p=await point();await start(p);await page.waitForTimeout(90);await edit(host,'uid',{action:'move',id:'44',before_id:'42'});
   // Consume the actual native browse revision before the hold deadline;
   // ordinary SSE completion reloads may be coalesced beyond that deadline.
   await page.evaluate(()=>loadFollowBrowse({keepQuery:true}));
   await page.waitForFunction(()=>state.followBrowseData.owners[0].uid==='44'&&!state.followBrowseLoading);
-  await page.waitForTimeout(500);await cancel();assert.equal(await footer.locator('.source-select-mode').getAttribute('aria-pressed'),'false','stale hold never selects a replacement order');
+  await page.waitForTimeout(2750);await cancel();await page.evaluate(()=>usualTimers());assert.equal(await footer.locator('.source-select-mode').getAttribute('aria-pressed'),'false','stale hold never selects a replacement order');
   p=await point();await start(p);await page.locator('[data-sources-mode="favorites"]').click();await page.waitForTimeout(500);await cancel();
   assert.equal(await page.locator('.source-select-mode[aria-pressed="true"]:visible').count(),0,'leaving the list retires the old hold');
   assert.equal(requests.mutations.length,0);await assertMedia(page);assert.deepEqual(errors,[]);assert.equal(requests.blocked,0);

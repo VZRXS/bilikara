@@ -10,7 +10,9 @@ const options={skip:process.platform!=='linux',timeout:90000};
 async function check(phone,binding){
   const admitted=await phone.send('ktv.authorization.check',binding);
   assert.ok(['connecting','completed','error'].includes(admitted.session.status));
-  return waitFor(async()=>{const view=await phone.send('ktv.status.get');return ['completed','error'].includes(view.session?.status)&&view;},'actual asynchronous receiver verification');
+  // The session has its result a moment before the room has its error.
+  return waitFor(async()=>{const view=await phone.send('ktv.status.get'),status=view.session?.status;
+    return (status==='completed'||status==='error'&&view.room.status!=='authorization_pending')&&view;},'actual asynchronous receiver verification');
 }
 
 const roomState=async server=>(await server.api('/api/state')).cast_connection;

@@ -98,7 +98,7 @@ for (const variant of ['morph','slide']) test(`real Remote first-use and ${varia
       // Read actual rendered frames around the click, without modifying UI.
       const observed=remote.evaluate(async()=>{
         const frames=[];let seen=false;
-        for(let i=0;i<100;i++) {
+        for(const until=performance.now()+10000;performance.now()<until&&frames.length<100;) {
           await new Promise(resolve=>requestAnimationFrame(resolve));
           const active=!!playbackSheetGesture?.active;
           if(active) {
@@ -148,7 +148,8 @@ for (const variant of ['morph','slide']) test(`real Remote first-use and ${varia
     await hintPage.goto(host.base+'/remote');
     await hintPage.locator('#remote-identity-modal').waitFor({state:'hidden'});
     await hintPage.locator('#playback-dock').tap();
-    await hintPage.waitForFunction(()=>document.querySelector('.playback-restart-popover').classList.contains('is-hint-open'));
+    await hintPage.waitForFunction(()=>{const hint=document.querySelector('.playback-restart-popover');
+      return hint.classList.contains('is-hint-open')&&!hint.getAnimations({subtree:true}).some(motion=>motion.playState==='running'&&Number.isFinite(motion.effect.getComputedTiming().endTime));});
     const preview=await hintPage.locator('.playback-restart-popover .playback-restart-action').boundingBox();
     await hintPage.touchscreen.tap(preview.x+preview.width/2,preview.y+preview.height/2);await delay(200);
     assert.equal(await hintPage.locator('.playback-restart-popover').isVisible(),false);
@@ -368,8 +369,11 @@ for (const variant of ['morph','slide']) test(`real Remote first-use and ${varia
     const offset=await remote.locator('#remote-av-offset-input').boundingBox();[sx,sy]=[offset.x+offset.width/2,offset.y+offset.height/2];
     await touch('touchStart',sx,sy);await touch('touchMove',sx,sy+40);await touch('touchMove',sx,sy+90);await touch('touchEnd');
     assert.equal(await open(),true,'a field does not close the sheet');await toTop();
-    await touch('touchStart',sx,sy);for(const dy of [14,30,50]){await touch('touchMove',sx,sy-dy);await delay(12);}await touch('touchEnd');
-    const released=await scrolled();const rest=await atRest();assert.ok(rest>released+4,`a flick runs on (${released} to ${rest})`);
+    // With times of its own and the place in the moment of the release: neither depends on how soon a step is handled.
+    await remote.evaluate(()=>addEventListener('touchend',()=>{window.sheetReleasedAt=document.querySelector('.playback-sheet-body').scrollTop;},{once:true,capture:true,passive:true}));
+    await delay(150);const flicked=Date.now()-60;
+    await touch('touchStart',sx,sy,flicked);for(const [step,dy] of [14,30,50].entries())await touch('touchMove',sx,sy-dy,flicked+16*(step+1));await touch('touchEnd',0,0,flicked+60);
+    await remote.waitForFunction(()=>window.sheetReleasedAt!==undefined);const released=await remote.evaluate(()=>window.sheetReleasedAt);const rest=await atRest();assert.ok(rest>Math.max(released,50)+4,`a flick of 50 runs on (${released} to ${rest})`);
     assert.equal(await remote.evaluate(()=>document.activeElement?.id==='remote-av-offset-input'),false,'and the field is not entered');
     await closeByClick();
     await remote.setViewportSize({width:375,height:812});

@@ -2028,6 +2028,14 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
       await page.setViewportSize({ width, height });
       for (const language of ['zh', 'en', 'ja']) {
         await page.evaluate(language => setLanguage(language), language);
+        // The menu finds its place again after a new size of the window: a press meanwhile lands beside the button.
+        await button.evaluate(async node => {
+          for (let last = '', same = 0; same < 5;) {
+            await new Promise(requestAnimationFrame);
+            const {x, y, width} = node.getBoundingClientRect(), now = [x, y, width].join();
+            same = now === last ? same + 1 : 0; last = now;
+          }
+        });
         await button.click();
         await bubble.evaluate(node => Promise.allSettled(node.getAnimations().map(animation => animation.finished)));
         const bounds = await bubble.boundingBox();

@@ -39,19 +39,27 @@ export function isolatedEnvironment(home) {
 }
 
 export class HttpClient {
-  constructor(base) { this.base = base; this.cookies = new Map(); }
+  // Connections of its own: a Host that starts again on the same port must not get one of the Host that was killed.
+  constructor(base) { this.base = base; this.cookies = new Map(); this.agent = new http.Agent({ keepAlive: true, scheduling: 'lifo', timeout: 5000 }); }
   async request(route, body, headers = {}, redirects = 0) {
     assert.ok(redirects <= 5, 'fixture redirect bound');
     const url = new URL(route, this.base); assert.equal(url.protocol, 'http:');
     const bytes = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
-    const response = await new Promise((resolve, reject) => {
-      const request = http.request(url, { method: bytes ? 'POST' : 'GET', headers: { Origin: this.base, 'Content-Type': 'application/json', Cookie: [...this.cookies].map(([k, v]) => `${k}=${v}`).join('; '), ...(bytes ? { 'Content-Length': bytes.length } : {}), ...headers }, timeout: 15000 }, res => {
+    const send = agent => new Promise((resolve, reject) => {
+      const request = http.request(url, { agent, method: bytes ? 'POST' : 'GET', headers: { Origin: this.base, 'Content-Type': 'application/json', Cookie: [...this.cookies].map(([k, v]) => `${k}=${v}`).join('; '), ...(bytes ? { 'Content-Length': bytes.length } : {}), ...headers }, timeout: 15000 }, res => {
         const chunks = []; let size = 0;
         res.on('data', data => { size += data.length; if (size > 64 * 1024 * 1024) res.destroy(new Error('fixture response exceeded bound')); else chunks.push(data); });
         res.on('error', reject); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
       });
-      request.on('timeout', () => request.destroy(new Error('fixture HTTP deadline'))); request.on('error', reject); request.end(bytes);
+      request.on('timeout', () => request.destroy(new Error('fixture HTTP deadline'))); request.on('error', error => {
+        // As a browser does: a kept connection that the Host had closed already took nothing.
+        const closed = request.reusedSocket && !request.res && ['ECONNRESET', 'EPIPE'].includes(error.code);
+        reject(closed ? Object.assign(error, { closed }) : error);
+      });
+      request.end(bytes);
     });
+    let response;
+    try { response = await send(this.agent); } catch (error) { if (!error.closed) throw error; response = await send(false); }
     for (const cookie of response.headers['set-cookie'] || []) { const pair = cookie.split(';', 1)[0], split = pair.indexOf('='); this.cookies.set(pair.slice(0, split), pair.slice(split + 1)); }
     if ([301, 302, 303, 307, 308].includes(response.status) && response.headers.location) return this.request(response.headers.location, undefined, headers, redirects + 1);
     return response;

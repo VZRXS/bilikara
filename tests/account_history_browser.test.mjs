@@ -547,8 +547,8 @@ test('reading the same card again keeps the place and the focus', {skip, timeout
       const high = () => panel.evaluate(el => Math.round(el.querySelector('.stats-body').getBoundingClientRect().top)), line = await high();
       hold.patch = data => { data.account_revision = '4'.repeat(32); data.sync = {...data.sync, pending: 12, offline: true}; };
       await commit(page, state('ready', {account_revision: '4'.repeat(32)}));
-      await waitFor(() => requests.length === count + 2, 'a longer note'); await page.waitForTimeout(200);
-      assert.ok(await high() > line, 'the note has grown'); assert.equal((await where())[0], 0);
+      await waitFor(() => requests.length === count + 2, 'a longer note');
+      await waitFor(async () => await high() > line, 'the note has grown'); assert.equal((await where())[0], 0);
       await panel.evaluate(el => { el.querySelector('.stats-body').scrollTop = 420; });
     }
     // Focus on the sheet itself, where WebKit leaves it after a press, is not moved to a control.
@@ -1019,9 +1019,14 @@ test('a page in the background asks for no names until it is seen again', {skip,
   hold.names = (body, n) => n === 1 ? {songs: [named(SONG, 'First')], pending: [OTHER], retry_after_ms: 1} : {songs: [named(OTHER, 'Second')]};
   await commit(page, state('ready')); await entry.click(); await plays(page, 3);
   await page.waitForTimeout(2300); assert.equal(asked.length, 0);
-  await page.evaluate(() => { window.away = false; });
+  // It goes away in the moment in which the first name appears: the next question comes a second later.
+  await panel.evaluate(el => {
+    new MutationObserver((_, watch) => { if (el.querySelector('.song-title')?.textContent.includes('First')) { window.away = true; watch.disconnect(); } })
+      .observe(el, {subtree: true, childList: true, characterData: true});
+    window.away = false;
+  });
+  await page.waitForFunction(() => window.away);
   await panel.locator('.song-title').getByText('First').waitFor(); assert.equal(asked.length, 1);
-  await page.evaluate(() => { window.away = true; });
   await page.waitForTimeout(2300); assert.equal(asked.length, 1);
   await page.evaluate(() => { window.away = false; });
   await panel.locator('.night-song').getByText('Second').waitFor(); assert.equal(asked.length, 2);

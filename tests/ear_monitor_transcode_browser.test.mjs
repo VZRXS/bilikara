@@ -322,7 +322,7 @@ registerProcessor('w2-capture', W2Capture);`;
 // the element's currentTime with the render clock (context.currentTime): in headless Chromium they track at slope 1.0000
 // with ~0.2 ms residual, while getOutputTimestamp drifts by several percent. The capture latency is common to all sources.
 async function capture(page, source, served = false) {
-  return page.evaluate(async ({source, served, seconds, worklet}) => {
+  return page.evaluate(async ({source, served, seconds, last, worklet}) => {
     // Every asynchronous stage has its own deadline, so a stalled engine names the stage instead of the test timeout.
     const within = (promise, limit, stage) => Promise.race([promise, new Promise((_, reject) =>
       setTimeout(() => reject(Error(`${stage} timed out after ${limit} ms (${source})`)), limit))]);
@@ -333,6 +333,10 @@ async function capture(page, source, served = false) {
       : null;
     const url = source === 'reference' ? (blobUrl ?? '/reference.wav') : source;
     const context = new AudioContext({sampleRate: 48000});
+    // Playwright's WebKit can lock up for good when the worklet arrives while the output is just starting: the page
+    // and its audio thread wait for each other, and no deadline of the page runs any more. Load it first, start then.
+    // Chromium keeps its order: a pause here can shift what it plays by a few of its audio blocks.
+    if (/apple/i.test(navigator.vendor)) await within(context.suspend(), 5000, 'context suspend');
     const module = URL.createObjectURL(new Blob([worklet], {type: 'text/javascript'}));
     await within(context.audioWorklet.addModule(module), 10000, 'worklet load');
     URL.revokeObjectURL(module);
@@ -354,6 +358,8 @@ async function capture(page, source, served = false) {
     await within(element.play(), 5000, 'play');
     const timer = setInterval(() => { if (!element.paused) marks.push([clock(), element.currentTime]); }, 15);
     await new Promise(resolve => setTimeout(resolve, seconds * 1000));
+    // On a busy machine the sound falls behind the time of day: the last pulse has to be played, too.
+    for (const until = performance.now() + 4000; element.currentTime < last + .5 && performance.now() < until;) await new Promise(resolve => setTimeout(resolve, 15));
     clearInterval(timer);
     element.pause();
     const captured = await within(new Promise(resolve => { node.port.onmessage = event => resolve(event.data); node.port.postMessage('flush'); }), 5000, 'capture flush');
@@ -367,7 +373,7 @@ async function capture(page, source, served = false) {
     let text = '';
     for (let i = 0; i < view.length; i += 0x8000) text += String.fromCharCode(...view.subarray(i, i + 0x8000));
     return {pcm: btoa(text), start: captured.start, marks, duration, sampleRate, state};
-  }, {source, served, seconds: PLAY_SECONDS, worklet: CAPTURE_WORKLET});
+  }, {source, served, seconds: PLAY_SECONDS, last: PULSES.at(-1), worklet: CAPTURE_WORKLET});
 }
 
 const median = values => { const sorted = [...values].sort((a, b) => a - b); return sorted[Math.floor(sorted.length / 2)]; };

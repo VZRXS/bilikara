@@ -191,6 +191,8 @@ test('desktop console keeps the original title and uses the whole stage for pend
     // A longer queue fills the stage with whole rows and counts itself again.
     for (const [width, height, least] of [[1920, 1080, 6], [1440, 900, 4], [900, 700, 4], [700, 600, 3]]) {
       await page.setViewportSize({width, height});
+      // The stage takes its new size in the frame after the window's.
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(done)))));
       const rows = await page.evaluate(count => {
         const [first] = window.run4Playlist ??= state.data.playlist;
         state.data.playlist = Array.from({length: count}, (_, n) => ({...first, id: `long-${n}`, item_incarnation_id: `long-${n}`,

@@ -769,7 +769,7 @@ for (const [engine, type, platform, width, height] of [[chromium, 'desktop', 128
       assert.equal(await feedback.textContent(), zh('checkedGone', {name:'tester'}));
       // Somebody with that name is there, but nobody saw the Host take the deletion on.
       const merged = async () => { drop(2); people.push({id:7, label:'tester', plays:9, legacy_plays:0, last_used_at:used(12,26)}); access++; account++; };
-      await reset(); await open(); await ask(0); replies.push(async () => { await merged(); return {abort:true}; }); await confirm().click();
+      await reset(); await open(); await ask(0); replies.push(async () => { await merged(); return {abort:true}; }); await confirm().click(); await idle();
       await publish(); await page.waitForFunction(() => /名单已经变了/.test(document.querySelector('#user-sync-feedback').textContent));
       assert.equal(await feedback.textContent(), zh('eraseUnconfirmed', {name:'tester'}));
       await inspect(feedback, language => say(language, 'eraseUnconfirmed', {name:'tester'}));
@@ -1065,8 +1065,10 @@ for (const [engine, type, platform, width, height] of [[chromium, 'desktop', 128
       const both = async () => [await outside.textContent(), await inside.textContent()];
       // This device's clock, up to the next minute, and the day unless it is today.
       const locales = {zh:'zh-CN', en:'en-US', ja:'ja-JP'}, clock = (at, language = 'zh', day = false) => page.evaluate(([at, locale, day]) => new Date(Math.ceil(at / 60000) * 60000).toLocaleString(locale, {hour:'2-digit', minute:'2-digit', ...(day ? {month:'short', day:'numeric'} : {})}), [at, locales[language], day]);
-      const [soon, morning] = await page.evaluate(() => { const at = new Date(); at.setDate(at.getDate() + 1); at.setHours(9, 6, 20, 0); return [Math.min(Date.now() + 3600000, new Date().setHours(23, 58, 30, 0)), at.getTime()]; });
-      const word = zh('paused', {time:await clock(soon)}), waits = {};
+      const [soon, morning] = await page.evaluate(() => { const at = new Date(); at.setDate(at.getDate() + 1); at.setHours(9, 6, 20, 0); return [Date.now() + 3600000, at.getTime()]; });
+      // In the last hour of a day that is tomorrow.
+      const tomorrow = await page.evaluate(at => new Date(Math.ceil(at / 60000) * 60000).getDate() !== new Date().getDate(), soon);
+      const word = zh('paused', {time:await clock(soon, 'zh', tomorrow)}), waits = {};
       for (const language of ['zh', 'en', 'ja']) waits[language] = say(language, 'pausedDeleting', {time:await clock(morning, language, true)});
       assert.match(waits.zh, /月\d+日 09:07/);
       await publish({stats_v2_paused_until:Date.now() - 1000}); await open();

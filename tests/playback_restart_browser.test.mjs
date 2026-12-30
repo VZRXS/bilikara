@@ -637,8 +637,9 @@ test('rendered Host restart component keeps disabled hover quiet and shares acce
 
 async function verifyNextRaster(page,context,anchor,evidence,transition) {
   const directory=path.join(evidence,'next-raster');mkdirSync(directory,{recursive:true});
+  let baseline=0;
   const bounds=await anchor.boundingBox(),frames=[],session=await context.newCDPSession(page);
-  const motion=page.evaluate(async()=>{
+  const watch=()=>page.evaluate(async()=>{
     const samples=[];
     for(let i=0;i<200;i++) {
       await new Promise(resolve=>requestAnimationFrame(resolve));
@@ -663,8 +664,12 @@ async function verifyNextRaster(page,context,anchor,evidence,transition) {
   });
   try {
     await session.send('Page.startScreencast',{format:'png',everyNthFrame:1});
-    await delay(120);
+    // The compositor sends a frame for every change: the baseline is the last one of a page at rest.
+    let last=performance.now();session.on('Page.screencastFrame',()=>{last=performance.now();});
+    for(const until=last+5000;(!frames.length||performance.now()-last<250)&&performance.now()<until;)await delay(20);
     assert.ok(frames.length,'A real baseline frame is required');
+    baseline=frames.length-1;
+    const motion=watch();
     await transition();
     const samples=await motion;
     for(const closing of [false,true]) {
@@ -677,7 +682,7 @@ async function verifyNextRaster(page,context,anchor,evidence,transition) {
     await session.send('Page.stopScreencast');await session.detach();
     writeFileSync(path.join(directory,'frames.json'),JSON.stringify({bounds,frames},null,2)+'\n','utf8');
   }
-  assert.ok(frames.length>=8 && frames.length<128,'Capture contains bounded intermediate animation frames');
+  assert.ok(frames.length-baseline>=8 && frames.length<128,'Capture contains bounded intermediate animation frames');
   const raw=path.join(directory,'next.rgba'),width=44,height=44,stride=width*height*4;
   const decoded=await runNative('ffmpeg',['-hide_banner','-loglevel','error','-y','-i',path.join(directory,'%03d.png'),
     '-vf',`crop=44:44:${Math.floor(bounds.x)}:${Math.floor(bounds.y)}`,'-f','rawvideo','-pix_fmt','rgba',raw],process.env,10000);
@@ -686,14 +691,14 @@ async function verifyNextRaster(page,context,anchor,evidence,transition) {
   assert.equal(pixels.length,frames.length*stride,'Each captured compositor frame is decoded');
   for(let y=3;y<41;y++)for(let x=3;x<41;x++) {
     if(Math.hypot(x+.5-22,y+.5-22)>19)continue;
-    const offset=(y*width+x)*4;interior.push(offset);
+    const offset=baseline*stride+(y*width+x)*4;interior.push(offset);
     const rgb=Array.from(pixels.subarray(offset,offset+3)).join(',');
     frequencies.set(rgb,(frequencies.get(rgb)||0)+1);
   }
   const background=[...frequencies].sort((a,b)=>b[1]-a[1])[0][0].split(',').map(Number);
   const glyph=interior.filter(offset=>background.reduce((sum,color,c)=>sum+Math.abs(color-pixels[offset+c]),0)>160);
   assert.ok(glyph.length>=40,'The baseline contains the actual contrasting Next glyph');
-  const differences=frames.map((frame,index)=>{
+  const differences=frames.slice(baseline).map((frame,index)=>{
     let maximum=0;
     for(const offset of glyph)for(let c=0;c<3;c++)maximum=Math.max(maximum,Math.abs(pixels[index*stride+offset+c]-pixels[offset+c]));
     return {...frame,maximum};
@@ -701,7 +706,7 @@ async function verifyNextRaster(page,context,anchor,evidence,transition) {
   writeFileSync(path.join(directory,'glyph-differences.json'),JSON.stringify({glyphPixels:glyph.length,differences},null,2)+'\n','utf8');
   // Allow the slight translucent background change; a lost glyph differs by
   // over 200 in the reproduced broken build. This checks raster, not CSS.
-  assert.ok(differences.every(frame=>frame.maximum<=8),'Next glyph survives every actual capsule entry/exit frame');
+  assert.ok(differences.every(frame=>frame.maximum<=8),'Next glyph survives every actual capsule entry/exit frame: '+differences.map(frame=>frame.maximum));
 }
 
 // Keep timestamp ownership separate from the restart component's visual checks.

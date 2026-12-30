@@ -40,12 +40,19 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Remote sheet column
     const panel=elements.playbackSheetPanel;let writing=false;window.sheetReadsBetweenWrites=[];
     const settled=()=>elements.playbackSheet.classList.contains('is-gesturing');
     const write=CSSStyleDeclaration.prototype.setProperty,box=Element.prototype.getBoundingClientRect;
-    CSSStyleDeclaration.prototype.setProperty=function(name,...rest){if(this===panel.style&&name.startsWith('--sheet-gesture-')&&!writing){writing=true;queueMicrotask(()=>{writing=false;});}return write.call(this,name,...rest);};
-    Element.prototype.getBoundingClientRect=function(){if(writing&&!settled())window.sheetReadsBetweenWrites.push(this.className);if(settled())writing=false;return box.call(this);};
+    CSSStyleDeclaration.prototype.setProperty=function(name,...rest){if(!writing&&this===panel.style&&name.startsWith('--sheet-gesture-')){writing=true;queueMicrotask(()=>{writing=false;});}return write.call(this,name,...rest);};
+    Element.prototype.getBoundingClientRect=function(){if(writing&&!settled())window.sheetReadsBetweenWrites.push(this.className);return box.call(this);};
   });
+  // A snapshot that arrives meanwhile renders on its own and measures, too.
+  // The page opens its event stream again by itself when it was silent for long,
+  // so a closed one is not enough to keep the Host's song out of the one below.
+  await page.evaluate(()=>{state.eventSource?.close();fetchState=async()=>{};applyStateSnapshot=()=>false;});
+  await page.waitForFunction(()=>!state.lanSnapshotReads?.size);
   await open();
   assert.deepEqual(await page.evaluate(()=>window.sheetReadsBetweenWrites),[]);
-  await page.evaluate(()=>{state.eventSource?.close();fetchState=async()=>{};});
+  // A wheel or a finger scrolls on for a moment and would carry a position given meanwhile along with it.
+  const scrollTo=(column,top)=>column.evaluate((node,top)=>new Promise(resolve=>{let last=node.scrollTop,since=performance.now();
+    const tick=()=>{if(node.scrollTop!==last){last=node.scrollTop;since=performance.now();}if(performance.now()-since>200){node.scrollTop=top;resolve();}else requestAnimationFrame(tick);};tick();}),top);
   async function layout(width,height,language='zh',cache='ready',long=false){
     await page.setViewportSize({width,height});
     await page.evaluate(({language,cache,long})=>{
@@ -76,7 +83,7 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Remote sheet column
   // Rotation/available-height changes must retire an old song-column offset
   // through the real resize path, without manually calling the layout function.
   await layout(812,240,'zh','downloading',true);
-  await primary.evaluate(n=>{n.scrollTop=100;});
+  await scrollTo(primary,100);
   assert.ok(await primary.evaluate(n=>n.scrollTop)>0);
   await page.setViewportSize({width:852,height:393});
   await page.waitForFunction(()=>!state.playbackMetadataLayoutFrame&&elements.playbackSheetPrimary.scrollTop===0);
@@ -94,7 +101,7 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Remote sheet column
     render();syncAudioVariantLayout();
   });
   await page.locator('.audio-variant-toggle').tap();
-  await secondary.evaluate(n=>{n.scrollTop=0;});
+  await scrollTo(secondary,0);
   await page.waitForTimeout(60);
   assert.equal(await page.evaluate(()=>state.audioVariantBarExpanded),true);
   await page.evaluate(()=>setAudioVariantPopoverOpen(false));
@@ -102,7 +109,7 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Remote sheet column
     const cdp=await context.newCDPSession(page);
     const touch=(type,x,y)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:type==='touchEnd'||type==='touchCancel'?[]:[{x,y}]});
     await layout(700,320);const box=await secondary.boundingBox();
-    await secondary.evaluate(n=>{n.scrollTop=0;});
+    await scrollTo(secondary,0);
     const x=box.x+3,y=box.y+box.height-15;
     await touch('touchStart',x,y);
     for(const dy of [20,50,90,130]){await touch('touchMove',x,y-dy);await page.waitForTimeout(25);}
@@ -110,7 +117,7 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Remote sheet column
     assert.equal(await page.evaluate(()=>state.playbackSheetOpen&&!playbackSheetGesture.active),true);
     assert.equal(await primary.evaluate(n=>n.scrollTop),0);
     // A scrolled column keeps a pull for itself, also when that brings it back to its top.
-    await secondary.evaluate(n=>{n.scrollTop=60;});await page.waitForFunction(()=>elements.playbackSheetSecondary.classList.contains('is-scrolled'));
+    await scrollTo(secondary,60);await page.waitForFunction(()=>elements.playbackSheetSecondary.classList.contains('is-scrolled'));
     await touch('touchStart',x,box.y+30);
     for(const dy of [20,50,90,130]){await touch('touchMove',x,box.y+30+dy);await page.waitForTimeout(25);}
     assert.equal(await page.evaluate(()=>playbackSheetGesture.active),false,'a scrolled right column owns the pull');
@@ -149,7 +156,7 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Remote sheet column
     document.documentElement.style.removeProperty('--remote-safe-area-bottom');
   });
   // Returning from a scrolled short column resets its now-unnecessary offset.
-  await primary.evaluate(n=>{n.scrollTop=40;});await layout(700,320);
+  await scrollTo(primary,40);await layout(700,320);
   assert.equal(await primary.evaluate(n=>n.scrollTop),0);
   if(evidence)await page.screenshot({path:path.join(evidence,`${engine.name()}-700x320.png`)});
   await layout(812,375,'en','failed',true);

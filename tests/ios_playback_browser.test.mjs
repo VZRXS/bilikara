@@ -388,6 +388,8 @@ for (const [platform,useWebKit] of cases) {
       await page.waitForFunction(()=>!state.hostPlaybackSession.seekSettling && state.hostPlaybackSession.video.currentTime>22.1);
       if (platform==='ios') {
         await page.waitForTimeout(250);
+        // The analyser holds 170 ms of sound: until it has only new sound it still names the old place.
+        await page.waitForFunction(()=>{const heard=window.readPlaybackTime();return heard.db>-80&&Math.abs(state.hostPlaybackSession.video.currentTime-heard.time)<.25;},undefined,{timeout:800}).catch(()=>{});
         const pcm=await page.evaluate(()=>({pcm:window.readPlaybackTime(),video:state.hostPlaybackSession.video.currentTime}));
         assert.ok(pcm.pcm.db>-80 && Math.abs(pcm.video-pcm.pcm.time)<.25,JSON.stringify(pcm));
         samples.push({label:'decoded rapid seek',...pcm});

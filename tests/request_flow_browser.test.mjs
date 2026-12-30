@@ -169,7 +169,8 @@ for (const engine of [chromium, webkit]) {
 test('a notice stays until it can be read and never blocks what it covers', {skip, timeout: 60000}, async t => {
   for (const remote of [false, true]) {
     const client = remote ? 'Remote' : 'Host', {page} = await open(t, chromium, 'phone', {remote});
-    await page.clock.install();
+    // Only the steps below pass time: an installed clock goes on by itself.
+    await page.clock.install({time: new Date(100_000)}); await page.clock.pauseAt(new Date(101_000));
     const shown = () => page.evaluate(() => document.getElementById('app-toast').checkVisibility());
     const show = (key, isError) => page.evaluate(([key, isError]) => { setAppMessage(t(key), isError); return getComputedStyle(document.getElementById('app-toast')).pointerEvents; }, [key, isError]);
     assert.equal(await show('cast.receiverError.qr_lebo', true), 'none', client);

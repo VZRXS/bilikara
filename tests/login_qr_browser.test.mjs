@@ -323,6 +323,9 @@ for(const [platform,width,height] of [['desktop',1280,900],['android',393,736]])
   assert.equal(await draw.textContent(),'去登录');
   await draw.click();
   await waitFor(()=>asked>0,'the sign-in asks for a code');
+  // The menu takes a moment to open; the code is asked for at its beginning.
+  await page.waitForFunction(()=>{const button=document.getElementById('bbdown-login-button'),box=button.getBoundingClientRect();
+    return document.elementFromPoint(box.left+box.width/2,box.top+box.height/2)?.closest('button')===button;},null,{timeout:10000}).catch(()=>{});
   const shown=await page.evaluate(()=>{
     const button=document.getElementById('bbdown-login-button'),box=button.getBoundingClientRect();
     return {settings:document.documentElement.dataset.hostSettings??null,workspace:state.activeHostWorkspace,

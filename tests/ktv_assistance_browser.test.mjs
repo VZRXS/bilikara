@@ -1021,11 +1021,15 @@ for(const [engine,nativeOutput] of [[chromium,false],[webkit,false],[chromium,tr
   await page.locator('#ktv-authorization-url').waitFor({state:'visible'});
   assert.equal(await page.locator('#ktv-authorization-url').inputValue(),roomQr(tv.base));
   assert.equal((await roomState(server)).connected,false);
+  // A receiver that does not connect: what the Host, the phone and the receiver know of it.
+  const connected=label=>waitFor(async()=>(await roomState(server)).connected,label).catch(async error=>{const s=await server.api('/api/state');
+    assert.fail(`${error.message}: ${JSON.stringify({room:s.cast_connection,phase:s.cast.phase,busy:s.cast.busy,error:s.cast.last_error??null,output:s.media_output.last_error,
+      phone:await page.locator('#ktv-remote-modal').innerText(),asked:tv.state.actions.slice(-12)})}`);});
   assert.equal((await client.request('/api/purek/prepare',{url:roomQr(tv.base)})).status,403);
   const projection=JSON.stringify(await client.api('/api/state'));
   assert.ok(!projection.includes('projection_url')&&!projection.includes('synthetic-ktv-private'));
   if(nativeOutput)assert.equal((await server.api('/api/state')).media_output.target,'native','scanning preserves the native output');
-  await page.locator('#ktv-check').click();await waitFor(async()=>(await roomState(server)).connected,'LAN authorized receiver check');
+  await page.locator('#ktv-check').click();await connected('LAN authorized receiver check');
   if(nativeOutput)assert.equal((await server.api('/api/state')).media_output.requested_target,'cast');
   await page.waitForFunction(()=>document.querySelector('#ktv-authorization-url').value==='');
   await shot(page,`http-lan-authorized-${engine.name()}`,'#ktv-remote-modal');
@@ -1047,7 +1051,7 @@ for(const [engine,nativeOutput] of [[chromium,false],[webkit,false],[chromium,tr
   await page.locator('#ktv-room-url').fill(tv.description);
   const before=tv.state.actions.filter(x=>x==='SetDeviceAuthorization').length;
   await page.locator('#ktv-submit-url').click();await page.locator('#ktv-check').waitFor({state:'visible'});
-  await page.locator('#ktv-check').click();await waitFor(async()=>(await roomState(server)).connected,'LAN pasted DLNA connects');
+  await page.locator('#ktv-check').click();await connected('LAN pasted DLNA connects');
   assert.equal(tv.state.actions.filter(x=>x==='SetDeviceAuthorization').length,before);
   assert.ok(bodies.some(body=>body.includes('ktv.scan.submit')));
   assert.ok(bodies.every(body=>!body.includes('private-image.svg')&&!body.includes('pixels')&&!body.includes('image/svg')&&!body.includes('data:image')));

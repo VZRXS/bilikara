@@ -118,8 +118,11 @@ const marked = (session_revision, account_revision, access_revision = '2') => ({
 
 // Commit a snapshot the way both clients do: report it, then store it.
 // records is the Host's own word on the account's scoped statistics.
-function commit(page, {v2, status = 'ready', records, rows, extra = {}} = {}) {
-  return page.evaluate(([v2, status, records, rows, extra]) => {
+const commit = (page, snapshot = {}) => commitAll(page, [snapshot]);
+// Several snapshots right after each other, each in a task of its own, however slow the way to the page is.
+function commitAll(page, snapshots) {
+  return page.evaluate(async snapshots => { for (const {v2, status = 'ready', records, rows, extra = {}} of snapshots) {
+    if (snapshots.length > 1) await new Promise(done => setTimeout(done));
     const previous = state.data, next = {...previous, ...extra};
     if (v2 !== undefined) {
       next.capabilities = {...previous.capabilities, stats_v2: v2};
@@ -129,7 +132,7 @@ function commit(page, {v2, status = 'ready', records, rows, extra = {}} = {}) {
     if (rows) next.session_played = rows;
     BilikaraPlayStats.sync(previous, next);
     state.data = next;
-  }, [v2, status, records, rows, extra]);
+  } }, snapshots);
 }
 
 async function view(panel) {
@@ -399,7 +402,7 @@ test('data revisions alone decide when an open sheet reads again', {skip, timeou
     assert.deepEqual(requests, [], role);
     // Several marks close together make one read; the cards stay meanwhile.
     plays = 4;
-    for (const mark of ['s-7', 's-3', 's-5']) await commit(page, {v2: marked(mark, 'a-2')});
+    await commitAll(page, ['s-7', 's-3', 's-5'].map(mark => ({v2: marked(mark, 'a-2')})));
     assert.equal(await panel.locator('.sc--intro').count(), 1);
     await page.waitForFunction(() => document.querySelector('#play-stats .sc--intro [data-to]')?.dataset.to === '4');
     await page.waitForTimeout(350);
@@ -413,6 +416,8 @@ test('data revisions alone decide when an open sheet reads again', {skip, timeou
     await page.waitForTimeout(350);
     assert.equal(requests.length, 2, role);
     release();
+    // The answer that was held may show the new number already.
+    await waitFor(() => requests.length === 3, 'one more read');
     await page.waitForFunction(() => document.querySelector('#play-stats .sc--intro [data-to]')?.dataset.to === '6');
     await page.waitForTimeout(350);
     assert.equal(requests.length, 3, role);
