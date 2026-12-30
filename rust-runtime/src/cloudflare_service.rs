@@ -6,8 +6,11 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::io::Read;
-use std::sync::OnceLock;
 use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 use std::thread;
 use std::time::Duration;
 
@@ -50,6 +53,8 @@ pub enum CloudflareOperation {
         entries: Vec<Value>,
     },
     EnqueueAppend {
+        #[serde(skip)]
+        permit: Option<Arc<AtomicBool>>,
         #[serde(default)]
         authorization: AppendAuthorization,
         #[serde(default)]
@@ -82,6 +87,7 @@ pub struct CloudflareServiceError {
 
 #[derive(Clone)]
 struct AppendJob {
+    permit: Option<Arc<AtomicBool>>,
     base_url: String,
     user_agent: String,
     timeout_ms: u64,
@@ -102,6 +108,13 @@ pub(crate) fn execute_with_feedback(
     request: &CloudflareServiceRequest,
     feedback: Option<std::sync::mpsc::Sender<u64>>,
 ) -> Result<Value, CloudflareServiceError> {
+    execute_guarded(request, feedback, None)
+}
+pub(crate) fn execute_guarded(
+    request: &CloudflareServiceRequest,
+    feedback: Option<std::sync::mpsc::Sender<u64>>,
+    guard: Option<&AtomicBool>,
+) -> Result<Value, CloudflareServiceError> {
     if request.schema_version != 1 {
         return Err(failure("invalid_request", "unsupported schema version"));
     }
@@ -119,7 +132,7 @@ pub(crate) fn execute_with_feedback(
             method,
             path,
             payload.as_ref(),
-            authorization,
+            (authorization, guard),
         )
         .map(|payload| json!({"payload": payload})),
         CloudflareOperation::Append { entries } => append_entries(
@@ -129,15 +142,17 @@ pub(crate) fn execute_with_feedback(
             entries,
         ),
         CloudflareOperation::EnqueueAppend {
+            permit,
             entries,
             authorization,
         } => {
             let records = normalize_entries(entries);
-            if records.is_empty() {
+            if records.is_empty() || permit.as_ref().is_some_and(|p| !p.load(Ordering::Acquire)) {
                 return Ok(json!({"accepted": false, "count": 0}));
             }
             let count = records.len();
             let job = AppendJob {
+                permit: permit.clone(),
                 base_url: request.base_url.trim_end_matches('/').to_owned(),
                 user_agent: request.user_agent.clone(),
                 timeout_ms: request.timeout_ms,
@@ -174,6 +189,13 @@ fn append_sender() -> &'static Option<SyncSender<AppendJob>> {
             .name("cloudflare-pool-append".to_owned())
             .spawn(move || {
                 while let Ok(job) = receiver.recv() {
+                    if job
+                        .permit
+                        .as_ref()
+                        .is_some_and(|p| !p.load(Ordering::Acquire))
+                    {
+                        continue;
+                    }
                     match request_json(
                         &job.base_url,
                         &job.user_agent,
@@ -181,7 +203,7 @@ fn append_sender() -> &'static Option<SyncSender<AppendJob>> {
                         "POST",
                         "/batch-add",
                         Some(&json!({"records": job.records})),
-                        &job.authorization.0,
+                        (&job.authorization.0, job.permit.as_deref()),
                     ) {
                         Ok(result) => {
                             if let Some(feedback) = job.feedback {
@@ -229,7 +251,7 @@ fn append_entries(
         "POST",
         "/batch-add",
         Some(&json!({"records": records})),
-        "",
+        ("", None),
     )?;
     let mut result = payload.as_object().cloned().ok_or_else(|| {
         failure(
@@ -250,7 +272,7 @@ fn request_json(
     method: &str,
     path: &str,
     payload: Option<&Value>,
-    authorization: &str,
+    (authorization, permit): (&str, Option<&AtomicBool>),
 ) -> Result<Value, CloudflareServiceError> {
     if !path.starts_with('/') || path.starts_with("//") {
         return Err(failure(
@@ -278,6 +300,11 @@ fn request_json(
     }
     if let Some(payload) = payload {
         builder = builder.json(payload);
+    }
+    // Recheck after client creation and serialization. No application lock
+    // is held across I/O, and a subsequent opt-in cannot revive this permit.
+    if permit.is_some_and(|p| !p.load(Ordering::Acquire)) {
+        return Err(failure("upload_disabled", "Catalog sharing disabled"));
     }
     let response = builder.send().map_err(transport_failure)?;
     let status = response.status();
@@ -453,6 +480,28 @@ fn default_timeout_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_upload_revoked_before_send_never_contacts_the_receiver() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let permit = AtomicBool::new(false);
+        let error = request_json(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            "fixture",
+            200,
+            "POST",
+            "/append",
+            Some(&json!({"entries": []})),
+            ("", Some(&permit)),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, "upload_disabled");
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
 
     #[test]
     fn queued_appends_deliver_only_configured_bearer_and_return_only_skip_count() {

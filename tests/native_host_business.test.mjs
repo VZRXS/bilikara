@@ -262,6 +262,67 @@ test('real roster and fixed queue markers survive previous-session restart with 
   } finally { if (host) await host.close(); await provider.close(); }
 });
 
+function startWithTestCatalog(t, provider, worker) {
+  const directory = home(t), data = path.join(directory, 'data'); mkdirSync(data);
+  writeFileSync(path.join(data, '.bilikara-desktop-rust-preview'), 'desktop-rust-preview-v1\n');
+  writeFileSync(path.join(data, 'gatcha_uids.json'), '{"schema_version":2,"uids":[],"profiles":{}}');
+  writeFileSync(path.join(data, 'native-library-defaults.json'), '{"schema_version":1}');
+  return start(directory, { ...isolatedEnvironment(directory), ...provider.environment, NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost', BILIKARA_CF_API_URL: worker.base, BILIKARA_CATALOG_SHEETS_URL: '' });
+}
+
+test('turning off catalog uploads prevents -404 cleanup without consuming the deletion window', {
+  skip: process.platform !== 'linux' && 'local TLS fixture requires Linux native trust',
+}, async t => {
+  const missing = 'BV1xx411c7mJ';
+  const provider = await videoFixture(raw => {
+    const route = new URL(raw, 'https://api.bilibili.com');
+    if (route.pathname.endsWith('/nav')) return { code: 0, data: { wbi_img: { img_url: `https://example.invalid/${'a'.repeat(32)}.png`, sub_url: `https://example.invalid/${'b'.repeat(32)}.png` } } };
+    assert.equal(route.searchParams.get('bvid'), missing);
+    return { code: -404, message: 'missing' };
+  });
+  const calls = [], worker = await localServer((request, body) => { calls.push([request.url, body]); return { data: { success: true } }; });
+  let host;
+  try {
+    host = await startWithTestCatalog(t, provider, worker);
+    await host.api('/api/session-users/add', { name: 'Fixture' });
+    const body = { url: `https://www.bilibili.com/video/${missing}`, requester_name: 'Fixture' };
+    const requestMissing = async () => {
+      const response = await host.request('/api/playlist/add', body);
+      assert.equal(response.status, 400);
+      assert.equal(JSON.parse(response.body).error, '视频不存在或不可访问');
+    };
+    await host.api('/api/catalog/upload', { enabled: false });
+    await requestMissing();
+    assert.deepEqual(calls, [], 'a missing video must not write to the catalog while uploads are off');
+    await host.api('/api/catalog/upload', { enabled: true });
+    await requestMissing();
+    await requestMissing();
+    assert.deepEqual(calls, [['/delete-invalid', { bvid: missing }]]);
+  } finally { if (host) await host.close(); await provider.close(); await worker.close(); }
+});
+
+test('upgrading an existing library keeps the upload preference out of its checkpoint', async t => {
+  const directory = home(t);
+  writeR7Seed(directory);
+  const data = path.join(directory, 'data'), endpoint = '/api/catalog/upload';
+  const checkpoint = () => readFileSync(path.join(data, 'host-state.json'), 'utf8');
+  let host = await start(directory);
+  try {
+    assert.deepEqual(await host.api(endpoint), {enabled: true, informed: false});
+    await host.api('/api/session/startup-choice', {choice: 'continue'});
+    const before = checkpoint();
+    assert.equal(JSON.parse(before).schema_version, 3);
+    assert.doesNotMatch(before, /"(?:content|catalog_upload|informed)"\s*:/);
+    const off = {enabled: false, informed: true};
+    await host.api(endpoint, off);
+    assert.equal(checkpoint(), before);
+    assert.deepEqual(JSON.parse(readFileSync(path.join(data, 'catalog-upload.json'))), off);
+    await host.close();
+    host = await start(directory);
+    assert.deepEqual(await host.api(endpoint), off);
+  } finally { await host.close(); }
+});
+
 test('real add rejects an invalid position without changing the queue or publishing metadata', { skip: process.platform !== 'linux' && 'local TLS fixture requires Linux native trust' }, async t => {
   const directory = home(t), data = path.join(directory, 'data'); mkdirSync(data);
   writeFileSync(path.join(data, '.bilikara-desktop-rust-preview'), 'desktop-rust-preview-v1\n');
@@ -284,6 +345,12 @@ test('real add rejects an invalid position without changing the queue or publish
     for (const position of [undefined, '', 'tail', 'next']) assert.equal((await host.request('/api/playlist/add', { ...body, ...(position === undefined ? {} : { position }) })).status, 200);
     await waitFor(() => calls.length === 4, 'accepted positions must publish exactly four records');
     assert.equal((await host.api('/api/state')).playlist.length, 3);
+    await host.api('/api/catalog/upload', {enabled: false});
+    await host.api('/api/playlist/add', body);
+    await host.api('/api/catalog/upload', {enabled: true});
+    await host.api('/api/playlist/add', body);
+    await waitFor(() => calls.length >= 5, 'new requests can contribute again');
+    assert.equal(calls.length, 5, 'do not backfill songs requested while off');
   } finally { if (host) await host.close(); await provider.close(); await worker.close(); }
 });
 

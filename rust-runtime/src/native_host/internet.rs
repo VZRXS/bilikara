@@ -513,11 +513,12 @@ fn add(
         let (bvid, page) = catalog_parts(id)?;
         format!("https://www.bilibili.com/video/{bvid}?p={page}")
     };
-    let (cookie, default_audio_track) = with_app(|app| {
+    let (cookie, default_audio_track, permit) = with_app(|app| {
         let snapshot = app.native_core_snapshot()?;
         Ok((
             app.native().cookie.clone(),
             snapshot.player_settings.default_audio_track,
+            app.native().upload.permit.clone(),
         ))
     })?;
     let mut request: NativeVideoRequest = serde_json::from_value(json!({
@@ -529,7 +530,7 @@ fn add(
     request.default_audio_track = default_audio_track;
     let item = fetch_native_video(&request, &cookie).map_err(|error| {
         if let Some(bvid) = &error.missing_bvid {
-            catalog::delete_invalid(bvid);
+            catalog::delete_invalid(bvid, &permit);
         }
         api::video_error(error)
     })?;
@@ -555,7 +556,7 @@ fn add(
         Ok((result, accepted_item))
     })?;
     if let Some(item) = accepted_item {
-        catalog_append::enqueue(&context.directory, &item);
+        catalog_append::enqueue(&context.directory, &item, permit);
     }
     Ok(result)
 }

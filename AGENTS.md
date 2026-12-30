@@ -163,9 +163,11 @@ commands. Read it before changing casting.
 - **Files beside `host-state.json`, never in the checkpoint:** `cast-devices.json`
   (preferences per device), `cast-profiles.json` (test findings and picture choices per
   receiver, and this machine's measured compositing speed), `cast-download-pacing.json`,
-  `cast-session-ends.json` (typed, diagnostics only) and `host-network.json`. None is written
-  before native startup is Ready, a corrupt one never blocks startup, and the desktop import
-  tool neither converts nor validates them. Versions without a new field refuse the whole
+  `cast-session-ends.json` (typed, diagnostics only), `host-network.json` and
+  `catalog-upload.json` (Host upload preference and notice receipt). A missing upload file
+  defaults to on. An unreadable or malformed file turns uploads off. None is written before
+  native startup is Ready, a corrupt one never blocks startup, and the desktop import tool
+  neither converts nor validates them. Versions without a new field refuse the whole
   `cast-devices.json`: put new choices into `cast-profiles.json`. No names or addresses in
   any of them. The IO of `cast-session-ends.json` runs on a single writer thread, never under
   the AppState lock or on the cast handback path; its export is inserted after redaction

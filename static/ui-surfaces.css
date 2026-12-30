@@ -66,7 +66,7 @@
 /* The rules below complete text whose own rule names a size only. */
 :root :is(.section-tag, .gatcha-label, .cast-pipeline-label, .catalog-advanced summary, .internet-remote-duration-unit, #app-remote-hint > span,
   .selection-option-meta, .binding-option-meta, .presentation-display-detail, .presentation-display-state,
-  .stage-invite-url, #background-playback-label, #cast-dim-label, #cast-download-pacing-label, #cast-wifi-label) { line-height: var(--text-caption-line); }
+  .stage-invite-url, #background-playback-label, #cast-dim-label, #cast-download-pacing-label, #cast-wifi-label, #catalog-upload-label) { line-height: var(--text-caption-line); }
 :root :is(.gatcha-desc, .backup-text, .presentation-display-name, .result-pager-total, .queue-count, .history-export-field label) { line-height: var(--text-help-line); }
 :root :is(#android-account-title, #android-download-settings-title, #favlist-browse-title, #sources-follow-title, #user-sync-member-label, #user-sync-limit,
   #android-remote-confirmation, #android-remote-status, #gatcha-favlist-sheet-text, .stage-invite-copy > p, .user-sync-dialog > label > span, .empty-state > p,
@@ -2635,7 +2635,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 /* Questions, notices, help and listed song titles keep their full measure; only the last line is spared
    from holding a lone character or half a phrase. */
 :root :is(.confirm-text, .confirm-manual-update, .reorder-confirm-text, .backup-text, .cast-recovery-status, .cast-recovery-note, .licenses-body > p,
-  .ear-monitor-status > p, [id="duplicate-request-message"], [role="tooltip"], .cache-panel-hint, .settings-supporting-text,
+  .ear-monitor-status > p, [id="duplicate-request-message"], [role="tooltip"], .cache-panel-hint, .settings-supporting-text, .catalog-upload-notice-text,
   [role="status"], [role="alert"], .ktv-dialog p, :is(.ktv-dialog, .cast-card) summary, .cast-receivers h3, .cast-self-test :is(p, legend), .remote-access-copy-title, .remote-access-meta, .queue-title, .song-title, .queue-current-title, .history-title,
   .search-result-title, .song-detail-title, .current-title-text, .player-delay-song-title, .fullscreen-request-toast-title,
   .song-note:not(:lang(ja)), .announcement-markdown :is(p, li), .bbdown-login-message, .cast-card p, .remote-identity-description, .developer-tag-reset-note, .queue-note, .presentation-host-target-summary, [data-i18n="display.detectingDisplays"], [data-i18n="player.idleInviteHint"],
@@ -2648,7 +2648,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 }
 :root .line-end { white-space: nowrap; }
 :root:lang(ja) :is(.confirm-text, .confirm-manual-update, .reorder-confirm-text, .backup-text, .cast-recovery-status, .cast-recovery-note, .licenses-body > p,
-  .ear-monitor-status > p, [id="duplicate-request-message"], [role="tooltip"], .cache-panel-hint, .settings-supporting-text, .settings-switch-name,
+  .ear-monitor-status > p, [id="duplicate-request-message"], [role="tooltip"], .cache-panel-hint, .settings-supporting-text, .settings-switch-name, .catalog-upload-notice-text,
   [role="status"], [role="alert"], .ktv-dialog p, :is(.ktv-dialog, .cast-card) summary, .cast-receivers h3, .cast-self-test :is(p, legend), .remote-access-copy-title, .remote-access-meta, .announcement-markdown :is(p, li), .bbdown-login-message, .cast-card p, .remote-identity-description, .developer-tag-reset-note, .queue-note, .presentation-host-target-summary, [data-i18n="display.detectingDisplays"], [data-i18n="player.idleInviteHint"],
   [data-i18n="cast.addressConfirmed"], [id="android-remote-confirmation"], [id="user-sync-limit"], [id="user-sync-songs-note"], [id="ktv-menu-recovery"], [id="gatcha-favlist-sheet-text"]) { word-break: auto-phrase; }
 /* Phone and Remote lists say they are empty in plain text, like Session Users;
