@@ -209,6 +209,37 @@ fn a_clock_that_stands_still_on_the_way_is_no_end() {
     assert_eq!(song.starts(), starts + 1);
 }
 
+/// It asks for the stream again on its way and counts from zero. When it stops
+/// after the whole song, its clock is far from the end, which is no reason to
+/// keep the song.
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; song ends in real time"]
+fn a_clock_that_begins_anew_keeps_no_song() {
+    let _serial = serial();
+    let song = whole(true);
+    song.until(20.0, |_| at(&song) >= 12.0);
+    let starts = song.starts();
+    song.tv(|tv| {
+        tv.keeps_time_at_end = true;
+        let media = tv.media.as_mut().unwrap();
+        media.end -= media.position;
+        media.position = 0.0;
+    });
+    song.until(40.0, |s| {
+        assert!(s["cast"]["auto_reconnect"].is_null());
+        s["current_item"]["id"] == "song-two"
+    });
+    song.sings("song-two");
+    song.once("song-one");
+    assert_eq!(song.starts(), starts + 1);
+    let accepted: Vec<_> = attempts()
+        .into_iter()
+        .filter(|a| a["accepted"] == true)
+        .collect();
+    assert_eq!(accepted.len(), 1, "{accepted:?}");
+    assert_eq!(accepted[0]["poll"]["duration_error"], "invalid_time");
+}
+
 /// Somebody goes back to the beginning from the last seconds. For a moment the
 /// receiver names the new stream and still counts on the clock of the old one,
 /// into the last seconds of the song.

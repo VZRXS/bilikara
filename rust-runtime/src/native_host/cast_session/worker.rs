@@ -1795,6 +1795,11 @@ struct LiveHandback {
     proven: bool,
     /// The receiver named our stream together with a running clock.
     ours: bool,
+    /// The furthest time of this stream that it named itself.
+    reached: f64,
+    /// It fell back since: it asked for the stream again and counts from zero.
+    /// From then on it names less than it has played.
+    anew: bool,
 }
 
 struct LiveReading {
@@ -1844,8 +1849,12 @@ impl LiveHandback {
     /// for as long as the receiver claims to have played it.
     fn for_ending(&mut self, relative: f64, verified: bool, origin: f64) -> Option<f64> {
         self.ours |= verified && relative > 0.0;
-        (self.ours && self.proven && relative > 0.0 && self.was_sent(relative))
-            .then_some(origin + relative)
+        if !(self.ours && relative > 0.0 && self.was_sent(relative)) {
+            return None;
+        }
+        self.anew |= relative + END_POSITION_MARGIN < self.reached;
+        self.reached = self.reached.max(relative);
+        self.proven.then_some(origin + relative)
     }
 
     fn resume(&mut self, now: Instant, marker: Option<u64>) {
@@ -3607,7 +3616,7 @@ async fn play_session(
                     verified = matches!(relation, TrackRelation::Same | TrackRelation::Alias);
                     track_label = result.is_ok().then(|| relation.label());
                     let to_end = out.duration - with_app(|app| Ok(app.native().cast.position))?;
-                    out.unfinished.track(trace, out.id, out.track.other, sample.state, to_end);
+                    out.unfinished.track(trace, out.id, verified, out.track.other, sample.state, to_end);
                     if !observe_track(id, out.generation, relation, &client, &mut out.track, cancel).await {
                         out.lose_sight();
                         endpoint.take_file_reopen(out.generation);
@@ -3789,8 +3798,10 @@ async fn play_session(
                     } else { age });
                 }
                 // A broken TrackDuration does not make a confirmed clock wrong.
+                // One that began anew names too little: it can show the end, but never that the song is not there yet.
                 let confirmed = without_length.filter(|_| mode == Mode::Live)
-                    .and_then(|relative| out.live_handback.for_ending(relative, verified, out.receiver_origin));
+                    .and_then(|relative| out.live_handback.for_ending(relative, verified, out.receiver_origin))
+                    .filter(|p| !out.live_handback.anew || end_duration.in_tail(*p));
                 let ending = measured_now.or(confirmed);
                 if terminal && confirmed.is_some() {
                     // It stopped where it says. What it would have reached since is no end.
@@ -7895,6 +7906,18 @@ mod tests {
         sent(&mut handback, 4);
         assert_eq!(handback.for_ending(25.0, true, origin), None);
         assert_eq!(handback.for_ending(7.0, true, origin), Some(25.0));
+
+        // A clock that falls back counts anew, one that trembles does not, and
+        // the one of the stream before says nothing about this one.
+        let mut anew = LiveHandback {
+            proven: true,
+            ..Default::default()
+        };
+        sent(&mut anew, 10);
+        for (relative, expected) in [(30.0, false), (9.0, false), (8.0, false), (2.0, true)] {
+            anew.for_ending(relative, true, origin);
+            assert_eq!(anew.anew, expected, "{relative}");
+        }
 
         let mut unnamed = LiveHandback {
             proven: true,
