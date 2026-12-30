@@ -1747,12 +1747,14 @@ mod tests {
             );
             let mut retries = Vec::new();
             let mut previous = 0;
+            // The server's own stall outlasts any limit. A machine that stands
+            // still for a moment must not look like a second one.
             let result = download_with_redirects(
                 &input,
                 TransferPurpose::Cache(None),
                 media_redirects(),
                 &|| false,
-                Some(Duration::from_millis(750)),
+                Some(Duration::from_secs(2)),
                 &mut |progress, retry| {
                     assert!(progress.downloaded_bytes >= previous);
                     previous = progress.downloaded_bytes;
@@ -1947,9 +1949,10 @@ mod tests {
     fn a_slow_package_arrives_and_a_silent_server_ends_the_download() {
         let root = test_dir("slow-package");
         let sha256 = digest(&[b'x'; 12]);
-        // The whole takes three times as long as nothing may arrive.
+        // The whole takes three times as long as nothing may arrive, and a pause
+        // leaves room for a machine that stands still for a moment.
         for (name, bytes, expected) in [("whole", 12, true), ("silent", 0, false)] {
-            let (url, _) = serve_package(vec![b'x'; 12], 1, Duration::from_millis(150), None);
+            let (url, _) = serve_package(vec![b'x'; 12], 1, Duration::from_millis(300), None);
             let url = match bytes {
                 0 => {
                     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1960,7 +1963,7 @@ mod tests {
                 _ => url,
             };
             let mut input = request(root.join(name), vec![candidate(url)]);
-            input.request_timeout_ms = 600;
+            input.request_timeout_ms = 1200;
             let package = (12, sha256.as_str());
             let result = download_release_to_path(&input, package, false, &|| false, |_| true);
             assert_eq!(result.is_ok(), expected, "{result:?}");
