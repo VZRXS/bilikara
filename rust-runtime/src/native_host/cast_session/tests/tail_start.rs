@@ -24,6 +24,10 @@ impl Song {
     /// `jumps` holds from the first Play, or the whole file would be there
     /// already.
     pub(super) fn reading(mode: &str, l1: bool, jumps: Option<(f64, f64)>) -> Self {
+        Self::on(mode, l1, |tv| tv.jumps = jumps)
+    }
+    /// On a receiver that is as `prepare` leaves it before anything plays.
+    pub(super) fn on(mode: &str, l1: bool, prepare: impl FnOnce(&mut ReceiverState)) -> Self {
         let plain = (!l1).then(WithoutL1::new);
         let host = Host::with_initial_storage(30, None, true);
         host.use_long_tracks();
@@ -45,7 +49,7 @@ impl Song {
             });
             state.duration = END as u64;
             state.declared_length = true;
-            state.jumps = jumps;
+            prepare(&mut state);
         }
         host.connect_mode(receiver.renderer(), mode);
         let song = Self {

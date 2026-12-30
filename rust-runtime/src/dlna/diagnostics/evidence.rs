@@ -85,6 +85,10 @@ pub(crate) struct TransportPoll {
     pub position_advanced: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_reopen: Option<&'static str>,
+    /// The two answers contradict each other. Nothing was judged by them, and
+    /// the receiver was asked again at once.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub asked_again: bool,
     pub position_duration_ratio: Option<f64>,
     pub elapsed_ms: u64,
     pub transport_error: Option<&'static str>,
