@@ -49,6 +49,8 @@ struct Wait {
     confirmed: bool,
     /// The user paused during the gap: nothing advances by itself.
     user: bool,
+    /// Readings in a row that named somebody else's media.
+    foreign: u32,
     result: SongSwitch,
 }
 
@@ -56,9 +58,11 @@ pub(super) enum Step {
     Normal,
     /// The song is over but still the current one. Skip ordinary monitoring.
     Wait,
-    /// The queue moved; `ready` when the next song can start at once.
+    /// The queue moved; `ready` when the next song can start at once. `owed`
+    /// when the session was cancelled before the receiver got its Stop.
     Advanced {
         ready: bool,
+        owed: bool,
     },
 }
 
@@ -407,6 +411,11 @@ impl Driver {
                 }
             }
         } else {
+            // Somebody else's media can have ended a wait. The receiver does not
+            // hold the song any more: only a new start sings it again.
+            if matches!(control, Some(Control::Seek(_))) {
+                self.rebuild = with_app(|app| Ok(app.native().cast.song_over()))?;
+            }
             if !enabled || !has_next {
                 // Nothing to end early: the ordinary interval applies again.
                 self.song = None;
@@ -494,6 +503,8 @@ impl Driver {
             with_app(|app| {
                 out.start = app.native().cast.position;
                 let delay = app.native_cast_queue(0)?.advance_delay_seconds.clamp(0, 30);
+                // Another audio track chosen meanwhile does not cost the gap.
+                deadline = now + Duration::from_secs(delay as u64);
                 let s = &app.native().cast;
                 // The song is over for the queue as well. A command that came
                 // with the confirmation decides about it first.
@@ -503,7 +514,6 @@ impl Driver {
                         expected_playback_generation: out.playback_generation,
                         now: self::now(),
                     })?;
-                    deadline = now + Duration::from_secs(delay as u64);
                 }
                 Ok(())
             })?;
@@ -525,6 +535,7 @@ impl Driver {
             replied: now,
             confirmed,
             user: false,
+            foreign: 0,
             result: match answer {
                 Answer::Paused => route("early_pause", None),
                 Answer::Direct(reason) => route("early_direct", Some(reason)),
@@ -552,28 +563,47 @@ impl Driver {
         // never the pause of a user.
         let mut advance = !wait.user && (!enabled || !ready || now >= wait.deadline);
         if !advance && now >= wait.poll {
-            let limit = if wait.user {
-                MONITOR_TIMEOUT
-            } else {
-                MONITOR_TIMEOUT.min(wait.deadline.saturating_duration_since(now))
-            };
-            let state = tokio::select! {
+            let until = (!wait.user).then_some(wait.deadline);
+            let reply = tokio::select! {
                 biased;
                 _ = session.cancel.cancelled() => return Ok(Step::Wait),
                 _ = command_pending(id) => return Ok(Step::Wait),
-                state = tokio::time::timeout(limit, gap_poll(session, out)) => state.ok().flatten(),
+                reply = ask(session, &mut out.track, until) => reply,
             };
-            let polled = Instant::now();
-            wait.poll = polled + Duration::from_millis(500);
-            match state {
-                // The receiver's own remote control resumed the last second.
-                Some(TransportState::Playing) => advance = true,
-                Some(TransportState::Stopped | TransportState::NoMedia) => advance = !wait.user,
-                _ => {}
-            }
-            if state.is_some() {
-                wait.replied = polled;
-            } else if polled.duration_since(wait.replied) >= RECEIVER_SILENCE {
+            wait.poll = Instant::now() + Duration::from_millis(500);
+            if let Some(reply) = reply {
+                wait.replied = reply.at;
+                // Not in the race above: that ends as soon as a room is held,
+                // and one wrong address gets a second look as in the monitor.
+                let ours = observe_track(
+                    id,
+                    out.generation,
+                    reply.relation.unwrap_or_default(),
+                    session.client,
+                    &mut out.track,
+                    session.cancel,
+                )
+                .await;
+                match reply.relation {
+                    Some(TrackRelation::Different) => wait.foreign += 1,
+                    Some(_) => wait.foreign = 0,
+                    None => {}
+                }
+                // A pause of the user holds the gap whoever plays meanwhile.
+                if wait.foreign >= 2 && !wait.user && !karaoke_room()? {
+                    self.give_way(session, out);
+                    return Ok(Step::Normal);
+                }
+                // Whatever another player's media does says nothing about the gap.
+                match reply.state.filter(|_| ours) {
+                    // The receiver's own remote control resumed the last second.
+                    Some(TransportState::Playing) => advance = true,
+                    Some(TransportState::Stopped | TransportState::NoMedia) if !wait.user => {
+                        advance = true;
+                    }
+                    _ => {}
+                }
+            } else if wait.replied.elapsed() >= RECEIVER_SILENCE {
                 session.trace.end_mechanism(EndMechanism::ReceiverSilent);
                 return Err(error("cast_receiver_unreachable"));
             }
@@ -629,12 +659,33 @@ impl Driver {
             .receiver_end(out.id, diagnostics::ReceiverEnd::NaturalEnd);
         // The start of a ready song brings its own Stop. Without one nothing
         // would release the receiver while the queue waits.
+        let mut owed = false;
         if !ready {
             self.late = None;
-            let stop = soap(session.client.stop(session.cancel)).await;
-            self::record(session, out.id, &stop);
+            match still_there(id, session.client, &mut out.track, session.cancel).await {
+                Some(true) => {
+                    let stop = soap(session.client.stop(session.cancel)).await;
+                    self::record(session, out.id, &stop);
+                    owed = stop.result.is_err() && session.cancel.is_cancelled();
+                }
+                Some(false) => {}
+                None => owed = true,
+            }
         }
-        Ok(Step::Advanced { ready })
+        Ok(Step::Advanced { ready, owed })
+    }
+
+    /// Somebody else's media plays. The ordinary monitor goes on, as in the
+    /// middle of a song. The song is still known to be over: no other track or
+    /// setting of it and no composed picture takes the receiver back by itself.
+    fn give_way(&mut self, session: &Session<'_>, out: &mut Output) {
+        self.wait = None;
+        if let Some(live) = &out.live {
+            session.endpoint.resume_live_pacing(out.generation);
+            live.stream.set_paused(false, false);
+        }
+        out.lose_sight();
+        update(session.id, |s| s.early.gap = None);
     }
 }
 
@@ -676,25 +727,49 @@ async fn confirm(session: &Session<'_>, output: u64) -> Answer {
     }
 }
 
-/// None when the receiver did not answer. Also gives a room its chance to
-/// take the receiver back.
-async fn gap_poll(session: &Session<'_>, out: &mut Output) -> Option<TransportState> {
-    let state = session
-        .client
-        .get_transport_info(session.cancel)
-        .await
-        .result
-        .ok()?;
-    let (_, relation, _) = out.track.position(session.client, session.cancel).await;
-    let ours = observe_track(
-        session.id,
-        out.generation,
-        relation,
-        session.client,
-        &mut out.track,
-        session.cancel,
-    )
-    .await;
-    // Whatever another player's media does says nothing about the gap.
-    Some(if ours { state } else { TransportState::Unknown })
+/// What the receiver said in the gap.
+struct Reply {
+    at: Instant,
+    /// None after a refusal.
+    state: Option<TransportState>,
+    /// None when the question for the address got no answer.
+    relation: Option<TrackRelation>,
+}
+
+/// None when the receiver did not answer. Each question has its own time, but
+/// none outlasts the gap.
+async fn ask(session: &Session<'_>, track: &mut Track, until: Option<Instant>) -> Option<Reply> {
+    let left = |at: Instant| at.saturating_duration_since(Instant::now());
+    let limit = || until.map_or(MONITOR_TIMEOUT, |at| left(at).min(MONITOR_TIMEOUT));
+    let transport = session.client.get_transport_info(session.cancel);
+    let transport = tokio::time::timeout(limit(), transport).await.ok()?;
+    if !answered(&transport) {
+        return None;
+    }
+    let at = Instant::now();
+    let position = track.position(session.client, session.cancel);
+    let position = tokio::time::timeout(limit(), position).await.ok();
+    Some(Reply {
+        at,
+        state: transport.result.ok(),
+        relation: position
+            .filter(|(operation, ..)| answered(operation))
+            .map(|(_, relation, _)| relation),
+    })
+}
+
+/// A refusal is an answer too: the receiver is there.
+fn answered<T>(operation: &Operation<T>) -> bool {
+    match &operation.result {
+        Ok(_) => true,
+        Err(e) => !e.is_cancelled() && (!e.is_network() || e.http_status.is_some()),
+    }
+}
+
+/// Such a room takes its receiver back by the handoff.
+fn karaoke_room() -> Result<bool, ApiError> {
+    with_app(|app| {
+        let room = app.native().cast.room.as_ref();
+        Ok(room.and_then(|r| r.room_kind()) == Some("ktv"))
+    })
 }

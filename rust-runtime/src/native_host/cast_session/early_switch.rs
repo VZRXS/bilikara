@@ -99,6 +99,21 @@ impl State {
         self.early.over == Some((self.operation, self.generation, self.playback_generation))
     }
 
+    /// Another track of the current song has a playback generation of its own.
+    /// That the song is over, or that the App left the screen during it, stays
+    /// true.
+    pub(crate) fn follow_track(&mut self, generation: u64) {
+        let before = std::mem::replace(&mut self.playback_generation, generation);
+        if let Some((_, _, song)) = &mut self.early.over
+            && *song == before
+        {
+            *song = generation;
+        }
+        if self.left_screen == Some(before) {
+            self.left_screen = Some(generation);
+        }
+    }
+
     pub(crate) fn song_gap(&self) -> Option<&SongGap> {
         let (owner, gap) = self.early.gap.as_ref()?;
         (*owner == (self.operation, self.generation, self.playback_generation)
@@ -190,6 +205,28 @@ mod tests {
         state.record("box", result);
         state.forget("box");
         assert_eq!(state.result("box"), (None, 0));
+    }
+
+    #[test]
+    fn another_track_is_still_the_same_song() {
+        let mut state = State {
+            operation: 1,
+            generation: 2,
+            playback_generation: 3,
+            left_screen: Some(3),
+            ..Default::default()
+        };
+        state.early.over = Some((1, 2, 3));
+        state.follow_track(4);
+        assert_eq!(state.playback_generation, 4);
+        assert!(state.song_over());
+        assert_eq!(state.left_screen, Some(4));
+        // What belongs to an earlier song stays there.
+        state.early.over = Some((1, 2, 2));
+        state.left_screen = Some(2);
+        state.follow_track(5);
+        assert!(!state.song_over());
+        assert_eq!(state.left_screen, Some(2));
     }
 
     #[test]

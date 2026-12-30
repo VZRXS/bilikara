@@ -7,6 +7,7 @@ use crate::app_state::cast::LivePause;
 /// Length of the 30 second fixtures.
 const END: f64 = 30.0;
 const COMMANDS: [&str; 5] = ["Pause", "Play", "Seek", "Stop", "SetAVTransportURI"];
+const STRANGER: &str = "http://room.invalid/other";
 
 /// A receiver that plays the first of three songs in real time.
 struct Stage {
@@ -34,16 +35,7 @@ impl Stage {
             host.post("/api/player/key-shift", json!({"key_shift":2}))
                 .unwrap();
         }
-        let receiver = Receiver::new();
-        receiver.state.lock().unwrap().media = Some(Media {
-            end: END,
-            position: 0.0,
-            at: Instant::now(),
-            pauses: Vec::new(),
-            stops: Vec::new(),
-            ended: 0,
-        });
-        receiver.state.lock().unwrap().duration = END as u64;
+        let receiver = Self::receiver();
         let renderer = receiver.renderer();
         let key = renderer_key(&renderer);
         host.connect_mode(renderer, mode);
@@ -61,6 +53,46 @@ impl Stage {
                 && stage.receiver.state.lock().unwrap().bytes > 0
         });
         stage
+    }
+    /// The receiver of a karaoke room, which can take it back.
+    fn in_room(delay: u64) -> Self {
+        let host = Host::with_initial_storage(30, None, true);
+        host.use_long_tracks();
+        host.post("/api/player/advance-delay", json!({"delay_seconds": delay}))
+            .unwrap();
+        let receiver = Self::receiver();
+        host.post("/api/cast/connect", json!({"purek_qr":receiver.qr()}))
+            .unwrap();
+        let playing = host.wait(|s| {
+            s["media_output"]["room_handoff"]["can_yield"] == true
+                && s["cast"]["receiver_state"] == "playing"
+                && receiver.state.lock().unwrap().bytes > 0
+        });
+        let stage = Self {
+            host,
+            receiver,
+            key: playing["cast"]["selected"].as_str().unwrap().into(),
+            live: true,
+            _plain: None,
+        };
+        stage.switch(true);
+        stage
+    }
+    fn receiver() -> Receiver {
+        let receiver = Receiver::new();
+        {
+            let mut state = receiver.state.lock().unwrap();
+            state.duration = END as u64;
+            state.media = Some(Media {
+                end: END,
+                position: 0.0,
+                at: Instant::now(),
+                pauses: Vec::new(),
+                stops: Vec::new(),
+                ended: 0,
+            });
+        }
+        receiver
     }
     fn switch(&self, enabled: bool) {
         loop {
@@ -205,6 +237,32 @@ impl Stage {
     }
     fn receiver_says(&self, state: &'static str) {
         self.receiver.state.lock().unwrap().state = state;
+    }
+    /// Somebody else plays a film there. The receiver answers nobody before
+    /// `meanwhile` is over, so that the Host cannot know of it by then.
+    fn taken(&self, meanwhile: impl FnOnce(&Host)) {
+        let mut state = self.receiver.state.lock().unwrap();
+        let media = state.media.as_mut().unwrap();
+        media.end = 600.0;
+        media.position = 40.0;
+        media.at = Instant::now();
+        state.state = "PLAYING";
+        let ours = state.track_uri.replace(STRANGER.into());
+        let ours = ours.expect("the receiver names its media");
+        assert!(ours.starts_with("http://127."), "{ours}");
+        meanwhile(&self.host);
+    }
+    /// What the receiver plays is still the film.
+    fn left_alone(&self) {
+        let state = self.receiver.state.lock().unwrap();
+        assert_eq!(state.state, "PLAYING");
+        assert_eq!(state.track_uri.as_deref(), Some(STRANGER));
+    }
+    /// How often the receiver was asked for its position.
+    fn asked(&self) -> usize {
+        let state = self.receiver.state.lock().unwrap();
+        let names = state.timeline.iter().map(|(_, name)| name);
+        names.filter(|name| *name == "GetPositionInfo").count()
     }
     fn media<T>(&self, read: impl Fn(&Media) -> T) -> T {
         read(self.receiver.state.lock().unwrap().media.as_ref().unwrap())
@@ -1248,29 +1306,20 @@ fn a_refused_next_song_releases_the_receiver() {
     }
 }
 
-/// Somebody else took the receiver during the gap. Their song is not ours to
-/// stop, whatever becomes of the next one of ours.
+/// Somebody else took the receiver just before the next song was wanted. Their
+/// song is not ours to stop, whatever becomes of the next one of ours.
 #[test]
 #[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; gaps in real time"]
 fn a_refused_next_song_leaves_a_stranger_alone() {
     let _serial = serial();
     for (mode, l1) in [("file", false), ("live", true)] {
-        let stage = Stage::with(mode, l1, 5, refuses_second);
+        let stage = Stage::with(mode, l1, 30, refuses_second);
         let started = stage.commands().len();
-        stage.reach_gap();
-        let ours = {
-            let mut state = stage.receiver.state.lock().unwrap();
-            let media = state.media.as_mut().unwrap();
-            media.end = 600.0;
-            media.position = 40.0;
-            media.at = Instant::now();
-            state.state = "PLAYING";
-            state
-                .track_uri
-                .replace("http://room.invalid/other".into())
-                .expect("the receiver names its media")
-        };
-        assert!(ours.starts_with("http://127."), "{ours}");
+        let gap = stage.reach_gap();
+        stage.taken(|host| {
+            let body = json!({"action":"next","playback_generation":gap["playback_generation"]});
+            host.post("/api/cast/command", body).unwrap();
+        });
         stage.until(12, |s| {
             s["current_item"]["id"] == "song-two" && s["cast"]["output_enabled"] == false
         });
@@ -1284,13 +1333,302 @@ fn a_refused_next_song_leaves_a_stranger_alone() {
         stage.host.post("/api/cast/disconnect", json!({})).unwrap();
         thread::sleep(Duration::from_millis(1500));
         assert_eq!(stage.commands()[started..], ["Pause"], "{mode}");
-        let state = stage.receiver.state.lock().unwrap();
-        assert_eq!(state.state, "PLAYING");
+        stage.left_alone();
+    }
+}
+
+/// The queue runs out in the gap: the song that is over leaves the receiver, but
+/// a film of somebody else stays.
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; gaps in real time"]
+fn an_empty_queue_leaves_a_stranger_alone() {
+    let _serial = serial();
+    for (mode, l1) in [("file", false), ("live", true)] {
+        let stage = Stage::new(mode, l1, 30);
+        stage.remove("song-two");
+        let started = stage.commands().len();
+        stage.reach_gap();
+        stage.taken(|host| {
+            host.post("/api/playlist/remove", json!({"item_id":"song-three"}))
+                .unwrap();
+        });
+        let snap = stage.until(8, |s| s["current_item"].is_null());
+        assert_eq!(snap["cast"]["connected"], true, "{mode}");
+        thread::sleep(Duration::from_secs(2));
+        assert_eq!(stage.commands()[started..], ["Pause"], "{mode}");
+        // Nor when we leave.
+        stage.host.post("/api/cast/disconnect", json!({})).unwrap();
+        thread::sleep(Duration::from_millis(1500));
+        assert_eq!(stage.commands()[started..], ["Pause"], "{mode}");
+        stage.left_alone();
+    }
+}
+
+/// The queue ran out, and the user disconnects before the receiver said whose
+/// media it holds. It gets its Stop from the cleanup, once.
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; gaps in real time"]
+fn a_disconnect_right_after_the_queue_ran_out() {
+    let _serial = serial();
+    for (mode, l1) in [("file", false), ("live", true)] {
+        let stage = Stage::new(mode, l1, 30);
+        stage.remove("song-two");
+        let started = stage.commands().len();
+        stage.reach_gap();
+        stage.receiver.state.lock().unwrap().hang_on = Some("GetPositionInfo");
+        stage.remove("song-three");
+        // The question that is on its way has its time first.
+        stage.until(8, |s| s["current_item"].is_null());
+        assert_eq!(stage.commands()[started..], ["Pause"], "{mode}");
+        stage.host.post("/api/cast/disconnect", json!({})).unwrap();
+        stage.until(3, |_| stage.commands()[started..] == ["Pause", "Stop"]);
+        // Not again when the question would have run out.
+        thread::sleep(Duration::from_secs(5));
+        assert_eq!(stage.commands()[started..], ["Pause", "Stop"], "{mode}");
+        assert_eq!(stage.host.snapshot()["cast"]["connected"], false);
+    }
+}
+
+/// Somebody else casts to a television that waits for our next song. That is no
+/// end of the wait but of our turn, until a person here wants the receiver again.
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; gaps in real time"]
+fn a_stranger_in_the_gap_keeps_the_receiver() {
+    let _serial = serial();
+    for (mode, l1) in [("file", false), ("file", true), ("live", true)] {
+        let case = format!("{mode} l1={l1}");
+        let stage = Stage::new(mode, l1, 8);
+        let started = stage.commands().len();
+        stage.reach_gap();
+        // One wrong address alone changes nothing.
+        let before = stage.asked();
+        stage.receiver.state.lock().unwrap().stale_once = true;
+        stage.until(4, |_| stage.asked() >= before + 3);
+        let snap = stage.host.snapshot();
+        assert_eq!(snap["cast"]["song_gap"]["state"], "waiting", "{case}");
+
+        stage.taken(|_| {});
+        stage.until(4, |s| s["cast"]["song_gap"].is_null());
+        // Longer than the gap, and whatever that film does is not our song. Three
+        // stops of our own would begin a recovery.
+        for (state, seconds) in [("PLAYING", 3), ("PAUSED_PLAYBACK", 3), ("STOPPED", 8)] {
+            stage.receiver_says(state);
+            let from = Instant::now();
+            while from.elapsed() < Duration::from_secs(seconds) {
+                let snap = stage.host.snapshot();
+                assert_eq!(snap["current_item"]["id"], "song-one", "{case} {state}");
+                assert_eq!(snap["cast"]["phase"], "active", "{case} {state}");
+                assert_eq!(snap["cast"]["is_paused"], false, "{case} {state}");
+                assert_eq!(snap["cast"]["error_code"], Value::Null, "{case} {state}");
+                thread::sleep(Duration::from_millis(50));
+            }
+            assert_eq!(stage.commands()[started..], ["Pause"], "{case} {state}");
+        }
+        // Next is a person's wish, and is followed at once.
+        stage.host.command("next");
+        let snap = stage.next_song(8);
+        stage.settled_once(&snap);
         assert_eq!(
-            state.track_uri.as_deref(),
-            Some("http://room.invalid/other")
+            stage.commands()[started..],
+            ["Pause", "Stop", "SetAVTransportURI", "Play"],
+            "{case}"
         );
     }
+}
+
+/// After that the song can still be sung again, with a new start. In a gap that
+/// the user holds a stranger changes nothing: Play starts the next song.
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; gaps in real time"]
+fn a_person_takes_the_receiver_back_from_a_stranger() {
+    let _serial = serial();
+    for mode in ["file", "live"] {
+        let stage = Stage::new(mode, mode == "live", 30);
+        stage.reach_gap();
+        stage.taken(|_| {});
+        stage.until(4, |s| s["cast"]["song_gap"].is_null());
+        let starts = stage.count("SetAVTransportURI");
+        stage.seek(10.0);
+        let snap = stage.until(8, |s| {
+            s["cast"]["busy"] == false && stage.count("SetAVTransportURI") == starts + 1
+        });
+        assert_eq!(snap["current_item"]["id"], "song-one", "{mode}");
+        assert_eq!(snap["cast"]["is_paused"], false, "{mode}");
+        // It plays again, so it takes another track again.
+        stage.other_track().unwrap();
+        stage.until(12, |s| {
+            s["current_item"]["selected_audio_variant_id"] == "alternate"
+                && s["cast"]["busy"] == false
+        });
+        drop(stage);
+
+        let stage = Stage::new(mode, mode == "live", 5);
+        let started = stage.commands().len();
+        stage.reach_gap();
+        stage.host.command("pause");
+        stage.taken(|_| {});
+        let before = stage.asked();
+        stage.until(6, |_| stage.asked() >= before + 4);
+        let snap = stage.host.snapshot();
+        assert_eq!(snap["current_item"]["id"], "song-one", "{mode}");
+        assert_eq!(snap["cast"]["is_paused"], true, "{mode}");
+        assert_eq!(stage.commands()[started..], ["Pause"], "{mode}");
+        stage.host.command("play");
+        let snap = stage.next_song(8);
+        stage.settled_once(&snap);
+        assert_eq!(snap["cast"]["is_paused"], false, "{mode}");
+        assert_eq!(
+            stage.commands()[started..],
+            ["Pause", "Stop", "SetAVTransportURI", "Play"],
+            "{mode}"
+        );
+    }
+}
+
+/// A room that names one wrong address in the gap still waits for our song.
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; gaps in real time"]
+fn one_wrong_address_in_the_gap_does_not_give_a_room_away() {
+    let _serial = serial();
+    let stage = Stage::in_room(8);
+    let started = stage.commands().len();
+    stage.reach_gap();
+    let before = stage.asked();
+    stage.receiver.state.lock().unwrap().stale_once = true;
+    // The wrong one, the second look and an ordinary question after it.
+    stage.until(6, |s| {
+        stage.asked() >= before + 4 && s["media_output"]["room_handoff"]["state"] == "active"
+    });
+    let snap = stage.next_song(14);
+    stage.settled_once(&snap);
+    assert_eq!(
+        stage.commands()[started..],
+        ["Pause", "Stop", "SetAVTransportURI", "Play"]
+    );
+    drop(stage);
+
+    // One that goes on naming it was taken back.
+    let stage = Stage::in_room(30);
+    let started = stage.commands().len();
+    stage.reach_gap();
+    stage.taken(|_| {});
+    let snap = stage.until(6, |s| {
+        s["media_output"]["room_handoff"]["state"] == "foreign"
+    });
+    assert_eq!(snap["current_item"]["id"], "song-one");
+    assert_eq!(stage.commands()[started..], ["Pause"]);
+    stage.left_alone();
+}
+
+/// A receiver that answers half of the questions, or refuses one, is there.
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; gaps in real time"]
+fn a_receiver_that_answers_in_part_is_not_lost() {
+    let _serial = serial();
+    for (mode, quirk) in [
+        ("file", "silent about the address"),
+        ("live", "silent about the address"),
+        ("file", "refuses its state"),
+    ] {
+        let stage = Stage::new(mode, true, 12);
+        stage.reach_gap();
+        {
+            let mut state = stage.receiver.state.lock().unwrap();
+            if quirk == "refuses its state" {
+                state.fault_on = Some("GetTransportInfo");
+            } else {
+                state.hang_on = Some("GetPositionInfo");
+            }
+        }
+        // A receiver that says nothing for so long is lost.
+        let from = Instant::now();
+        while from.elapsed() < Duration::from_millis(9500) {
+            let snap = stage.host.snapshot();
+            assert_eq!(
+                snap["cast"]["error_code"],
+                Value::Null,
+                "{mode} {quirk} {:?}",
+                from.elapsed()
+            );
+            assert_eq!(snap["cast"]["song_gap"]["state"], "waiting");
+            thread::sleep(Duration::from_millis(50));
+        }
+        {
+            let mut state = stage.receiver.state.lock().unwrap();
+            state.fault_on = None;
+            state.hang_on = None;
+        }
+        let snap = stage.next_song(12);
+        stage.settled_once(&snap);
+        assert_eq!(stage.count("SetAVTransportURI"), 2, "{mode} {quirk}");
+    }
+}
+
+/// Another track is chosen while our Pause waits for its confirmation. The gap
+/// that follows is as long as ever.
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; gaps in real time"]
+fn another_track_during_the_pause_keeps_the_gap() {
+    let _serial = serial();
+    for mode in ["file", "live"] {
+        let stage = Stage::new(mode, true, 5);
+        stage.receiver.state.lock().unwrap().hide_pause = true;
+        stage.near_end();
+        stage.until(8, |s| s["cast"]["song_gap"]["state"] == "pausing");
+        stage.other_track().unwrap();
+        stage.receiver.state.lock().unwrap().hide_pause = false;
+        stage.until(3, |s| s["cast"]["song_gap"]["state"] == "waiting");
+        let snap = stage.next_song(12);
+        stage.settled_once(&snap);
+        let timeline = stage.timeline();
+        let pause = timeline.iter().position(|(_, a)| a == "Pause").unwrap();
+        let waited = timeline[pause + 1].0.duration_since(timeline[pause].0);
+        let waited = waited.as_secs_f64();
+        assert!((4.9..7.5).contains(&waited), "{mode} {waited}");
+        assert_eq!(stage.count("Pause"), 1, "{mode}");
+        assert_eq!(
+            stage.switches(),
+            [json!({"path":"early_pause","reason":null})],
+            "{mode}"
+        );
+    }
+}
+
+/// The same song goes on after another track of it: over is over, and the
+/// composed picture still waits for the next one.
+#[test]
+fn another_track_leaves_the_song_over_and_the_picture_away() {
+    let _serial = serial();
+    let host = Host::with_initial_storage(30, None, true);
+    let operation = cast_for_recovery(&host);
+    let before = with_app(|app| {
+        let cast = &mut app.native().cast;
+        cast.phase = Phase::Active;
+        cast.delivered = true;
+        cast.l1 = true;
+        let song = cast.playback_generation;
+        cast.early.over = Some((operation, cast.generation, song));
+        cast.left_screen = Some(song);
+        Ok(song)
+    })
+    .unwrap();
+    let item = host.snapshot()["current_item"].clone();
+    host.post(
+        "/api/player/audio-variant",
+        json!({"item_id":item["id"],"expected_item_incarnation_id":item["item_incarnation_id"],
+            "variant_id":"alternate"}),
+    )
+    .unwrap();
+    with_app(|app| {
+        let song = app.current_program()?.playback_generation;
+        assert_ne!(song, before);
+        let cast = &app.native().cast;
+        assert_eq!(cast.playback_generation, song);
+        assert!(cast.song_over());
+        assert_eq!(cast.left_screen, Some(song));
+        Ok(())
+    })
+    .unwrap();
 }
 
 /// The user disconnects while the receiver is asked what it holds, and it does

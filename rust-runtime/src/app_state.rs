@@ -5843,7 +5843,9 @@ impl AppState {
         {
             // The new program generation names a track change inside the same
             // L1 producer; all other program changes still retire its URI.
-            self.native_session.cast.playback_generation = data.playback_generation;
+            self.native_session
+                .cast
+                .follow_track(data.playback_generation);
         }
         response
     }

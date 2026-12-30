@@ -2251,6 +2251,15 @@ fn test_output(item: PlaylistItem, playback_generation: u64, anchor: f64) -> Out
 }
 
 impl Output {
+    /// The receiver names other media: what was seen of this song says nothing
+    /// about its end any more.
+    fn lose_sight(&mut self) {
+        self.reopen.pending = None;
+        self.end_progress = EndProgress::default();
+        self.tail_start.forget();
+        self.consumption.reset();
+    }
+
     fn observe_playback(
         &self,
         app: &mut crate::app_state::AppState,
@@ -2582,10 +2591,12 @@ async fn still_there(
 ) -> Option<bool> {
     let ours = with_app(|app| {
         let cast = &app.native().cast;
-        Ok(cast.operation == id && !cast.room_held())
+        Ok((cast.operation == id).then(|| !cast.room_held()))
     });
-    if !matches!(ours, Ok(true)) {
-        return Some(false);
+    match ours {
+        Ok(Some(true)) => {}
+        Ok(None) => return None,
+        _ => return Some(false),
     }
     match tokio::time::timeout(MONITOR_TIMEOUT, old.position(client, cancel)).await {
         Ok((_, TrackRelation::Different, _)) => Some(false),
@@ -3235,7 +3246,7 @@ async fn play_session(
                     next_poll = last_response.at;
                     continue;
                 }
-                early_switch::Step::Advanced { ready } => {
+                early_switch::Step::Advanced { ready, owed } => {
                     // Nothing on the receiver ended by itself, so there is no
                     // gap after its end to observe.
                     auto_successor = Some((
@@ -3244,7 +3255,7 @@ async fn play_session(
                     ));
                     if let Some(live) = out.live.take() { live.stop().await; }
                     endpoint.clear_generation();
-                    attempted_output = ready;
+                    attempted_output = ready || owed;
                     leftover = output.take().filter(|_| ready).map(|old| old.track);
                     retire_prefetch(&mut prefetched, cancel).await?;
                     continue;
@@ -3261,9 +3272,12 @@ async fn play_session(
                 && out.l1
                 && let Some(baked) = out.baked.clone()
             {
-                match with_app(|app| Ok(media::Baked::current(app, &out.item)))?
-                    .filter(|wanted| *wanted != baked)
-                {
+                // Nobody waits for a new file of a song that is over.
+                let wanted = with_app(|app| {
+                    let over = app.native().cast.song_over();
+                    Ok(media::Baked::current(app, &out.item).filter(|_| !over))
+                })?;
+                match wanted.filter(|wanted| *wanted != baked) {
                     None => out.regenerate = None,
                     Some(wanted) => {
                         dsp_stale = true;
@@ -3565,12 +3579,9 @@ async fn play_session(
                     let relation = result.as_ref().map(|(_, relation, _)| *relation).unwrap_or_default();
                     verified = matches!(relation, TrackRelation::Same | TrackRelation::Alias);
                     if !observe_track(id, out.generation, relation, &client, &mut out.track, cancel).await {
-                        out.reopen.pending = None;
+                        out.lose_sight();
                         endpoint.take_file_reopen(out.generation);
                         update(id, |s| s.file_sample = None);
-                        out.end_progress = EndProgress::default();
-                        out.tail_start.forget();
-                        out.consumption.reset();
                         continue;
                     }
                     Some(result.map(|(op, _, handback)| (op, handback)))
@@ -7109,7 +7120,7 @@ async fn replace_file_track(
             out.growth = None;
             out.baked = Some(prepared.baked);
             update(id, |state| {
-                state.playback_generation = generation;
+                state.follow_track(generation);
                 state.track_error = None;
             });
         }
