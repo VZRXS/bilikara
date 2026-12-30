@@ -2,8 +2,8 @@
 // Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
 // Copied, translated or ported code keeps this notice and NOTICE.
 
-// The Host records the first visible toolbar notice on this device. Opening
-// the explanation and changing the setting are optional, including on upgrade.
+// The Host records the first visible notice on this device. Answering it and
+// changing the setting are optional, including on upgrade.
 (() => {
   const endpoint = "/api/catalog/upload";
   const element = id => document.getElementById(id);
@@ -12,18 +12,16 @@
   let settingsOpen = false;
   let busy = false;
   let shownHere = false;
+  let onScreen = false;
   let sequence = 0;
-  let origin = null;
-  let layers = null;
 
   const valid = data => typeof data?.enabled === "boolean" && typeof data?.informed === "boolean";
 
-  // Leave the line available in this window until a choice is made. A
-  // background tab or a phone on another page has not shown it yet.
+  // The notice stays in this window until it is answered. A background tab or
+  // another page has not shown it yet.
   async function rememberNotice() {
     if (shownHere || busy || !available || !value?.enabled || value.informed
-      || document.visibilityState !== "visible"
-      || !element("catalog-upload-notice-title")?.getClientRects().length) return;
+      || document.visibilityState !== "visible" || !onScreen) return;
     shownHere = true;
     try {
       // Never write the switch from a stale read. Another window might
@@ -35,46 +33,6 @@
       });
     } catch { /* A later visit can show it again if saving failed. */ }
   }
-  // Like the other toolbar menus: one at a time, and gone as soon as another
-  // layer opens, also without a click, or something else takes the focus.
-  function setOpen(open, {restoreFocus = false} = {}) {
-    if (open === state.uploadNoticeOpen) return;
-    const panel = element("catalog-upload-notice-panel"), more = element("catalog-upload-notice-more");
-    state.uploadNoticeOpen = open;
-    panel.classList.toggle("hidden", !open);
-    more.setAttribute("aria-expanded", String(open));
-    layers?.disconnect();
-    if (open) {
-      dismissRemoteQrPreview();
-      scheduleTopControlPopoverPositionSync();
-      layers = layers || new MutationObserver(() => {
-        if (primaryLayerOpen() || !panel.getClientRects().length) setOpen(false);
-      });
-      layers.observe(document.body, {subtree: true, childList: true, attributes: true, attributeFilter: ["open", "hidden", "class", "aria-modal", "aria-hidden"]});
-    } else if (restoreFocus) more.focus({preventScroll: true});
-  }
-  const outside = target => !target.closest?.("#catalog-upload-notice-panel, #catalog-upload-notice-more");
-  // Back to where the notice was entered, or else to the control beside it.
-  function returnFocus() {
-    const beside = element("remote-mini-trigger");
-    const target = [origin, beside].find(node => node?.isConnected && node.getClientRects().length && !node.disabled);
-    target?.focus({preventScroll: true});
-    // The focus was put there; nobody asked for its preview.
-    if (target === beside) dismissRemoteQrPreview();
-  }
-  function paintNotice() {
-    const notice = element("catalog-upload-notice");
-    if (!notice) return;
-    // The session and restore banners float over this strip; wait for them.
-    const covered = Boolean(document.querySelector("#critical-banner-region .is-visible"));
-    const visible = available && !covered && value?.enabled && (shownHere || !value.informed);
-    if (notice.hidden === !visible) return;
-    const focused = notice.contains(document.activeElement);
-    if (!visible) setOpen(false);
-    notice.hidden = !visible;
-    element("app-shell")?.classList.toggle("has-catalog-upload-notice", visible);
-    if (focused) returnFocus();
-  }
   function paint() {
     const group = element("catalog-upload-settings"), toggle = element("catalog-upload-toggle");
     if (!group || !toggle) return;
@@ -82,7 +40,8 @@
     toggle.disabled = busy || !value;
     if (!busy) toggle.checked = value?.enabled === true;
     for (const button of document.querySelectorAll("[data-catalog-upload-choice]")) button.disabled = busy;
-    paintNotice();
+    const notice = element("catalog-upload-notice");
+    if (notice) notice.hidden = !(available && value?.enabled && (shownHere || !value.informed));
   }
   function report(key) {
     const message = element("catalog-upload-message");
@@ -130,17 +89,12 @@
       busy = false;
       control.removeAttribute("aria-busy");
       paint();
-      // A disabled control loses the focus, so the notice cannot tell that it had it.
-      if (focused && document.activeElement === document.body) {
-        if (control.getClientRects().length) control.focus({preventScroll: true});
-        else if (element("catalog-upload-notice").contains(control)) returnFocus();
-      }
+      if (focused && document.activeElement === document.body && control.getClientRects().length) control.focus({preventScroll: true});
     }
     return saved;
   }
 
   async function choose(button) {
-    if (!state.uploadNoticeOpen || !button.getClientRects().length) return;
     const off = button.dataset.catalogUploadChoice === "off";
     const change = off ? {enabled: false, informed: true} : {informed: true};
     if (await save(change, button) && !value.enabled) setAppMessage(t("catalogUpload.turnedOff"));
@@ -163,35 +117,19 @@
     if (!notice || !toggle) return;
     const title = element("catalog-upload-notice-title");
     new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.isIntersecting)) void rememberNotice();
+      onScreen = entries[entries.length - 1].isIntersecting;
+      if (onScreen) void rememberNotice();
     }).observe(title);
     document.addEventListener("visibilitychange", rememberNotice);
     notice.addEventListener("click", event => {
       const button = event.target.closest("[data-catalog-upload-choice]");
       if (button) void choose(button);
-      else if (event.target.closest("#catalog-upload-notice-more")) setOpen(!state.uploadNoticeOpen);
     });
-    notice.addEventListener("focusin", event => {
-      if (event.relatedTarget && !notice.contains(event.relatedTarget)) origin = event.relatedTarget;
-    });
-    // A click outside keeps the focus it moved; on plain page it goes back to View.
-    document.addEventListener("click", event => {
-      if (!state.uploadNoticeOpen || !outside(event.target)) return;
-      const focus = document.activeElement;
-      setOpen(false, {restoreFocus: (focus === document.body || notice.contains(focus))
-        && !event.target.closest("button, a, input, select, textarea, label, summary, [tabindex]")});
-    }, true);
-    document.addEventListener("focusin", event => {
-      if (state.uploadNoticeOpen && outside(event.target)) setOpen(false);
-    });
-    document.addEventListener("bilikara:i18n", () => { if (state.uploadNoticeOpen) scheduleTopControlPopoverPositionSync(); });
     toggle.addEventListener("change", () => void save({enabled: toggle.checked, informed: true}, toggle));
     window.addEventListener("focus", comeBack);
     document.addEventListener("visibilitychange", comeBack);
-    const banners = element("critical-banner-region");
-    if (banners) new MutationObserver(paintNotice).observe(banners, {subtree: true, attributes: true, attributeFilter: ["class"]});
   }
 
   install();
-  window.BilikaraCatalogUpload = Object.freeze({sync, setOpen});
+  window.BilikaraCatalogUpload = Object.freeze({sync});
 })();

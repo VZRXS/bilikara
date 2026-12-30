@@ -40,18 +40,23 @@ async function open(t, width = 1280, requester = '') {
   const page = await context.newPage();
   page.on('pageerror', error => assert.fail(error.message));
   await page.goto(host.base);
+  await page.waitForFunction(id => !document.querySelector(id).disabled, toggle);
+  // It stands with the quick request; a page that nobody opened has not shown it.
+  if (phone) {
+    assert.equal((await host.api(endpoint)).informed, false);
+    await page.locator('[data-android-page="request"]').click();
+  } else await page.evaluate(() => activateHostWorkspace('request'));
   await page.locator('#catalog-upload-notice-title').waitFor();
   return {page, home, saved: () => host.api(endpoint)};
 }
 
-test('the one-time line leaves quick requests usable without answering', async t => {
+test('the one-time notice leaves quick requests usable without answering', async t => {
   const {page, saved} = await open(t, 1280, 'Singer');
   const requests = [];
   await page.route('**/api/playlist/add', async route => {
     requests.push(route.request().postDataJSON());
     await route.fulfill({json: {ok: true, data: await page.evaluate(() => state.data)}});
   });
-  await page.evaluate(() => activateHostWorkspace('request'));
   await page.locator('[data-request-view="quick"]:visible').first().click();
   await page.locator('#url-input').fill('BV1xx411c7mD');
   assert.equal(await page.locator('#url-input').inputValue(), 'BV1xx411c7mD');
@@ -72,7 +77,6 @@ test('a failed opt-out save still turns uploads off and warns about restart', as
   await waitFor(async () => (await saved()).informed, 'first visible notice');
   mkdirSync(path.join(home, 'catalog-upload.pending'));
   await page.evaluate(() => setLanguage('en'));
-  await page.locator('#catalog-upload-notice-more').click();
   await page.locator('[data-catalog-upload-choice="off"]').click();
   await page.locator(notice).waitFor({state: 'hidden'});
   const warning = /off.*could not be saved.*Restarting.*last saved setting/s;
@@ -86,27 +90,29 @@ test('a failed opt-out save still turns uploads off and warns about restart', as
 for (const [width, choice] of [[1280, 'off'], [390, 'keep'], [320, 'off'], [360, 'keep']]) {
   test(`upload notice at ${width}px: ${choice}, then change the setting`, {timeout: 60000}, async t => {
     const {page, saved} = await open(t, width);
-    await page.locator('#catalog-upload-notice-more').click();
-    const text = page.locator('.catalog-upload-notice-text');
+    const text = page.locator('#catalog-upload-notice-text');
     await text.waitFor();
     for (const lang of ['zh', 'en', 'ja']) {
       await page.evaluate(lang => setLanguage(lang), lang);
       assert.match(await text.innerText(), {
-        zh: /共享曲库.*UP 主或收藏夹.*整批/s,
-        en: /shared catalog.*uploader or a favorite folder.*every entry/is,
-        ja: /投稿者情報.*共有ライブラリ.*投稿者やお気に入り.*全件/s,
+        zh: /点过的歌和来源.*资料.*上传.*设置/s,
+        en: /requested songs.*sources are uploaded.*Settings/is,
+        ja: /リクエストした曲とソース.*送信.*設定/s,
       }[lang]);
       assert.equal(await text.evaluate(node => getComputedStyle(node).textWrapStyle), 'pretty');
-      for (const id of ['#catalog-upload-notice-title', '#catalog-upload-notice-panel']) {
-        assert.ok(await page.locator(id).evaluate(node => {
-          const box = node.getBoundingClientRect();
-          return box.left >= 0 && box.right <= innerWidth + 1 && node.scrollWidth <= node.clientWidth + 1;
-        }), `${lang} ${id} fits at ${width}px`);
-      }
-      const buttons = page.locator('[data-catalog-upload-choice]');
-      assert.deepEqual(await buttons.evaluateAll(nodes => nodes.map(node =>
-        [...node.children].map(child => getComputedStyle(child).visibility))),
-        [['visible', 'hidden'], ['visible', 'hidden']], 'both actions hide Saving while idle');
+      const place = await page.locator(notice).evaluate(node => {
+        const box = node.getBoundingClientRect(), form = document.querySelector('#add-form').getBoundingClientRect();
+        const under = [...document.querySelectorAll('button, a[href], select, input')].filter(other => {
+          if (node.contains(other) || !other.checkVisibility({opacityProperty: true, visibilityProperty: true}) || other.closest('[inert]')) return false;
+          const {left, right, top, bottom} = other.getBoundingClientRect();
+          return Math.min(right, box.right) - Math.max(left, box.left) > 1 && Math.min(bottom, box.bottom) - Math.max(top, box.top) > 1;
+        });
+        return {inside: box.left >= 0 && box.right <= innerWidth && node.scrollWidth <= node.clientWidth + 1, below: box.top >= form.bottom,
+          bar: Boolean(document.querySelector('.topbar').querySelector('[id^="catalog-upload"]')), under: under.map(other => other.id || other.className)};
+      });
+      assert.deepEqual(place, {inside: true, below: true, bar: false, under: []}, `${lang} at ${width}px`);
+      assert.deepEqual(await page.locator('[data-catalog-upload-choice="off"] > span').evaluateAll(nodes => nodes.map(node => getComputedStyle(node).visibility)),
+        ['visible', 'hidden'], 'Saving is hidden while idle');
     }
     assert.equal(await text.evaluate(node => getComputedStyle(node).wordBreak), 'auto-phrase');
     await page.locator(`[data-catalog-upload-choice="${choice}"]`).click();
@@ -133,7 +139,7 @@ for (const [width, choice] of [[1280, 'off'], [390, 'keep'], [320, 'off'], [360,
     assert.ok(alignment.height >= 44 && Math.abs(alignment.offset) <= 1, `switch label at ${width}px: ${JSON.stringify(alignment)}`);
     await control.focus();
     assert.ok(await page.locator('#catalog-upload-description').evaluate(node =>
-      node.scrollWidth <= node.clientWidth + 1 && node.textContent.includes('共有ライブラリ')));
+      node.scrollWidth <= node.clientWidth + 1 && /自動更新.*全曲.*再生回数、長さ/s.test(node.textContent)));
     await page.keyboard.press('Space');
     await page.waitForFunction(([id, checked]) => {
       const node = document.querySelector(id);

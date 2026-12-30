@@ -60,21 +60,6 @@
         </button>
       </div>
       <div class="window-drag-region" id="window-drag-region" data-tauri-drag-region aria-hidden="true"></div>
-      <section class="catalog-upload-notice" id="catalog-upload-notice" hidden aria-labelledby="catalog-upload-notice-title" aria-live="polite">
-        <p class="catalog-upload-notice-title" id="catalog-upload-notice-title" data-i18n="catalogUpload.noticeTitle">歌曲资料会上传到共享曲库</p>
-        <button type="button" class="toolbar-button settings-tool-button catalog-upload-notice-more" id="catalog-upload-notice-more" aria-expanded="false" aria-controls="catalog-upload-notice-panel" aria-describedby="catalog-upload-notice-title" data-i18n="catalogUpload.view">查看</button>
-        <div class="cache-panel hidden" id="catalog-upload-notice-panel">
-          <p class="catalog-upload-notice-text" id="catalog-upload-notice-text" data-i18n="catalogUpload.notice"></p>
-          <div class="catalog-upload-notice-actions">
-            <button type="button" class="toolbar-button settings-busy-button" data-catalog-upload-choice="off">
-              <span data-i18n="catalogUpload.turnOff">关闭上传</span><span class="settings-busy-label" data-i18n="remoteIdentity.saving">保存中</span>
-            </button>
-            <button type="button" class="toolbar-button settings-busy-button" data-catalog-upload-choice="keep">
-              <span data-i18n="catalogUpload.keep">保持开启</span><span class="settings-busy-label" data-i18n="remoteIdentity.saving">保存中</span>
-            </button>
-          </div>
-        </div>
-      </section>
       <div class="top-controls">
         <div class="mode-control remote-mini-control" id="remote-mini-control">
           <button type="button" class="remote-mini-trigger" id="remote-mini-trigger" aria-expanded="false" aria-label="手机点歌" data-i18n-aria-label="top.mobileRemote"
@@ -1509,6 +1494,18 @@
                   data-i18n="request.next">顶歌</button>
                 <p class="help-text message-surface message-inline" id="form-message" role="status" aria-live="polite"></p>
               </form>
+              <section class="catalog-upload-notice" id="catalog-upload-notice" hidden aria-labelledby="catalog-upload-notice-title">
+                <p class="catalog-upload-notice-title" id="catalog-upload-notice-title" data-i18n="catalogUpload.title">共享曲库上传</p>
+                <p class="settings-supporting-text" id="catalog-upload-notice-text" data-i18n="catalogUpload.notice"></p>
+                <div class="catalog-upload-notice-actions">
+                  <button type="button" class="toolbar-button settings-tool-button cache-retry-current-button settings-busy-button" data-catalog-upload-choice="off">
+                    <span data-i18n="catalogUpload.turnOff">关闭上传</span><span class="settings-busy-label" data-i18n="remoteIdentity.saving">保存中</span>
+                  </button>
+                  <button type="button" class="toolbar-button settings-tool-button cache-retry-current-button settings-busy-button" data-catalog-upload-choice="keep">
+                    <span data-i18n="catalogUpload.keep">保持开启</span><span class="settings-busy-label" data-i18n="remoteIdentity.saving">保存中</span>
+                  </button>
+                </div>
+              </section>
             </section>
 
             <section class="request-subview request-search-view" id="request-search-panel" role="tabpanel"

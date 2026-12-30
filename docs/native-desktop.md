@@ -364,10 +364,10 @@ songs later. The Host takes the first, under the name of the song's requester, a
 rated the song by hand.
 
 When a Bilibili song request succeeds, the native Host can immediately queue its public
-metadata for the Catalog. Adding an uploader or a favorite folder can contribute all the
-entries fetched. A full queue or a failed delivery does not undo the local operation.
+metadata for the Catalog. Adding or refreshing an uploader or a favorite folder, also by itself
+after startup and login, can contribute all the new entries. A full queue or a failed delivery does not undo the local operation.
 
-The Host shows a one-time toolbar notice and offers a default-on switch in Settings. Turning
+The Host shows a one-time notice with the quick request and offers a default-on switch in Settings. Turning
 uploads off cancels unsent song and source contributions and prevents automatic removal of
 missing videos (provider code -404). Requests already sent may finish. Turning uploads back
 on does not replay skipped work, including source pulls still in the queue. If new favorite

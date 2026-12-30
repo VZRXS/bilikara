@@ -587,7 +587,7 @@
       const current = Number(title.style.getPropertyValue("--host-brand-fit")) || 1;
       canvas.font = `${style.fontStyle} ${style.fontWeight} ${parseFloat(style.fontSize) / current}px ${style.fontFamily}`;
       const natural = canvas.measureText(title.textContent.trim()).width;
-      const peers = [...topbar.children].filter(node => node !== brand && node.id !== "catalog-upload-notice" && visible(node));
+      const peers = [...topbar.children].filter(node => node !== brand && visible(node));
       const parts = [...brand.children].filter(node => node !== title && visible(node));
       const slot = topbar.clientWidth - parseFloat(bar.paddingLeft) - parseFloat(bar.paddingRight)
         - peers.reduce((sum, node) => sum + node.getBoundingClientRect().width + (parseFloat(bar.columnGap) || 0), 0)

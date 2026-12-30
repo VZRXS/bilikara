@@ -905,6 +905,9 @@ Choose a component by its role and reuse the shared definition. How to choose em
   the bar moves it, and stay 12px inside the window. Measure them without their animation. Phone access,
   Cast devices and runtime settings exclude each other; a dialog opened from Cast devices brings the menu
   back when it closes.
+- The top bar holds the wordmark, the states that it has and its menus. Nothing else goes there. What the app has to
+  say once, and what may wait for its answer, stands in the page that it is about, in the flow and over nothing: a
+  notice on the picture hides Start playback, one below the bar the tabs.
 - Only the window button and the native drag region maximize. A double click in the top bar stays an
   ordinary one.
 - Help bubbles choose above or below by the room there and stay in the window. Break long text at a clause,

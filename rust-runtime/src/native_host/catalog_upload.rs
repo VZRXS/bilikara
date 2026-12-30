@@ -118,7 +118,7 @@ pub(super) fn route(
                     session.revision += 1;
                 }
                 saved.map_err(|_| {
-                    ApiError::new(503, "catalog_upload_storage", "无法保存歌库上传设置")
+                    ApiError::new(503, "catalog_upload_storage", "无法保存曲库上传设置")
                 })?;
             }
         }
