@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import {mkdirSync, mkdtempSync, rmSync} from 'node:fs';
 import path from 'node:path';
 import test, {before} from 'node:test';
+import {isDeepStrictEqual} from 'node:util';
 import {chromium, webkit} from 'playwright';
 import {dictionary, idle, openManage} from './cast_browser_support.mjs';
 import {root} from './desktop_construction_support.mjs';
@@ -237,6 +238,16 @@ const look = page => page.evaluate(() => {
       const box = node.getBoundingClientRect(); return [box.left, box.top, box.width, box.height].map(Math.round).join(' '); }),
     kept: kept.every(media => media.isConnected)};
 });
+// The sheet arranges itself in a later frame, on a slow machine long after the
+// change that asked for it: the page as it stands once nothing moves any more.
+const settled = async page => {
+  for (let last; ;) {
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const now = await look(page);
+    if (isDeepStrictEqual(now, last)) return now;
+    last = now;
+  }
+};
 
 for (const engine of ENGINES) for (const [client, widths] of [['android', [320, 360]], ['desktop', [700, 1440]], ['remote', [320, 360, 700, 1440]]]) {
   test(`${engine.name()} ${client}: no page names the next song in the wait between two`, {timeout: 180000}, async t => {
@@ -252,7 +263,7 @@ for (const engine of ENGINES) for (const [client, widths] of [['android', [320, 
       for (const language of LANGUAGES) {
         await page.evaluate(language => { setLanguage(language); setAppMessage(''); }, language);
         await set(null);
-        const before = await look(page);
+        const before = await settled(page);
         assert.equal(before.toast, '');
         assert.equal(before.kept, true);
         for (const value of [gap(5, 'two', 'pausing'), gap(4), gap(3), gap(0), gap(null), gap(3, 'three'), gap(2, 'gone')]) {
@@ -266,7 +277,7 @@ for (const engine of ENGINES) for (const [client, widths] of [['android', [320, 
             // Everything else stands where it stood.
             await row.evaluate(node => { node.style.display = 'none'; });
           }
-          assert.deepEqual(await look(page), before, context);
+          assert.deepEqual(await settled(page), before, context);
           if (client === 'desktop') await row.evaluate(node => { node.style.display = ''; });
         }
       }
