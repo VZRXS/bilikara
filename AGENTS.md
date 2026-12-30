@@ -289,6 +289,10 @@ The [table of queue actions](docs/native-desktop.md#queue-ordering-rules) is the
 - Top and manual moves move only the selected ID; Next consumes the committed waiting head. None
   of them rebuilds the rest. Only the explicit Resort clears the waiting markers and rebuilds by
   seating and each singer's current order.
+- A song that waits for its media or its countdown can still be skipped by an explicit Next; only the
+  page's own end-of-song handling is held back. On the Host a press within 600 ms of a song change
+  belongs to the song that has just left, whoever changed it; Remote counts from its own Next only. A
+  held Enter counts once.
 - Only an ordinary cycle selection advances the stable singer-ID cursor; priority, manual and Play
   Now do not, and there is no missed-turn debt. An ordinary insertion keeps all existing relative
   order and fixed boundaries.
