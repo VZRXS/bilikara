@@ -2,8 +2,8 @@
 // Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
 // Copied, translated or ported code keeps this notice and NOTICE.
 
-// Next, pressed while the current song still waits for its media or for its
-// countdown. The shipped pages on a real native Host whose downloads hang: it
+// Next and Play now, pressed while the current song still waits for its media or
+// for its countdown. The shipped pages on a real native Host whose downloads hang: it
 // reaches the network through a proxy that never answers.
 import assert from 'node:assert/strict';
 import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
@@ -95,12 +95,18 @@ async function start(t, engine, {songs = 5, interval = 3, platform = 'desktop', 
     host, page, next, current, shown, open,
     // Past the time in which a second tap belongs to the song before.
     settle: () => page.waitForFunction(ms => performance.now() - songChangedAt >= ms, DOUBLE_TAP_MS),
+    // The menu of a waiting song.
+    playNow: async id => {
+      const row = page.locator(`#playlist .song-item[data-id="${id}"]`);
+      await row.locator('[data-action="toggle-menu"]').click();
+      await row.locator('[data-action="play-now"]').click();
+    },
     counting: id => page.waitForFunction(id => state.localAdvanceDelayDeadline > 0 && state.localAdvanceDelayItemId === id, id),
     // Holds the next press between the page and the Host.
-    hold: async () => {
+    hold: async (route = 'player/next') => {
       let release, arrived;
       const gate = new Promise(done => { release = done; }), sent = new Promise(done => { arrived = done; });
-      await page.route('**/api/player/next', async route => { arrived(); if (await gate === 'lost') await route.abort(); else await route.continue(); }, {times: 1});
+      await page.route(`**/api/${route}`, async route => { arrived(); if (await gate === 'lost') await route.abort(); else await route.continue(); }, {times: 1});
       return {get sent() { return inTime(sent); }, release};
     },
   };
@@ -118,7 +124,7 @@ const tapFast = page => page.evaluate(async ms => {
   for (; performance.now() - songChangedAt < ms; await wait()) elements.nextButton.click();
 }, DOUBLE_TAP_MS / 2);
 const queueRefused = page => page.waitForFunction(() => elements.appToast.textContent === t('remote.queueChanged')
-  && !elements.appToast.classList.contains('hidden') && elements.nextButton.getAttribute('aria-busy') !== 'true');
+  && !elements.appToast.classList.contains('hidden') && !document.querySelector('#next-button[aria-busy="true"], [data-action="play-now"][aria-busy="true"]'));
 
 for (const engine of [chromium, webkit]) {
   const name = engine.name();
@@ -270,5 +276,74 @@ for (const engine of [chromium, webkit]) {
     const remote = await open('/remote');
     await remote.evaluate(() => sendPlayerNext()); await shown('A5');
     assert.equal(await current(), 'A5');
+  });
+
+  test(`${name}: Play now takes the chosen song while another waits, also right after a change`, {skip, timeout: 60000}, async t => {
+    const {host, page, next, current, shown, hold, playNow} = await start(t, engine, {songs: 6});
+    const asked = [];
+    page.on('request', request => { if (request.url().endsWith('/api/playlist/play-now')) asked.push(request.postDataJSON().item_id); });
+    await next.click(); await shown('A1');
+    // The 600 ms after a change are about Next: a song that is named was meant.
+    await page.evaluate(() => { state.currentSongChangedAt = performance.now() + 60000; });
+    await playNow('A3'); await shown('A3');
+    assert.equal(await held(page), true);
+    // Pressed twice, and given another generation of the waiting song meanwhile, it is still asked for once.
+    const press = await hold('playlist/play-now');
+    await page.evaluate(() => {
+      const button = document.querySelector('#playlist .song-item[data-id="A4"] [data-action="play-now"]');
+      button.click(); button.click(); button.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+    });
+    await press.sent; await host.api('/api/player/restart-program', {});
+    // Only a person may do this: the end of a song stays held back.
+    assert.equal(await page.evaluate(() => handleLocalPlaybackEnded('media-ended')), false);
+    press.release(); await shown('A4');
+    assert.deepEqual(asked, ['A3', 'A4']);
+    assert.equal(await current(), 'A4');
+    assert.deepEqual((await host.api('/api/state')).playlist.map(item => item.id), ['A2', 'A5']);
+  });
+
+  test(`${name}: Play now during the countdown, and what a lost press leaves behind`, {skip, timeout: 60000}, async t => {
+    const {page, next, current, hold, counting, playNow} = await start(t, engine, {interval: 8, ready: true});
+    await next.click(); await counting('fixture-second');
+    const press = await hold('playlist/play-now');
+    await playNow('fixture-third'); await press.sent; press.release('lost');
+    await page.waitForFunction(() => !document.querySelector('[data-action="play-now"][aria-busy="true"]'));
+    await counting('fixture-second');
+    assert.equal(await current(), 'fixture-second');
+    await page.evaluate(() => document.querySelector('#playlist .song-item[data-id="fixture-third"] [data-action="play-now"]').click());
+    await counting('fixture-third');
+    assert.equal(await current(), 'fixture-third');
+  });
+
+  test(`${name}: Play now is refused for a queue that others have changed, and the song waits on`, {skip, timeout: 60000}, async t => {
+    const {host, page, next, current, shown, hold, playNow} = await start(t, engine);
+    await next.click(); await shown('A1');
+    const press = await hold('playlist/play-now');
+    await playNow('A3'); await press.sent;
+    await host.api('/api/playlist/remove', {item_id: 'A2', expected_queue_version: (await host.api('/api/state')).queue_version});
+    press.release(); await queueRefused(page);
+    assert.equal(await current(), 'A1');
+    assert.equal(await held(page), true);
+    await page.evaluate(() => document.querySelector('#playlist .song-item[data-id="A3"] [data-action="play-now"]').click());
+    await shown('A3');
+  });
+
+  test(`${name}: every other way to choose a song works while one waits`, {skip, timeout: 60000}, async t => {
+    const {host, page, next, current, shown, open, playNow} = await start(t, engine, {songs: 6, platform: 'android'});
+    await next.click(); await shown('A1');
+    // The same menu on a phone.
+    await playNow('A3'); await shown('A3');
+    // A Remote in the same network asks Rust itself, and the Host follows.
+    const remote = await open('/remote');
+    await remote.locator('#queue-list [data-action="play-now"][data-id="A4"]').evaluate(button => button.click());
+    await shown('A4');
+    assert.equal(await held(page), true);
+    // Dragged down the list, the waiting song gives way to the first one and keeps its request.
+    await page.evaluate(() => deferCurrentSong({item_id: 'A4', expected_item_incarnation_id: state.data.current_item.item_incarnation_id,
+      playback_generation: state.data.playback_generation, expected_playlist_item_ids: state.data.playlist.map(item => item.id), index: 0}));
+    await shown('A2');
+    assert.equal(await current(), 'A2');
+    assert.deepEqual((await host.api('/api/state')).playlist.map(item => item.id), ['A4', 'A5']);
+    assert.equal(await page.evaluate(() => state.localAdvanceInFlight), false);
   });
 }

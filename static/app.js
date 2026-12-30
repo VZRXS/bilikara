@@ -24364,13 +24364,9 @@ async function handlePlaylistAction(button) {
   if (action !== "retry-cache" && state.data?.queue_mutation_version >= 1) {
     target[1].expected_queue_version = state.renderedQueue?.version || state.data.queue_version;
   }
-  if (
-    action === "play-now"
-    && manualTransitionOverlaySeconds(state.data) > 0
-    && state.localAdvanceInFlight
-  ) {
-    return;
-  }
+  // Its own busy state keeps a song from being sent twice. Another song may be
+  // chosen at any time, also while the current one waits: Rust refuses the choice
+  // if the queue version, which names the current song too, has changed since.
   if (button.getAttribute("aria-busy") === "true") {
     return;
   }
@@ -24379,6 +24375,9 @@ async function handlePlaylistAction(button) {
   button.setAttribute("aria-busy", "true");
 
   const shouldResumeOnFailure = state.localShouldBePlaying;
+  const heldSong = shouldHoldCurrentItemForTransition()
+    ? state.data?.current_item?.item_incarnation_id
+    : null;
   let transitionGeneration = 0;
   if (action === "play-now" && manualTransitionOverlaySeconds(state.data) > 0) {
     clearLocalAdvanceDelay();
@@ -24421,6 +24420,11 @@ async function handlePlaylistAction(button) {
     ) {
       clearLocalAdvanceDelay({ resetInFlight: true });
       state.localShouldBePlaying = shouldResumeOnFailure;
+      if (heldSong && state.data?.current_item?.item_incarnation_id === heldSong) {
+        // The song stays, so it waits again as it did before the press.
+        maybeShowSongTransitionOverlay(null, state.data, { force: true });
+        flushPendingSongTransitionOverlay();
+      }
       syncMountedLocalPlayer(true);
     }
     setAppMessage(error.message, true);
