@@ -64,9 +64,11 @@ class RemoteBuiltinTest {
     assertTrue(local.getValue("Content-Security-Policy").startsWith("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'"))
     assertEquals("DENY", local["X-Frame-Options"])
     val public = RemoteBuiltin.headers(room)
-    assertTrue(public.getValue("Content-Security-Policy").contains("connect-src 'self' wss:"))
-    // Only the bundled public page's own scan widens it: the camera and its WebAssembly reader.
-    assertTrue(public.getValue("Content-Security-Policy").contains("; script-src 'self' 'wasm-unsafe-eval'; "))
+    // Exactly what the hosted room page sends.
+    assertEquals("default-src 'self'; connect-src 'self' wss:; img-src 'self' blob: https://*.hdslb.com https://i.ytimg.com; " +
+      "style-src 'self'; script-src 'self' 'wasm-unsafe-eval'; base-uri 'none'; frame-ancestors 'none'",
+      public["Content-Security-Policy"])
+    assertEquals("no-referrer", public["Referrer-Policy"])
     assertEquals("camera=(self), microphone=(), geolocation=()", public["Permissions-Policy"])
     assertNull(local["Permissions-Policy"])
     for (headers in listOf(local, public)) {

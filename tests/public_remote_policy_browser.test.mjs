@@ -10,10 +10,14 @@ import {distantPhoto} from './qr_photo_fixture.mjs';
 
 const qrcode = createRequire(import.meta.url)('../static/qrcode-generator.js');
 
-// The hosted room page allows only its own files and Bilibili covers: no data:
-// pictures and no style attributes in markup. The App repeats that policy.
+// The hosted room page allows only its own files, chosen photos and the covers of
+// Bilibili and YouTube: no data: pictures and no style attributes in markup. The
+// App repeats that policy.
 const kotlin = readFileSync('src-tauri/gen/android/app/src/main/java/com/bilikara/app/RemoteBuiltin.kt', 'utf8');
 const policy = /isPublic\) mapOf\(\s*"Content-Security-Policy" to "([^"]+)"/.exec(kotlin)[1];
+// A deployment may refuse blob: pictures; a photo is then read from the file itself.
+const withoutPhotos = policy.replace("img-src 'self' blob: ", "img-src 'self' ");
+assert.notEqual(withoutPhotos, policy);
 const types = {'.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg', '.wasm': 'application/wasm'};
 const song = {bvid: 'BV1234567890', title: 'Fixture song', cover_url: ''};
 const summary = {ok: true, data: {scope: 'device', range: 'all', generated_at: 1765400000, from: 1765000000, to: 1765400000, timezone: 'Asia/Tokyo', utc_offset_minutes: 540,
@@ -23,14 +27,14 @@ const summary = {ok: true, data: {scope: 'device', range: 'all', generated_at: 1
   tag_coverage: 1, tag_unavailable: false, night_owl: {singer: 'Night', latest_local_time: '02:10', latest_at: 1765300000, night_minutes: 130, song, late_night_count: 2},
   karaoke_king: [{rank: 1, singer: 'King', count: 7, distinct_songs: 5, favorite_song: {...song, count: 3}, share: .6}]}};
 
-async function open(t, engine, fail = () => false, hang = () => false) {
+async function open(t, engine, fail = () => false, hang = () => false, rule = policy) {
   const missing = [], server = createServer((req, res) => {
     const name = new URL(req.url, 'http://fixture').pathname.slice(1), file = path.resolve('static', name);
     if (fail(name)) return res.writeHead(503).end();
     if (hang(name)) return;
     if (name.startsWith('api/')) return name === 'api/stats/summary' ? res.setHeader('Content-Type', 'application/json').end(JSON.stringify(summary)) : res.writeHead(404).end();
     if (!existsSync(file) || !types[path.extname(file)]) { missing.push(name); return res.writeHead(404).end(); }
-    if (name === 'remote.html' && !req.url.includes('?open')) res.setHeader('Content-Security-Policy', policy);
+    if (name === 'remote.html' && !req.url.includes('?open')) res.setHeader('Content-Security-Policy', rule);
     res.setHeader('Content-Type', types[path.extname(file)]).end(readFileSync(file));
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -66,8 +70,24 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
 }
 
 for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
-  test(`${name}: a chosen photo is scanned although the hosted page refuses it as a picture`, {timeout: 60_000}, async t => {
-    const {page} = await open(t, engine), text = 'http://conn.dolphinstar.cn/Remote?url=http://192.0.2.8:49152&token=fixture&name=photo';
+  test(`${name}: the hosted page shows covers of Bilibili and YouTube, no other host's, and reads any picture it can show`, {timeout: 60_000}, async t => {
+    const {page} = await open(t, engine), text = 'http://conn.dolphinstar.cn/Remote?url=http://192.0.2.8:49152&token=fixture&name=bitmap';
+    const cover = readFileSync('static/pic/gatcha-dice-blue.png'), asked = [];
+    await page.route(url => url.protocol === 'https:', route => { asked.push(new URL(route.request().url()).hostname); return route.fulfill({contentType: 'image/png', body: cover}); });
+    const shown = await page.evaluate(() => Promise.all(['i0.hdslb.com', 'i.ytimg.com', 'ytimg.com', 'example.com'].map(host => new Promise(resolve => {
+      const image = new Image(); image.onload = () => resolve(image.naturalWidth > 0); image.onerror = () => resolve(false); image.src = `https://${host}/cover.png`;
+    }))));
+    assert.deepEqual(shown, [true, true, false, false]);
+    assert.deepEqual(asked.sort(), ['i.ytimg.com', 'i0.hdslb.com']);
+    // The scanner reads no size from a BMP file: only a blob: picture tells it.
+    const scan = await scanFile(page, asFile(bitmap(text), 'image/bmp'));
+    assert.deepEqual([scan.code, scan.decoded], [null, text]);
+    const strict = await open(t, engine, undefined, undefined, withoutPhotos);
+    assert.equal((await scanFile(strict.page, asFile(bitmap(text), 'image/bmp'))).code, 'qr_read');
+  });
+
+  test(`${name}: a chosen photo is scanned although the page refuses it as a picture`, {timeout: 60_000}, async t => {
+    const {page} = await open(t, engine, undefined, undefined, withoutPhotos), text = 'http://conn.dolphinstar.cn/Remote?url=http://192.0.2.8:49152&token=fixture&name=photo';
     const result = await page.evaluate(async text => {
       const code = qrcode(0, 'M'); code.addData(text); code.make();
       const count = code.getModuleCount(), scale = 6, canvas = document.createElement('canvas'), context = canvas.getContext('2d');
@@ -81,8 +101,8 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     assert.deepEqual(result, {code: null, decoded: text, broken: 'qr_read'});
   });
 
-  test(`${name}: a small code in a long screenshot is looked at closely on the hosted page too`, {timeout: 60_000}, async t => {
-    const {page} = await open(t, engine), text = 'http://conn.dolphinstar.cn/Remote?url=http://192.0.2.8:49152&token=fixture&name=long';
+  test(`${name}: a small code in a long screenshot is looked at closely without blob: pictures too`, {timeout: 60_000}, async t => {
+    const {page} = await open(t, engine, undefined, undefined, withoutPhotos), text = 'http://conn.dolphinstar.cn/Remote?url=http://192.0.2.8:49152&token=fixture&name=long';
     const scan = () => page.evaluate(async text => {
       const code = qrcode(0, 'M'); code.addData(text); code.make();
       const count = code.getModuleCount(), scale = 4, canvas = document.createElement('canvas'), context = canvas.getContext('2d');
@@ -110,6 +130,18 @@ function screenshot(width, height, text, x, y, scale) {
   const chunk = (kind, data) => { const body = Buffer.concat([Buffer.from(kind), data]); return Buffer.concat([word(data.length), body, word(crc32(body))]); };
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', Buffer.concat([word(width), word(height), Buffer.from([1, 0, 0, 0, 0])])), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
 }
+// The code alone as an uncompressed 24-bit bitmap, whose rows run upwards.
+function bitmap(text) {
+  const code = qrcode(0, 'M'); code.addData(text); code.make();
+  const count = code.getModuleCount(), scale = 6, size = (count + 8) * scale, line = Math.ceil(size * 3 / 4) * 4, bytes = Buffer.alloc(54 + line * size, 0xff);
+  bytes.fill(0, 0, 54); bytes.write('BM'); bytes.writeUInt32LE(bytes.length, 2); bytes.writeUInt32LE(54, 10); bytes.writeUInt32LE(40, 14);
+  bytes.writeInt32LE(size, 18); bytes.writeInt32LE(size, 22); bytes.writeUInt16LE(1, 26); bytes.writeUInt16LE(24, 28); bytes.writeUInt32LE(line * size, 34);
+  for (let row = 0; row < count * scale; row++) for (let column = 0; column < count * scale; column++) {
+    const at = 54 + (size - 1 - row - 4 * scale) * line + (column + 4 * scale) * 3;
+    if (code.isDark(Math.floor(row / scale), Math.floor(column / scale))) bytes.fill(0, at, at + 3);
+  }
+  return bytes;
+}
 // Files that end after the header stating their size.
 function headers(width, height) {
   const webp = (kind, write) => { const bytes = Buffer.alloc(32); bytes.write('RIFF'); bytes.write(`WEBP${kind}`, 8); write(bytes); return [bytes, 'image/webp']; };
@@ -131,8 +163,8 @@ const asFile = (bytes, type) => `new File([Uint8Array.from(atob(${JSON.stringify
 
 for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
   const text = 'http://conn.dolphinstar.cn/Remote?url=http://192.0.2.8:49152&token=fixture&name=large';
-  test(`${name}: a very large photo is decoded no larger on the hosted page than on an open one`, {timeout: 90_000}, async t => {
-    const {page} = await open(t, engine), files = [[7300, 5500], [9000, 6500]].map(([width, height]) => asFile(screenshot(width, height, text, 4800, 3000, 9), 'image/png'));
+  test(`${name}: a very large photo is decoded no larger without blob: pictures than on an open page`, {timeout: 90_000}, async t => {
+    const {page} = await open(t, engine, undefined, undefined, withoutPhotos), files = [[7300, 5500], [9000, 6500]].map(([width, height]) => asFile(screenshot(width, height, text, 4800, 3000, 9), 'image/png'));
     const scans = async () => { const results = []; for (const file of files) results.push(await scanFile(page, file)); return results; };
     const hosted = await scans();
     assert.deepEqual([hosted[0].code, hosted[0].decoded], [null, text]);
@@ -145,8 +177,8 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     assert.deepEqual(await scans(), hosted);
   });
 
-  test(`${name}: a small code in a phone's photo, and a photo turned by the camera, are read on the hosted page`, {timeout: 90_000}, async t => {
-    const {page} = await open(t, engine);
+  test(`${name}: a small code in a phone's photo, and a photo turned by the camera, are read without blob: pictures`, {timeout: 90_000}, async t => {
+    const {page} = await open(t, engine, undefined, undefined, withoutPhotos);
     const small = await scanFile(page, `(${distantPhoto})(${JSON.stringify({codes: [{text, x: .5, y: .42, module: 3}]})})`);
     assert.deepEqual([small.code, small.decoded, small.sizes], [null, text, [[3024, 4032]]]);
     // Held upright: the file is wide and its note asks for a quarter turn.
