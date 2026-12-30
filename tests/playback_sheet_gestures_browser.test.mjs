@@ -154,10 +154,47 @@ for (const variant of ['morph','slide']) test(`real Remote first-use and ${varia
     assert.equal(await hintPage.locator('.playback-restart-popover').isVisible(),false);
     assert.notEqual(await hintPage.evaluate(()=>localStorage.getItem('bilikara.ui.playback-restart-seen.remote.v1')),'true','An interrupted hint was not completed');
     assert.deepEqual(commands,[],'Passive hint touch cannot seek underneath it');await hintPage.close();
+    // The volume editor above the sheet covers the place of the hint. The hint waits
+    // for it, or it would be shown to nobody and take the first press on +10.
+    const editorPage=await hintContext.newPage();await editorPage.setViewportSize({width:440,height:956});
+    editorPage.on('pageerror',error=>errors.push(error.message));
+    const volumes=[];
+    editorPage.on('request',request=>{if(request.method()==='POST'&&new URL(request.url()).pathname==='/api/player/volume')volumes.push(request.postDataJSON().volume_percent);});
+    await editorPage.goto(host.base+'/remote');
+    await editorPage.locator('#remote-identity-modal').waitFor({state:'hidden'});
+    await editorPage.locator('#playback-dock').tap();
+    await editorPage.waitForFunction(()=>state.playbackSheetOpen&&!playbackSheetGesture.active);
+    await editorPage.locator('#remote-volume-value').tap();
+    const editor=editorPage.locator('.volume-adjust-popover');await editor.waitFor({state:'visible'});
+    // Without the editor the hint is up from 0.9 s after the last touch for 1.4 s.
+    await delay(1500);
+    const volume=Number(await editor.locator('input[type=number]').inputValue());
+    const hintUnderEditor=await editorPage.evaluate(()=>document.querySelector('.playback-restart-popover').classList.contains('is-hint-open'));
+    await editor.locator('[data-volume-step="10"]').tap();await delay(300);
+    assert.deepEqual({hintUnderEditor,volumes},{hintUnderEditor:false,volumes:[volume+10]},'The first press in the volume editor counts');
+    await editor.locator('[data-volume-step="-10"]').tap();
+    await editorPage.waitForFunction(value=>state.data.player_settings.volume_percent===value&&!document.querySelector('.volume-adjust-popover [aria-busy="true"]'),volume);
+    await editor.locator('[data-volume-close]').tap();await editor.waitFor({state:'hidden'});
+    await editorPage.waitForFunction(()=>document.querySelector('.playback-restart-popover').classList.contains('is-hint-open'));
+    await editorPage.close();
     await closeByClick();await openByClick();await delay(950);
     assert.equal(await menu.isVisible(),false,'Completed hint never repeats');await closeByClick();
     phase='click-morph';
     await clickMotion(true);await clickMotion(false);
+    // A keyboard that folds away, or an address bar, resizes the page while the sheet
+    // moves. The press that started the motion still decides where it ends.
+    for(const expanded of [true,false]) {
+      const moving=await remote.evaluate(async expanded=>{
+        document.querySelector(expanded?'#playback-dock':'#playback-sheet-collapse').click();
+        await new Promise(resolve=>requestAnimationFrame(resolve));
+        const moving=playbackSheetGesture.active;
+        visualViewport.dispatchEvent(new Event('resize'));
+        return moving;
+      },expanded);
+      assert.equal(moving,true,'the resize comes during the motion');
+      await idle();assert.equal(await remote.evaluate(()=>state.playbackSheetOpen),expanded,'A resize does not undo the press');
+      await sheet.waitFor({state:expanded?'visible':'hidden'});
+    }
     // Escape while click-opening reverses from its current position. A fresh
     // click after settling must own a new animation, not an old callback.
     await dock.tap();await delay(45);await remote.keyboard.press('Escape');
@@ -508,6 +545,52 @@ for (const variant of ['morph','slide']) test(`real Remote first-use and ${varia
     assert.ok(advanced.ok(),`Next failed with HTTP ${advanced.status()}`);
     await nextPage.waitForFunction(old=>state.data.current_item?.id && state.data.current_item.id!==old.item && state.data.playback_generation>old.generation,original);
     assert.deepEqual(explicitCommands,['/api/player/next']);await hintContext.close();
+    // The song changes, or the last one is removed, while the sheet is closing. The
+    // sheet goes on to its end: it neither stays half open nor opens again. The Host
+    // page is closed first, for it may still load the media of a song that goes.
+    await Promise.all(failureDetails);await player.close();
+    // After two more songs the Remote rates the first one by itself. The rating service is
+    // out of reach here, and the refusal of the Host may arrive before this test ends.
+    await remote.route('**/api/rating/submit',route=>route.fulfill({json:{ok:true,data:{success:true}}}));
+    let previous=original.item;
+    await remote.emulateMedia({reducedMotion:'no-preference'});
+    for(const [name,change] of [
+      ['next-while-closing',song=>host.api('/api/player/next',{playback_generation:song.generation})],
+      ['removed-while-closing',song=>host.api('/api/playlist/remove',{item_id:song.item})],
+    ]) {
+      phase=name;
+      await remote.waitForFunction(old=>state.data.current_item?.id&&state.data.current_item.id!==old,previous);
+      await openByClick();
+      const song=await remote.evaluate(()=>({item:state.data.current_item.id,generation:state.data.playback_generation}));
+      previous=song.item;
+      // Hold the page's own snapshot of the change until the closing motion runs.
+      await remote.evaluate(item=>{window.duringMotion=new Promise(resolve=>{
+        const apply=applyStateSnapshot,held=[];
+        applyStateSnapshot=(...snapshot)=>{
+          if(!held.length&&snapshot[0].current_item?.id===item)return apply(...snapshot);
+          if(held.push(snapshot)>1)return false;
+          document.querySelector('#playback-sheet-collapse').click();
+          requestAnimationFrame(()=>requestAnimationFrame(()=>{
+            applyStateSnapshot=apply;
+            const moving=playbackSheetGesture.active;
+            for(const each of held)apply(...each);
+            render();
+            resolve({moving,item:state.data.current_item?.id??null});
+          }));
+          return false;
+        };
+      });},song.item);
+      await change(song);
+      const seen=await remote.evaluate(()=>duringMotion);
+      assert.equal(seen.moving,true,`${name}: the song changes during the motion`);
+      assert.notEqual(seen.item,song.item,name);
+      await idle();await delay(300);
+      assert.deepEqual(await sheet.evaluate(node=>{
+        const panel=node.querySelector('.playback-sheet-panel');
+        return {open:state.playbackSheetOpen,hidden:node.classList.contains('hidden'),moving:/is-(gesturing|dragging|closing|open)/.test(node.className),
+          transform:panel.style.transform,clip:panel.style.clipPath,page:document.querySelector('.remote-shell').inert};
+      }),{open:false,hidden:true,moving:false,transform:'',clip:'',page:false},name);
+    }
     assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
     await Promise.all(failureDetails);
     // Next can retire an in-flight Host observation before it reaches Rust.

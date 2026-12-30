@@ -344,7 +344,11 @@ test('catalog Gacha rejects truncated snapshots from either provider before publ
     assert.equal(renewed.shrink_notice_until, accepted.shrink_notice_until, '304 does not reset the acceptance notice');
     assert.equal((await host.api('/api/gatcha/candidate')).catalog_reason, 'shrink_accepted_after_confirm');
     await refresh('offline', 'offline');
-    const stale = await host.api('/api/gatcha/candidate');
+    // The Host saves its receipt before it publishes the failure to its own memory.
+    const stale = await waitFor(async () => {
+      const song = await host.api('/api/gatcha/candidate');
+      return song.catalog_stale && song;
+    }, 'the failed refresh was not published');
     assert.equal(stale.catalog_stale, true);
     assert.equal(stale.catalog_reason, 'shrink_accepted_after_confirm');
     await refresh('unchanged', 0, {version:12, editReceipt(saved) {

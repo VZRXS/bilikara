@@ -91,6 +91,8 @@ for (const engine of [chromium,webkit]) test(engine.name()+' foreground recovery
     assert.equal(await page.locator('#remote-issue-rescan').isVisible(), false);
     assert.equal(await page.locator('#remote-issue-reconnect').isVisible(), false);
   }
+  // The last retry in the background can still be on its way to this server.
+  await page.waitForFunction(()=>state.eventSource?.readyState!==0);
   const hiddenStreams = streams;
   const started = await page.evaluate(() => {
     delete document.hidden;

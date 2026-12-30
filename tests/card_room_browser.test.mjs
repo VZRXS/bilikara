@@ -9,7 +9,7 @@ import {mkdirSync, mkdtempSync, rmSync} from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import {chromium} from 'playwright';
-import {root} from './desktop_construction_support.mjs';
+import {root, runNative} from './desktop_construction_support.mjs';
 import {readAudience} from './hidden_states_support.mjs';
 import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
 import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
@@ -280,7 +280,7 @@ const even = ({above, below, empty}, within) => empty === undefined && [[above.n
   above.text !== null && below.text !== null ? [above.text, below.text] : [above.text ?? above.nearest, below.text ?? below.nearest]]
   .some(([a, b]) => Math.abs(a - b) <= within + 0.5);
 
-async function start(t, songs = []) {
+async function start(t, songs = 0) {
   mkdirSync(path.join(root, '.tmp'), {recursive: true});
   const home = mkdtempSync(path.join(root, '.tmp/Card room '));
   let host, browser;
@@ -289,7 +289,19 @@ async function start(t, songs = []) {
       try { await host?.close(); } finally { rmSync(home, {recursive: true, force: true, maxRetries: 5}); }
     }
   });
-  host = await RunningHost.start(alphaBinary || await buildNativeAlpha(), home, [home, path.join(root, 'static'), ...songs], isolatedEnvironment(home), true);
+  const media = [];
+  if (songs) {
+    // The page of the Host really plays them. They last longer than the test may take,
+    // so that no song ends and leaves the waiting list while it is measured.
+    for (const [file, args] of [['video.mp4', ['-f', 'lavfi', '-i', 'color=c=0x224466:s=640x360:r=10:d=150', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p']],
+      ['audio.m4a', ['-f', 'lavfi', '-i', 'sine=frequency=220:sample_rate=48000:duration=150', '-af', 'volume=0.01', '-c:a', 'aac']]]) {
+      media.push(path.join(home, file));
+      const made = await runNative('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...args, media.at(-1)], process.env, 30000);
+      assert.equal(made.status, 0, made.stderr);
+    }
+    media.push(String(songs));
+  }
+  host = await RunningHost.start(alphaBinary || await buildNativeAlpha(), home, [home, path.join(root, 'static'), ...media], isolatedEnvironment(home), true);
   await host.api('/api/session-users/add', {name: 'Singer'});
   browser = await chromium.launch({headless: true});
   return {host, browser};
@@ -394,7 +406,7 @@ const rows = () => {
   return list.slice(1).map((song, index) => ({above: song.top - list[index].bottom, below: song.title - song.top}));
 };
 test('song lists have as much room above their dividers as below, and their columns stand under the current song', {skip, timeout: 120000}, async t => {
-  const {host, browser} = await start(t, [path.join(root, 'tests/fixtures/bbdown/video-reordered-start.mp4'), path.join(root, 'tests/fixtures/bbdown/audio.m4a'), '3']);
+  const {host, browser} = await start(t, 3);
   for (const [name, url, platform, viewport] of [['phone Host', '/', 'android', {width: 390, height: 844}], ['Remote', '/remote', null, {width: 390, height: 844}]]) {
     const {page, open, close} = await measureClient({host, browser}, url, {name, platform, touch: true, viewport, places: {}});
     await open(platform ? press('[data-android-page="queue"]') : '0;');

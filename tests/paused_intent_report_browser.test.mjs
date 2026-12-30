@@ -64,11 +64,16 @@ async function playingHost(t, host) {
 // so the sample is sent rather than coalesced behind an earlier request.
 // The idle check and the sample share one page task: a periodic report that
 // starts between two calls would queue the sample, and the pause replaces it.
+// The periodic check of the pair starts anew in the same task. Between the sample
+// and the pause event it would take both stopped elements for a stall and play on.
 async function earlyPausedSample(page) {
   await page.waitForFunction(() => {
     const session = state.hostPlaybackSession, {video, audio} = session;
     // A slow machine lets the picture wait for the sound. Pausing it then changes nothing.
     if (session.playerStatusInFlight || video.paused || session.phase !== 'playing') return false;
+    clearInterval(session.syncTimer);
+    session.syncTimer = null;
+    session.startSyncTimer();
     video.pause();
     audio.pause();
     audio.bilikaraAudioClock?.stop();

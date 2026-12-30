@@ -2414,10 +2414,13 @@ fn dps_late_get(wait_ms: u64, pause: bool) {
     thread::sleep(Duration::from_millis(wait_ms - 7500));
     let (kill, pull) = dps_body(&receiver);
     let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
-    let active = host.wait(|s| {
+    host.wait(|s| {
         s["cast"]["generation"] != old["cast"]["generation"]
             && trace.report().diagnostics()["cast"]["output"]["last_polls"][0]["receiver_position_s"] == 20.0
     });
+    // The poll can arrive after wait took its snapshot. Read the Host
+    // position after observing the receiver's sample.
+    let active = host.snapshot();
     let report = trace.report();
     let cast = &report.diagnostics()["cast"];
     let output = &cast["output"];
