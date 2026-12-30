@@ -2,6 +2,41 @@
   "schema_version": 1,
   "announcements": [
     {
+      "id": "release-v0.9.0-preview.1",
+      "kind": "release",
+      "version": "v0.9.0-preview.1",
+      "published_at": "2026-12-31T01:32:24+09:00",
+      "platforms": [],
+      "title": {
+        "zh": "bilikara v0.9.0-preview.1 预览版",
+        "en": "bilikara v0.9.0-preview.1",
+        "ja": "bilikara v0.9.0-preview.1 プレビュー版"
+      },
+      "body_markdown": {
+        "zh": "- **投屏**：支持投屏到 DLNA 电视，以及 KTV 房间、家用卡拉 OK 设备的扫码投屏。点击右上角「投屏设备 → 连接设备」开始；早期开发版中「我的」和「设置」里的投屏选项已移到这里。\n- **iPhone / iPad**：新增 iPhone / iPad 版。投屏时锁屏或切到后台，iOS 26 及以上会尝试继续，系统可能随时结束。\n- **切换到 Remote**：手机 Host 可以加入其他 Host，使用后可返回。\n- **点歌与播放**：新增「耳机原唱垫音」「统计」和音量按钮。\n- **账号同步**：登录 Bilibili 后默认开启，知道 UID 的人可以读取和修改记录。可在「设置 → 账号同步」关闭。\n- **共享曲库上传**：点过的歌和来源中歌曲的资料会上传到共享曲库，供所有用户搜索。现在可以在「设置 → 共享曲库上传」关闭。\n- **内容限制**：不再支持番剧、影视、课程等正版内容，以及充电专属和付费视频。\n- **BBDown 已移除**：此前选用 BBDown 的，请改选其他「下载器」。\n- **测试范围有限**：目前仅在少数设备和 KTV 房间中测试过，正式使用前请先确认。\n\n[更新内容与下载](https://github.com/VZRXS/bilikara/releases/tag/v0.9.0-preview.1)",
+        "en": "- **Casting**: send songs to a DLNA TV, or scan the code of a KTV room or home karaoke device. Start with \"Cast devices → Connect\" at the top right. The casting options that early builds kept under \"Me\" and \"Settings\" are there now.\n- **iPhone and iPad**: a new version for both. When the device is locked or shows another app during a cast, iOS 26 and later try to go on, but may stop at any time.\n- **Switch to Remote**: a phone Host can join another Host and return afterwards.\n- **Requests and playback**: new \"Guide vocal\", \"Stats\" and volume buttons.\n- **Account sync**: on by default after you sign in to Bilibili. Anyone who knows your UID can read and change the records. Turn it off in \"Settings → Account sync\".\n- **Shared catalog uploads**: details of requested songs and of your sources are uploaded so that everyone can find them. You can now turn this off in \"Settings → Shared catalog uploads\".\n- **Content**: licensed series, films and courses, supporter-only and paid videos are no longer supported.\n- **BBDown removed**: if you had selected it, choose another \"Downloader\".\n- **Limited testing**: only a few devices and KTV rooms so far. Please check your own devices first.\n\n[Release notes and download](https://github.com/VZRXS/bilikara/releases/tag/v0.9.0-preview.1)",
+        "ja": "- **キャスト**：DLNA 対応テレビに曲を送れます。カラオケルームや家庭用カラオケ機器の QR コードにも対応しました。右上の「キャスト機器 → 接続」から始めます。初期の開発版で「マイ」と「設定」にあったキャストの項目はここに移りました。\n- **iPhone / iPad**：iPhone / iPad 版を追加しました。キャスト中にロックしたり別のアプリに切り替えたりしても、iOS 26 以降では継続を試みますが、システムが終了することがあります。\n- **Remote に切り替える**：スマートフォンの Host がほかの Host に参加し、あとで戻れます。\n- **リクエストと再生**：「ガイドボーカル」「統計」と音量ボタンを追加しました。\n- **アカウント同期**：Bilibili にログインすると既定でオンになり、UID を知っている人は記録を閲覧・変更できます。「設定 → アカウント同期」でオフにできます。\n- **共有ライブラリへの送信**：リクエストした曲とソースの曲の情報を送信し、すべての利用者が検索できるようにします。「設定 → 共有ライブラリへの送信」でオフにできるようになりました。\n- **対象外のコンテンツ**：アニメ・映画・講座などの配信作品、支援者限定・有料の動画には対応しなくなりました。\n- **BBDown の提供終了**：選択していた場合は、別の「ダウンローダー」を選んでください。\n- **確認した機器は限られています**：一部の機器とカラオケルームでのみ試しています。事前に手元の機器でお試しください。\n\n[更新内容とダウンロード](https://github.com/VZRXS/bilikara/releases/tag/v0.9.0-preview.1)"
+      }
+    },
+    {
+      "id": "shared-catalog-quota-20261022",
+      "kind": "notice",
+      "published_at": "2026-10-22T17:45:03+09:00",
+      "starts_at": "2026-10-22T17:45:03+09:00",
+      "ends_at": "2026-10-23T09:00:00+09:00",
+      "platforms": [],
+      "title": {
+        "zh": "共享曲库服务暂时受限",
+        "en": "Shared catalog service temporarily limited",
+        "ja": "共有楽曲データベースの一時的な利用制限"
+      },
+      "body_markdown": {
+        "zh": "由于旧版本（v0.8.0 之前）的设计问题，Cloudflare 共享服务的可用配额已耗尽。共享曲库搜索，以及类别、作品、歌手等依赖共享数据库的功能可能暂时无法使用；Google Sheets 备用数据源也可能不可用。\n\n预计于 **2026 年 10 月 23 日 09:00（日本时间，UTC+9）** 恢复。\n\n给大家带来不便，敬请谅解。",
+        "en": "A design issue in versions before v0.8.0 has exhausted the available Cloudflare quota for our shared services. Shared catalog search and database-backed browsing, including categories, works and artists, may be temporarily unavailable. The Google Sheets fallback may also be unavailable.\n\nService is expected to resume at **09:00 on October 23, 2026 (Japan time, UTC+9)**.\n\nWe apologize for the inconvenience.",
+        "ja": "v0.8.0 より前のバージョンの設計上の問題により、共有サービスで利用している Cloudflare の利用枠を使い切りました。共有楽曲検索、およびカテゴリ・作品・歌手など共有データベースに依存する機能が一時的に利用できない場合があります。Google Sheets の代替データソースも利用できない可能性があります。\n\n**2026 年 10 月 23 日 09:00（日本時間、UTC+9）** に復旧する見込みです。\n\nご不便をおかけし、申し訳ありません。"
+      }
+    },
+    {
       "id": "release-v0.8.0",
       "kind": "release",
       "version": "v0.8.0",
