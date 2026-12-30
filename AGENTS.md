@@ -188,7 +188,7 @@ commands. Read it before changing casting.
 - **The early song change** is off by default and works only for output song by song (L0/L1), with fresh,
   advancing receiver readings and a measured end. A new URI invalidates all timing evidence. Its own Pause is
   neither the user's pause nor part of what is learned about pausing. Remote sees only the song gap, never a
-  device preference; both clients show it in their one line for the output, with the seconds of the snapshot.
+  device preference; only the console shows its seconds.
 - Self-test sample B ships in desktop `cast-samples/` resources outside frontend dist, in Android
   APK assets unless `bilikara.includeCastSamples=false`, and in the iOS device app bundle. Never
   delete or rewrite signed sample resources.
@@ -707,9 +707,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
   its current option is picked again.
 - The early song change is one switch under the choices, usable at any time. Only while it is on, one line
   says why it has no effect: the picture has no use for it, or Rust counts two songs in a row that fell back.
-  The wait it makes between two songs is no state of the output: the desktop counts it down in the row that
-  names the next song, which the console shows only for so long, the Remote in its one line, and a phone Host
-  says it once in a toast.
+  For the wait it makes between two songs the console alone counts the seconds beside "Next". No page names the
+  song or says it in a toast.
 - What always holds is a toast at that press, not a standing line. The row shows what is in effect, not
   "Automatic". Arrow keys on a closed list settle for a moment before anything is sent.
 - Help with a bad picture explains, records the cast and may offer one simpler choice. It never switches by
@@ -1148,7 +1147,7 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - The cache state of a song belongs to its number badge: gray, green, a red X. No card or canvas is outlined
   for it.
 - The console shows one heading, “Following request list”, and as many songs as fit, numbered from 1. It has
-  no second preview of the next song and no countdown, except for the wait of an early song change; the stage
+  no second preview of the next song and no countdown, except for the seconds of an early song change; the stage
   title names the current song and singer.
 - Covers and the tinted backdrop belong to Playback ambience. A missing cover leaves no column.
 - The up-next screen keeps 7% of the picture free on every side and lists at most eight songs, only whole

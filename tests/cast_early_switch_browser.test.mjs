@@ -1,7 +1,7 @@
 // The early song change of one receiver, as the Host's device options show it,
-// and the wait it makes between two songs, on the Host and on the Remote. The
-// receiver's fields, the countdown and refused commands come from Rust; its own
-// tests cover them. Here they are set the way a snapshot brings them.
+// and the wait it makes between two songs, of which only the console says
+// anything. The receiver's fields, the wait and refused commands come from
+// Rust; its own tests cover them. Here they are set the way a snapshot brings them.
 import assert from 'node:assert/strict';
 import {mkdirSync, mkdtempSync, rmSync} from 'node:fs';
 import path from 'node:path';
@@ -228,97 +228,51 @@ async function openClient(t, engine, client, width) {
 
 const gap = (seconds, next = 'two', state = 'waiting') => ({state, remaining_seconds: seconds, next_item_id: next});
 const NOTICE = '[data-media-output-notice]';
-const notice = page => page.locator(NOTICE).evaluate(node => {
-  if (node.hidden || !node.getClientRects().length) return null;
-  const [name, count] = node.children, box = node.getBoundingClientRect();
-  return {text: node.textContent, lines: Math.round(box.height / parseFloat(getComputedStyle(node).lineHeight)),
-    spoken: name ? [...node.children].filter(child => child.getAttribute('aria-hidden') !== 'true').map(child => child.textContent).join('') : node.textContent,
-    count: !count || count.scrollWidth <= count.clientWidth && count.getBoundingClientRect().right <= Math.min(box.right, innerWidth) + 1,
-    page: document.documentElement.scrollWidth <= innerWidth, kept: kept.every(media => media.isConnected)};
+const notice = page => page.locator(NOTICE).evaluate(node => node.hidden || !node.getClientRects().length ? null : node.textContent);
+// Every text that is on the page, the place of the picture or of the sheet's cards, and the toast.
+const look = page => page.evaluate(() => {
+  const toast = document.getElementById('app-toast');
+  return {text: document.body.innerText, toast: toast.classList.contains('hidden') ? '' : toast.textContent,
+    places: [...document.querySelectorAll('#player-frame, #stage-context, #stage-context-next, #playback-sheet, #playback-sheet *')].map(node => {
+      const box = node.getBoundingClientRect(); return [box.left, box.top, box.width, box.height].map(Math.round).join(' '); }),
+    kept: kept.every(media => media.isConnected)};
 });
 
-const said = page => page.evaluate(() => { const toast = document.getElementById('app-toast'); return toast.classList.contains('hidden') ? '' : toast.textContent; });
-
 for (const engine of ENGINES) for (const [client, widths] of [['android', [320, 360]], ['desktop', [700, 1440]], ['remote', [320, 360, 700, 1440]]]) {
-  test(`${engine.name()} ${client}: the wait names the next song and Rust's seconds`, {timeout: 180000}, async t => {
+  test(`${engine.name()} ${client}: no page names the next song in the wait between two`, {timeout: 180000}, async t => {
     const {page, commands} = await openClient(t, engine, client, widths[0]);
     const remote = client === 'remote', set = (value, extra) => page.evaluate(([value, extra]) => deliver(value, extra), [value, extra]);
-    // While casting the desktop is a console, which names the next song only for the wait.
-    const row = () => page.locator('#stage-context-next').evaluate(node => ({shown: node.getClientRects().length > 0, text: node.querySelector('#stage-context-next-text').textContent,
-      height: document.querySelector('.player-panel > .panel-head').getBoundingClientRect().height, frame: elements.playerFrame.getBoundingClientRect().top,
-      page: document.documentElement.scrollWidth <= innerWidth, kept: kept.every(media => media.isConnected)}));
+    const row = page.locator('#stage-context-next');
     if (remote) assert.equal(await notice(page), null);
     else assert.equal(await page.locator(NOTICE).count(), 0, 'the player page of the Host has no line about the output');
+    // The first song of a fresh Host counts down by itself, whatever the cast does.
+    if (!remote) await page.waitForFunction(() => !hasLocalAdvanceDelayOverlay() && ![...document.querySelectorAll('[data-delay-countdown]')].some(node => node.checkVisibility({opacityProperty: true, visibilityProperty: true})));
     for (const width of widths) {
       await page.setViewportSize({width, height: 844});
       for (const language of LANGUAGES) {
-        await page.evaluate(language => setLanguage(language), language);
-        for (const [value, title] of [[gap(5, 'two', 'pausing'), '后来'], [gap(4), '后来'], [gap(3, 'three'), LONG]]) {
-          const context = `${width} ${language} ${value.remaining_seconds}`, name = words(language, 'cast.songGap', {title});
-          const count = words(language, 'cast.songGap.seconds', {seconds: value.remaining_seconds});
+        await page.evaluate(language => { setLanguage(language); setAppMessage(''); }, language);
+        await set(null);
+        const before = await look(page);
+        assert.equal(before.toast, '');
+        assert.equal(before.kept, true);
+        for (const value of [gap(5, 'two', 'pausing'), gap(4), gap(3), gap(0), gap(null), gap(3, 'three'), gap(2, 'gone')]) {
+          const context = `${width} ${language} ${JSON.stringify(value)}`;
+          await set(value);
+          if (remote) assert.equal(await notice(page), null);
           if (client === 'desktop') {
-            if (title === LONG) continue; // Rust always waits for the song at the head.
-            await set(null);
-            const before = await row();
-            await set(value);
-            assert.deepEqual(await row(), {...before, shown: true, text: `${count} · ${before.text}`, page: true, kept: true}, context);
-            assert.equal(before.shown, false, context);
-            // A long title is cut, the seconds before it never.
-            assert.ok(await page.locator('#stage-context-next').evaluate((node, length) => {
-              const range = document.createRange(), text = node.querySelector('#stage-context-next-text').firstChild;
-              range.setStart(text, 0); range.setEnd(text, length);
-              return range.getBoundingClientRect().right <= node.getBoundingClientRect().right;
-            }, count.length), context);
-            assert.equal(await said(page), '', context);
-          } else if (client === 'android') {
-            await set(null);
-            await page.evaluate(() => setAppMessage(''));
-            await set(value);
-            assert.equal(await said(page), name, context);
-            // Once for a wait, not with every second.
-            await page.evaluate(() => setAppMessage(''));
-            await set({...value, state: 'waiting', remaining_seconds: value.remaining_seconds - 1});
-            assert.equal(await said(page), '', context);
-          } else {
-            await set(value);
-            assert.deepEqual(await notice(page), {text: `${name} ${count}`, lines: 1, spoken: name, count: true, page: true, kept: true}, context);
+            // While casting the desktop is a console, which has this row for the seconds alone.
+            const seconds = value.remaining_seconds > 0 ? `${words(language, 'player.nextSongLabel')} ${words(language, 'cast.songGap.seconds', {seconds: value.remaining_seconds})}` : '';
+            assert.equal(await row.evaluate(node => node.getClientRects().length ? node.innerText : ''), seconds, context);
+            // Everything else stands where it stood.
+            await row.evaluate(node => { node.style.display = 'none'; });
           }
-          if (evidence && language === 'zh' && value.remaining_seconds < 5)
-            await page.screenshot({path: path.join(evidence, `${client}-gap-${title === LONG ? 'long-' : ''}${width}-${engine.name()}.png`), animations: 'disabled'});
+          assert.deepEqual(await look(page), before, context);
+          if (client === 'desktop') await row.evaluate(node => { node.style.display = ''; });
         }
       }
       await page.evaluate(() => setLanguage('zh'));
-    }
-    if (remote) {
-      // WebView 83 has no gap between flexible boxes: the two parts stand apart without one.
-      await page.evaluate(() => setLanguage('en'));
-      await set(gap(3));
-      const apart = await page.locator(NOTICE).evaluate(node => {
-        node.style.gap = '0';
-        const [name, count] = [...node.children].map(child => child.getBoundingClientRect());
-        node.style.gap = '';
-        return count.left - name.right;
-      });
-      assert.ok(Math.abs(apart - 4) <= 0.5, `${apart}px between the song and the seconds`);
-      await page.evaluate(() => setLanguage('zh'));
-      // Only whole seconds that are left count; the name stands without them.
-      for (const seconds of [0, -1, 1.5, null, undefined, '3']) {
-        await set(gap(seconds));
-        assert.equal((await notice(page)).text.trim(), words('zh', 'cast.songGap', {title: '后来'}), `seconds: ${seconds}`);
-      }
-      // A song that the list does not hold has no name.
-      await set(gap(4, 'gone'));
-      assert.equal((await notice(page)).spoken, words('zh', 'cast.songGap', {title: words('zh', 'player.nextSongLabel')}));
-      // Rust owns the seconds: without a snapshot nothing counts, and a changed head changes the name.
       await set(gap(4));
-      const before = await notice(page);
-      await page.waitForTimeout(1300);
-      assert.deepEqual(await notice(page), before);
-    } else if (client === 'desktop') {
-      for (const seconds of [0, null, '3']) {
-        await set(gap(seconds));
-        assert.ok(!(await row()).text.includes(words('zh', 'cast.songGap.seconds', {seconds: ''}).trim()), `seconds: ${seconds}`);
-      }
+      if (evidence) await page.screenshot({path: path.join(evidence, `${client}-gap-${width}-${engine.name()}.png`), animations: 'disabled'});
     }
 
     // It is not a pause of the user, and every control works.
@@ -342,18 +296,14 @@ for (const engine of ENGINES) for (const [client, widths] of [['android', [320, 
     assert.deepEqual(await chosen(), tracks);
     if (!remote) return;
 
-    // The user's pause, the next song and an error each take the line away.
-    await set(null);
-    assert.equal(await notice(page), null);
-    await set(gap(4), {file_regenerating: true});
-    assert.equal((await notice(page)).spoken, words('zh', 'cast.songGap', {title: '后来'}));
+    // The song is over: nothing is made again for it, and a failure is still told.
     await set(null, {file_regenerating: true});
-    assert.equal((await notice(page)).text, words('zh', 'mediaOutput.fileRegenerating'));
-    // Other messages wrap again.
-    assert.deepEqual(await page.locator(NOTICE).evaluate(node => [node.classList.contains('is-song-gap'), getComputedStyle(node).display, node.childElementCount]), [false, 'block', 0]);
+    assert.equal(await notice(page), words('zh', 'mediaOutput.fileRegenerating'));
+    await set(gap(4), {file_regenerating: true});
+    assert.equal(await notice(page), null);
     await set(gap(4), {status: 'error'});
-    assert.ok(!(await notice(page)).text.includes('后来'));
+    assert.equal(await notice(page), words('zh', 'mediaOutput.status.error'));
     await set(gap(4), {target: 'local', requested_target: 'local'});
-    assert.ok(!(await notice(page))?.text.includes('后来'));
+    assert.equal(await notice(page), null);
   });
 }

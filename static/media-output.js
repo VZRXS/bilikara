@@ -400,25 +400,14 @@
     const state=handoffOf(data)?.state;
     if(["yielded","foreign"].includes(state))return t(`cast.handoff.state.${state}`);
     if(["error","unsupported"].includes(output.status))return t(`mediaOutput.status.${output.status}`);
-    return output.file_regenerating&&!songGap(data)?t("mediaOutput.fileRegenerating"):"";
+    // In the wait before an early song change nothing is made again for the song that is over.
+    return output.file_regenerating&&!data.cast?.song_gap?t("mediaOutput.fileRegenerating"):"";
   }
-  // Between two songs of an early change Rust names the next one and counts.
-  const songGap=data=>selected(data)?data?.cast?.song_gap??null:null;
-  const gapSong=(data,t)=>data.playlist?.find(item=>item.id===songGap(data).next_item_id)?.display_title||t("player.nextSongLabel");
+  // Rust counts the whole seconds of that wait; the console alone shows them.
   const gapSeconds=(data,t)=>{
-    const seconds=songGap(data)?.remaining_seconds;
+    const seconds=selected(data)?data.cast?.song_gap?.remaining_seconds:null;
     return Number.isInteger(seconds)&&seconds>0?t("cast.songGap.seconds",{seconds}):"";
   };
-  function paintGap(node,data,t){
-    let [name,count]=node.children;
-    if(!count){
-      name=document.createElement("span");count=document.createElement("span");
-      // The song is announced once, not again with every second.
-      count.setAttribute("aria-hidden","true");node.replaceChildren(name," ",count);
-    }
-    text(name,t("cast.songGap",{title:gapSong(data,t)}));
-    text(count,gapSeconds(data,t));
-  }
   const signed=value=>value>0?`+${value}`:`${value}`;
   // Last confirmed settings rebuild ("sequence:item"); undefined before the
   // first snapshot, so an existing rebuild is not announced on page load.
@@ -463,11 +452,9 @@
     }
     for (const node of document.querySelectorAll("[data-media-output-notice]")) {
       const message=drawerNotice(data,options.t);
-      const gap=!message&&Boolean(songGap(data));
-      node.hidden=!message&&!gap;
-      node.classList.toggle("is-song-gap",gap);
+      node.hidden=!message;
       node.classList.toggle("is-error",["error","unsupported"].includes(data?.media_output?.status));
-      if(gap)paintGap(node,data,options.t);else text(node,message);
+      text(node,message);
     }
     for (const node of document.querySelectorAll("[data-media-output-latency]")) {
       const value=data?.media_output?.measured_adjust_latency_ms;
@@ -477,5 +464,5 @@
       text(node,node.hidden?"":options.t("mediaOutput.latencyShort",args));
     }
   }
-  globalThis.BilikaraMediaOutput=Object.freeze({sync,selected,songGap,gapSong,gapSeconds,handoffHeld,dspUnavailable,lossText,busy:()=>pending});
+  globalThis.BilikaraMediaOutput=Object.freeze({sync,selected,gapSeconds,handoffHeld,dspUnavailable,lossText,busy:()=>pending});
 })();

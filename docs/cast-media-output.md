@@ -303,7 +303,7 @@ HTTP 端点的完整合同（Range、并发、起钟、背压、上限）见 [`c
 - Pause 结果不明时，紧接的下一首 Play 后 4 秒内若确认是新地址且没有新操作，发现 PAUSED 时最多补一次 Play。协议不带暂停来源，窗口内真正的遥控暂停也可能被恢复一次。这段时间每秒查询一次状态。窗口外按普通暂停处理。
 - iPhone 离开屏幕时合成画面改用仅视频（`composite_off_screen`），开关打开的设备从这时起也提前切歌。等待期间回到屏幕不打断等待，合成画面从下一首恢复，其间换音轨也不提前。App 在等待中被系统挂起时，恢复运行后间隔已到就直接换歌；在动手之前被挂起时，旧读数作废，按自然结束判断。
 
-Host 的 `cast.song_gap` 平时为 `null`。确认和倒计时中给出 `state`（`pausing` 或 `waiting`）、Rust 计算的整秒 `remaining_seconds` 和 `next_item_id`。局域网和公网 Remote 仅在此期间得到只读的 `cast.song_gap`，不带其他投屏设备信息。桌面在画面上方标签旁的“下一首”一行里显示剩余秒数和歌名，控制台平时没有这一行，只在等待期间出现；手机 Host 没有这一行，每次等待用一条提示说一次；Remote 在播放抽屉的输出状态行里显示“即将播放：《歌名》 N 秒”。歌名按 `next_item_id` 在队列里取，秒数只来自快照，不是正整数时只显示歌名。它不是用户暂停，播放控件照常可用。读屏只念歌名，不逐秒重复。
+Host 的 `cast.song_gap` 平时为 `null`。确认和倒计时中给出 `state`（`pausing` 或 `waiting`）、Rust 计算的整秒 `remaining_seconds` 和 `next_item_id`。局域网和公网 Remote 仅在此期间得到只读的 `cast.song_gap`，不带其他投屏设备信息。各端都不显示下一首的歌名，也不弹提示。只有电脑控制台在画面上方的“下一首”一行里显示剩余秒数，平时没有这一行；秒数只来自快照，不是正整数时不显示。Remote 只用它在这段时间不显示“正在重新生成”。它不是用户暂停，播放控件照常可用。
 
 诊断每段输出以 `song_switch` 记自动换歌的 `path` 和固定 `reason`，不含名称地址。`natural_end` 表示自然结束（无下一首为 `no_next`），`early_pause` 表示确认暂停，`early_direct` 表示直接换（如 `zero_delay`、`cache_pending`、`pause_rejected`、`pause_timeout`），`fallback_natural` 表示退回原判定。区分位置不可用 `position_untrusted`、缺实测时长 `duration_unavailable`、时长不符 `duration_mismatch` 和错过窗口 `window_missed`。无原因时为 `null`。提前切歌换走的歌，`receiver_end` 仍记 `natural_end`，因为对队列和历史来说它唱完了；是自己放完还是提前换的，只看 `song_switch`。
 
