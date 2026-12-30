@@ -10,4 +10,6 @@ export async function loadOfflineHost(page, html, read) {
     return route.fulfill({status: 404, body: ''});
   });
   await page.goto('http://bilikara.test/');
+  // Labels are written with it in every part of the page.
+  await page.addScriptTag({content: read('export-guard.js')});
 }

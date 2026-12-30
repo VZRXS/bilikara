@@ -117,5 +117,15 @@
     }).observe(root, { attributes: true, attributeFilter: ["aria-busy"], subtree: true });
   }
 
-  return { createExportGuard, bindBackdropDismiss, keepBusyPlace, typedOnScreen };
+  // A page repaints its labels while a button is held. WebKit drops a click whose text
+  // node was replaced between press and release, also by the same words: a label
+  // that has not changed is left alone, and a new one goes into the node it has.
+  function writeLabel(node, value) {
+    const text = String(value ?? ""), own = node.firstChild;
+    if (node.textContent === text) return;
+    if (text && own?.nodeType === 3 && !own.nextSibling) own.data = text;
+    else node.textContent = text;
+  }
+
+  return { createExportGuard, bindBackdropDismiss, keepBusyPlace, typedOnScreen, writeLabel };
 }));

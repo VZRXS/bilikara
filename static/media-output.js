@@ -12,7 +12,7 @@
   // What stopped the output or gave the screen to somebody else, for one toast.
   let trouble = {key:"",text:""};
   const refresh = () => document.querySelectorAll("[data-media-output]").forEach(root => instances.get(root)?.refresh());
-  const text = (node, value) => { if (node.textContent !== value) node.textContent = value; };
+  const text = window.BilikaraExportGuard.writeLabel;
   const fillHelp = (node, value) => { if (window.BilikaraHelpText) window.BilikaraHelpText.fill(node, value); else text(node, value); };
   const selected = data => ["cast","native"].includes(data?.media_output?.target);
   // Pure K room handoff: present only while output is on. Anything but

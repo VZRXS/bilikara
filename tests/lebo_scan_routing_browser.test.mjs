@@ -168,6 +168,7 @@ async function openRemote(t,{language='zh',mode='lan',hostReply=defaultReply,cam
     document.querySelectorAll('[data-i18n]').forEach(node=>{node.textContent=t(node.dataset.i18n);});
   },{dictionary,language,mode});
   if(cameraQr!==null)await installCameraFixture(page,cameraQr);
+  await page.addScriptTag({content:read('export-guard.js')});
   await page.addScriptTag({content:read('ktv-scanner.js')});
   await page.addScriptTag({content:read('ktv-remote.js')});
   // Rust's accepted invitation, delivered on the private stream.

@@ -7,6 +7,7 @@
 (() => {
   "use strict";
   const byId=id=>document.getElementById(id),dialog=byId("ktv-remote-modal");if(!dialog)return;
+  const {writeLabel}=window.BilikaraExportGuard;
   // The shared Remote modal key dispatcher (remote.js); absent when this file loads alone.
   const modalLayers=typeof registerRemoteModal==="function"?{register:registerRemoteModal,opened:remoteModalOpened,closed:remoteModalClosed}:{register(){},opened(){},closed(){}};
   let view=null,room={status:"disconnected"},output=null,officialUrl="",notice="",wantScanner=false,busy=false,requesting=false,restoring=false,reconnecting=false,presenceSeq=document.hidden?2:1,life=0,expiry=null,previousFocus=null,scrollY=0,closing=false,ignoredCloses=0;
@@ -78,20 +79,20 @@
     byId("ktv-copy-authorization").hidden=!officialUrl;
     byId("ktv-load-authorization").hidden=Boolean(officialUrl);
     byId("ktv-check").hidden=!owned;
-    byId("ktv-check").textContent=t(byId("ktv-check").hasAttribute("aria-busy")?"cast.working":"ktv.check");
+    writeLabel(byId("ktv-check"),t(byId("ktv-check").hasAttribute("aria-busy")?"cast.working":"ktv.check"));
     byId("ktv-cancel-session").hidden=!active(status)||status==="pending";
     byId("ktv-secure-fallback").hidden=view?.confidential!==false||!canScan();
     byId("ktv-menu-scan").hidden=room?.connected===true;
     const casting=room?.connected===true&&output?.target==="cast";
-    byId("ktv-menu-state").textContent=t(casting?"cast.phase.active":room?.connected===true?"cast.connected"
-      :room?.status==="connecting"?"cast.phase.connecting":room?.status==="error"?"ktv.state.error":"ktv.state.none");
+    writeLabel(byId("ktv-menu-state"),t(casting?"cast.phase.active":room?.connected===true?"cast.connected"
+      :room?.status==="connecting"?"cast.phase.connecting":room?.status==="error"?"ktv.state.error":"ktv.state.none"));
     byId("ktv-menu-state").dataset.phase=room?.connected===true?"connected":room?.status||"";
     byId("ktv-menu-toggle").classList.toggle("is-active",room?.connected===true);
     // The state line already says when there is no room to read.
     byId("ktv-menu-help").hidden=!view;
     byId("ktv-menu-guidance").textContent=t(room?.connected===true?"ktv.deviceConnected":"ktv.remoteGuide");
     byId("ktv-menu-recovery").hidden=!view?.recovery_available||room?.connected===true;
-    byId("ktv-menu-scan").textContent=t(owned?(home?"purek.continuePairing":"ktv.continueAuthorization"):"ktv.scan");
+    writeLabel(byId("ktv-menu-scan"),t(owned?(home?"purek.continuePairing":"ktv.continueAuthorization"):"ktv.scan"));
     byId("ktv-menu-resume").hidden=view?.capabilities?.resume!==true||!view?.recovery_available||active(status);
     byId("ktv-rescan").hidden=active(status)||!canScan();
     byId("ktv-photo-fallback").hidden=scanner.live();

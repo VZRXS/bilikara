@@ -42,7 +42,7 @@
     return t(key)===key?"cast.error.unknown":key;
   };
   const castError=code=>t(castErrorKey(code));
-  const text=(node,value)=>{if(node.textContent!==value)node.textContent=value;};
+  const {writeLabel}=window.BilikaraExportGuard,text=writeLabel;
   let selfTest=null,nativeTransition=null,networkRequestPending=false;
   // Discovery keeps its own button busy while QR acquisition remains available.
   const foregroundPending=()=>networkRequestPending||[...actions].some(button=>button!==discoverButton);
@@ -840,7 +840,7 @@
     if (waiting || reconnecting) text(byId("ktv-host-room-status"), t(waiting ? "cast.phase.waiting_network" : "cast.phase.recovering"));
     byId("ktv-host-room-status").dataset.tone = waiting ? "error" : connected && !reconnecting ? "on" : "";
     const entryKey=reconnecting?"cast.menuManage":canRetryNow()||canReconnectFresh()?"cast.reconnect":connected||mobile&&snapshot?.room_name?"cast.menuManage":"cast.connect";
-    byId("cast-open").dataset.i18n=entryKey;byId("cast-open").textContent=t(entryKey);byId("cast-open").disabled=pending||(!reconnecting&&!discovering()&&snapshot?.busy===true);
+    byId("cast-open").dataset.i18n=entryKey;text(byId("cast-open"),t(entryKey));byId("cast-open").disabled=pending||(!reconnecting&&!discovering()&&snapshot?.busy===true);
     const scanning=view==="scan";
     const dialogKey=waiting||connected||snapshot?.room_name?"cast.manage":"cast.title";
     byId("cast-device-list").hidden=scanning;
@@ -871,11 +871,11 @@
     // Its row in the list says everything about a listed device; the rest is
     // for a room that wants its screen back and for an output that failed.
     if(probe.parentElement.hidden&&!state.data?.media_output?.room_handoff&&!output?.last_error)byId("cast-authorization-step").hidden=true;
-    probe.textContent=t(probe.hasAttribute("aria-busy")?"cast.working":"cast.output.probe");
+    text(probe,t(probe.hasAttribute("aria-busy")?"cast.working":"cast.output.probe"));
     const waitBlocked=waiting&&(switching()||castWorking()||selfTest?.busy()||cast().self_test?.running);
     const submit=byId("cast-submit");submit.hidden=!snapshot?.room_name||(!connected&&recovery)||listed||waiting&&!scanning;
     submit.disabled=pending||waitBlocked||reconnecting||(cast().phase==="recovering"&&!canReconnectFresh())||snapshot?.busy===true&&!discovering()||assistance.session?.status==="connecting";
-    submit.textContent=t(pending?"cast.working":canReconnectFresh()?"cast.reconnect":connected?"cast.disconnect":"ktv.check");submit.classList.toggle("cast-primary",!connected);submit.classList.toggle("action-destructive",connected&&!canReconnectFresh());
+    text(submit,t(pending?"cast.working":canReconnectFresh()?"cast.reconnect":connected?"cast.disconnect":"ktv.check"));submit.classList.toggle("cast-primary",!connected);submit.classList.toggle("action-destructive",connected&&!canReconnectFresh());
     // A name without a state or an action says nothing: the list names the device.
     if(!connected&&submit.hidden)byId("cast-authorization-step").hidden=true;
     // Beside Disconnect a Cancel would only repeat the close button, and beside
@@ -932,7 +932,7 @@
     byId("ktv-host-cancel").parentElement.hidden=!active();
     // Allowing a scan while a receiver is connected ends that connection.
     const replaces=s?.kind!=="resume"&&(connected||state.data?.media_output?.target==="cast"),approve=byId("ktv-host-approve");
-    approve.textContent=t(s?.kind==="resume"?"ktv.approveResume":replaces?"ktv.approveReplace":"ktv.approve");approve.classList.toggle("cast-primary",!replaces);approve.classList.toggle("action-destructive",replaces);
+    text(approve,t(s?.kind==="resume"?"ktv.approveResume":replaces?"ktv.approveReplace":"ktv.approve"));approve.classList.toggle("cast-primary",!replaces);approve.classList.toggle("action-destructive",replaces);
     byId("ktv-host-empty").hidden=mobile||assistance.devices.some(device=>device.scan_eligible===true)||active();
     const list=byId("ktv-host-devices"),existing=new Map([...list.children].map(n=>[n.dataset.connectionId,n]));list.hidden=mobile;
     for(const device of mobile?[]:assistance.devices){
@@ -942,7 +942,7 @@
       existing.delete(device.connection_id);
       const text=`${device.name} · ${t(device.transport==="internet"?"ktv.internetConnection":"ktv.localConnection")}`;
       const label=text+" · "+t(device.scan_eligible===true?"ktv.ask":"ktv.ineligible");
-      if(button.textContent!==label)button.textContent=label;
+      writeLabel(button,label);
       button.disabled=pending||active()||device.scan_eligible!==true;
     }
     for(const node of existing.values())node.remove();

@@ -1318,10 +1318,7 @@ function setTextContent(element, value) {
   if (!element) {
     return;
   }
-  const nextValue = String(value ?? "");
-  if (element.textContent !== nextValue) {
-    element.textContent = nextValue;
-  }
+  window.BilikaraExportGuard.writeLabel(element, value);
 }
 
 function setClassToggle(element, className, force) {
@@ -3066,6 +3063,12 @@ function presentationDiscoveryStatus() {
     : info.displays.some(display => display.mirrored === true) ? "mirroring_only" : "no_targets";
 }
 
+// A list drawn anew under a held button loses the press.
+function replaceIfChanged(list, fragment) {
+  const next = [...fragment.childNodes];
+  if (list.childNodes.length !== next.length || next.some((node, index) => !node.isEqualNode(list.childNodes[index]))) list.replaceChildren(fragment);
+}
+
 function renderPresentationDisplayList() {
   const list = elements.presentationDisplayList;
   if (!list) {
@@ -3092,7 +3095,7 @@ function renderPresentationDisplayList() {
   } else {
     list.removeAttribute("aria-busy");
   }
-  list.replaceChildren(fragment);
+  replaceIfChanged(list, fragment);
 
   const target = presentationDisplayById(state.presentationSelectedDisplayId);
   const alternatives = presentationHostAlternatives(target);
@@ -3118,7 +3121,7 @@ function renderPresentationDisplayList() {
         hostFragment.append(createPresentationHostDisplayOption(display));
       });
     }
-    elements.presentationHostDisplayList.replaceChildren(hostFragment);
+    replaceIfChanged(elements.presentationHostDisplayList, hostFragment);
   }
   renderPresentationDisplayMap(displays, discovery);
   renderPresentationChoices(displays, showHostTarget, Boolean(target) && !(showHostTarget && !hostDestination));
@@ -11223,9 +11226,8 @@ function renderGatchaWorkspace() {
     const signIn = !loggedIn && button === elements.gatchaButton;
     button.disabled = state.gatchaDrawBusy || (!loggedIn && !signIn)
       || (state.gatchaRequestBusy && button === elements.gatchaRetryButton);
-    button.textContent = busy
-      ? t("gatcha.drawing")
-      : t(signIn ? "gatcha.signIn" : button === elements.gatchaRetryButton ? "gatcha.retry" : "gatcha.title");
+    setTextContent(button, t(busy ? "gatcha.drawing"
+      : signIn ? "gatcha.signIn" : button === elements.gatchaRetryButton ? "gatcha.retry" : "gatcha.title"));
     if (busy) {
       button.setAttribute("aria-busy", "true");
     } else {
@@ -11234,9 +11236,7 @@ function renderGatchaWorkspace() {
   });
   if (elements.gatchaConfirmButton) {
     elements.gatchaConfirmButton.disabled = state.gatchaRequestBusy;
-    elements.gatchaConfirmButton.textContent = state.gatchaRequestBusy
-      ? t("search.adding")
-      : t("gatcha.confirm");
+    setTextContent(elements.gatchaConfirmButton, t(state.gatchaRequestBusy ? "search.adding" : "gatcha.confirm"));
     if (state.gatchaRequestBusy) {
       elements.gatchaConfirmButton.setAttribute("aria-busy", "true");
     } else {
@@ -11587,7 +11587,7 @@ function renderGatchaUidFace() {
   setTextContent(elements.gatchaTag, t("gatcha.tag"));
   setTextContent(elements.gatchaTitle, t("gatcha.title"));
   if (elements.gatchaConfirmButton && !elements.gatchaConfirmButton.disabled) {
-    elements.gatchaConfirmButton.textContent = t("gatcha.confirm");
+    setTextContent(elements.gatchaConfirmButton, t("gatcha.confirm"));
   }
   if (elements.modalFollowUidInput) {
     elements.modalFollowUidInput.disabled = state.gatchaUidSaving || sourceBusy;
@@ -11598,28 +11598,17 @@ function renderGatchaUidFace() {
   if (elements.modalAddFollowUidButton) {
     elements.modalAddFollowUidButton.disabled = state.gatchaUidSaving || sourceBusy;
     window.BilikaraSourceStatus.setBusy(elements.modalAddFollowUidButton, state.gatchaUidSaving || sourceBusy);
-    elements.modalAddFollowUidButton.textContent = state.gatchaUidSaving ? t("gatcha.adding") : t("gatcha.add");
+    setTextContent(elements.modalAddFollowUidButton, taskBusy && sourceBusy ? t("gatcha.pulling") : state.gatchaUidSaving ? t("gatcha.adding") : t("gatcha.add"));
   }
   if (elements.refreshGatchaCacheButton) {
     elements.refreshGatchaCacheButton.disabled = state.gatchaRefreshSaving || taskBusy;
     window.BilikaraSourceStatus.setBusy(elements.refreshGatchaCacheButton, state.gatchaRefreshSaving || taskBusy);
-    elements.refreshGatchaCacheButton.textContent = state.gatchaRefreshSaving ? t("gatcha.refreshing") : t("gatcha.refresh");
+    setTextContent(elements.refreshGatchaCacheButton, taskBusy ? t("gatcha.pulling") : state.gatchaRefreshSaving ? t("gatcha.refreshing") : t("gatcha.refresh"));
   }
   if (elements.modalPullFavlistButton) {
     elements.modalPullFavlistButton.disabled = state.gatchaFavlistSaving || sourceBusy;
     window.BilikaraSourceStatus.setBusy(elements.modalPullFavlistButton, state.gatchaFavlistSaving || sourceBusy);
-    elements.modalPullFavlistButton.textContent = state.gatchaFavlistSaving ? t("gatcha.pulling") : t("gatcha.pullFavlist");
-  }
-  if (taskBusy) {
-    if (elements.refreshGatchaCacheButton) {
-      elements.refreshGatchaCacheButton.textContent = t("gatcha.pulling");
-    }
-    if (sourceBusy && elements.modalAddFollowUidButton) {
-      elements.modalAddFollowUidButton.textContent = t("gatcha.pulling");
-    }
-    if (sourceBusy && elements.modalPullFavlistButton) {
-      elements.modalPullFavlistButton.textContent = t("gatcha.pulling");
-    }
+    setTextContent(elements.modalPullFavlistButton, (taskBusy && sourceBusy) || state.gatchaFavlistSaving ? t("gatcha.pulling") : t("gatcha.pullFavlist"));
   }
 }
 
@@ -12087,6 +12076,13 @@ function scheduleTopControlPopoverPositionSync() {
 }
 
 document.addEventListener("bilikara:top-control-popover", scheduleTopControlPopoverPositionSync);
+
+if (typeof ResizeObserver === "function") {
+  // An open menu ends at the right edge of its button, which moves with every label
+  // and neighbor in the bar: another language, a warning about the network.
+  const topControls = new ResizeObserver(scheduleTopControlPopoverPositionSync);
+  document.querySelectorAll(".top-controls > *").forEach((node) => topControls.observe(node));
+}
 
 function resetContextualTooltipPosition(info) {
   const tooltip = info?.querySelector?.(".cache-advanced-tooltip");
@@ -15585,7 +15581,7 @@ function updateSplitPlaybackStartOverlay(video, audio) {
   overlay.setAttribute("aria-hidden", String(!needsManualRecovery));
   if (button) {
     button.disabled = false;
-    button.textContent = t("player.startPlayback");
+    setTextContent(button, t("player.startPlayback"));
     button.removeAttribute("aria-busy");
   }
 }
@@ -19272,28 +19268,28 @@ function renderMediaEngineSettings() {
   if (iosOption) {
     iosOption.hidden = status?.platform !== "ios";
     iosOption.disabled = !iosAvailable;
-    iosOption.textContent = t("playbackEngine.ios");
+    setTextContent(iosOption, t("playbackEngine.ios"));
   }
   const macosOption = select.querySelector('option[value="macos"]');
   if (macosOption) {
     macosOption.hidden = status?.platform !== "macos";
     macosOption.disabled = !macosAvailable;
-    macosOption.textContent = t("playbackEngine.macos");
+    setTextContent(macosOption, t("playbackEngine.macos"));
   }
   const windowsOption = select.querySelector('option[value="windows"]');
   if (windowsOption) {
     windowsOption.hidden = status?.platform !== "windows";
     windowsOption.disabled = !windowsAvailable;
-    windowsOption.textContent = t("playbackEngine.windows");
+    setTextContent(windowsOption, t("playbackEngine.windows"));
   }
   const gstOption = select.querySelector('option[value="gstreamer"]');
   if (gstOption) {
     gstOption.disabled = !gstAvailable;
     gstOption.hidden = ["android", "ios", "macos", "windows"].includes(status?.platform);
-    gstOption.textContent = t("playbackEngine.gstreamer");
+    setTextContent(gstOption, t("playbackEngine.gstreamer"));
   }
   const legacyOption = select.querySelector('option[value="legacy"]');
-  if (legacyOption) legacyOption.textContent = t("playbackEngine.legacy");
+  if (legacyOption) setTextContent(legacyOption, t("playbackEngine.legacy"));
   if (!state.mediaEngineSwitchInFlight) select.value = configured;
   select.disabled = !available || state.mediaEngineSwitchInFlight;
   const active = activeMediaEngine();
@@ -21290,15 +21286,15 @@ function renderBackupBanner(
     elements.backupText.textContent = t("backup.previousSessionDetected", {
       count: previousSession.item_count,
     });
-    elements.backupActionButton.textContent = t("backup.continuePreviousSession");
+    setTextContent(elements.backupActionButton, t("backup.continuePreviousSession"));
   } else if (hasCurrentItem || queueLength > 0) {
     elements.backupTitle.textContent = t("backup.tag");
     elements.backupText.textContent = t("backup.restored", { count: backup.playlist_count });
-    elements.backupActionButton.textContent = t("backup.clear");
+    setTextContent(elements.backupActionButton, t("backup.clear"));
   } else {
     elements.backupTitle.textContent = t("backup.tag");
     elements.backupText.textContent = t("backup.localDetected", { count: backup.playlist_count });
-    elements.backupActionButton.textContent = t("backup.clear");
+    setTextContent(elements.backupActionButton, t("backup.clear"));
   }
 
   if (state.backupBannerDismissed) {
@@ -21451,11 +21447,12 @@ function updateBackupDismissButton() {
   const showCloseGlyph = state.backupBannerDismissed || state.backupDismissHover;
   elements.dismissBackupButton.classList.toggle("is-close-glyph", showCloseGlyph);
   if (showCloseGlyph) {
+    if (elements.dismissBackupButton.querySelector(".close-icon")) return;
     elements.dismissBackupButton.innerHTML = '<svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg>';
     return;
   }
   const remainingSeconds = Math.max(1, Math.ceil(state.backupBannerRemainingMs / 1000));
-  elements.dismissBackupButton.textContent = `${remainingSeconds}`;
+  setTextContent(elements.dismissBackupButton, remainingSeconds);
 }
 
 function dismissBackupBanner() {
@@ -24914,7 +24911,7 @@ elements.backupActionButton.addEventListener("click", async () => {
   const previousText = elements.backupActionButton.textContent;
   elements.backupActionButton.disabled = true;
   elements.backupActionButton.setAttribute("aria-busy", "true");
-  elements.backupActionButton.textContent = t("gatcha.adding");
+  setTextContent(elements.backupActionButton, t("gatcha.adding"));
   try {
     await continuePreviousSession();
   } finally {

@@ -226,6 +226,29 @@ for (const [kind, size] of [['desktop', {width: 1280, height: 800}], ['desktop',
   });
 }
 
+test('an open menu of the top bar follows its button when a label or a neighbor changes the bar', {skip, timeout: 60000}, async t => {
+  const page = await open(t, 'desktop', {width: 1280, height: 800});
+  // No pointer over the bar and no new snapshot: either would put the menu right by itself.
+  await page.evaluate(() => { applyStateSnapshot = () => false; });
+  await page.mouse.move(5, 700);
+  for (const [name, show] of [['phone access', 'setRemoteQrPinned(true)'], ['Cast devices', 'elements.presentationSettingsToggle.click()']]) {
+    await page.evaluate(show);
+    const ends = () => page.evaluate(async name => {
+      for (let n = 0; n < 4; n += 1) await new Promise(requestAnimationFrame);
+      const [button, menu] = name === 'phone access' ? [elements.remoteMiniTrigger, elements.remoteMiniPopover] : [elements.presentationSettingsToggle, elements.presentationSettingsPanel];
+      return [button, menu].map(node => Math.round(node.getBoundingClientRect().right));
+    }, name);
+    const seen = new Set();
+    for (const change of ["setLanguage('ja')", "setLanguage('zh')", "setLanguage('en')", "document.getElementById('network-status').hidden = false", "document.getElementById('network-status').hidden = true"]) {
+      await page.evaluate(change);
+      const [button, end] = await ends();
+      assert.ok(Math.abs(button - end) <= 1, `${name} after ${change}: the menu ends at ${end}, its button at ${button}`);
+      seen.add(button);
+    }
+    assert.ok(seen.size > 2, `the button of ${name} moved: ${[...seen]}`);
+  }
+});
+
 test('the narrowest phone keeps both titles of the casting menu on one line beside their help', {skip, timeout: 90000}, async t => {
   const page = await open(t, 'phone', {width: 320, height: 640});
   await useShippedFont(page);

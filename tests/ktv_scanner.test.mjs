@@ -463,7 +463,7 @@ test('Host home guidance renders in all locales and returns to the KTV wording w
  }
  const nodes=new Map(),node=id=>{if(!nodes.has(id))nodes.set(id,{textContent:'',dataset:{},children:[],classList:{toggle(){}},setAttribute(){},hasAttribute(){return false;},querySelector:()=>({append(){},prepend(){}}),parentElement:{}});return nodes.get(id);};
  const {scanner}=environment();
- const context={window:{BilikaraKtvScanner:scanner},snapshot:{room_kind:'home',room_name:'Synthetic',connected:false},assistance:{devices:[],session:null},
+ const context={window:{BilikaraKtvScanner:scanner,BilikaraExportGuard:require('../static/export-guard.js')},snapshot:{room_kind:'home',room_name:'Synthetic',connected:false},assistance:{devices:[],session:null},
   officialOwner:'',officialUrl:homePrefix+'fixture',pending:false,mobile:true,opened:true,localPrepare:false,actionError:'',storedShown:false,
   state:{data:{}},byId:node,document:{activeElement:null},fillHelp:(target,value)=>{target.textContent=value;},paintPipelineCheck(){},paintReceivers(){},placeError(){},candidateKey:()=>'',active:()=>false,
   scanner:{setDisabled(){}},modal:{classList:{toggle(){}},querySelectorAll:()=>[]},selfTest:null,view:'scan',actions:new Set()};
@@ -851,6 +851,7 @@ function remoteScanFixture(t, reply=(_request,view)=>({ok:true,data:view})) {
    const payload=await reply(request,view,signal);
    return {ok:payload.ok,json:async()=>payload};
   }});
+ context.BilikaraExportGuard=require('../static/export-guard.js');
  vm.runInNewContext(readFileSync(new URL('../static/ktv-remote.js',import.meta.url),'utf8'),context);
  context.BilikaraKtvRemote.presence(view);
  t.after(()=>context.BilikaraKtvRemote.disconnected());

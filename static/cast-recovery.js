@@ -19,7 +19,7 @@
 
   function byId(id) { return global.document.getElementById(id); }
   function t(key, values) { return options.t(key, values); }
-  function setText(node, value) { if (node && node.textContent !== value) node.textContent = value; }
+  function setText(node, value) { if (node) window.BilikaraExportGuard.writeLabel(node, value); }
 
   function nodes() {
     return {

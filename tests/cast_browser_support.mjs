@@ -96,6 +96,7 @@ export async function openManage(t,{engine=chromium,width=700,height=800,languag
       native(){window.tauriInvoke=()=>async(command,args)=>{calls.push({native:command,args});return {mode:args.active?'networkRenderer':'singleScreen',phase:args.active?'active':'inactive',generation:args.generation+1};};},
     };
   },{dictionary,language,selfTest});
+  await page.addScriptTag({content:read('export-guard.js')});
   await page.addScriptTag({content:read('help-text.js')});
   await page.addScriptTag({content:read('media-output.js')});
   await page.addScriptTag({content:read('cast-self-test.js')});

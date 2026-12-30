@@ -21,7 +21,7 @@
   }
   function updateDismissButton() {
     dismissButton.classList.toggle("is-close-glyph", paused() || failed || sessionChoiceBusy);
-    countdown.textContent = String(Math.max(1, Math.ceil(remainingMs / 1000)));
+    window.BilikaraExportGuard.writeLabel(countdown, Math.max(1, Math.ceil(remainingMs / 1000)));
   }
   function stopCountdown() {
     if (timer === null) return;

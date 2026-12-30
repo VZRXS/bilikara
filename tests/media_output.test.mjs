@@ -1,3 +1,4 @@
+import {createRequire} from 'node:module';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
@@ -48,6 +49,7 @@ function fixture(initial={}) {
   let leave=()=>{};
   const context={BilikaraNativeOutput:{decoderKind:()=> 'mse'},document:{documentElement:page,addEventListener:(key,fn)=>{if(key==='visibilitychange')leave=fn;},querySelectorAll:selector=>selector==='[data-media-output]'?[root]:[],querySelector:selector=>({'#cast-settings .cast-heading':places.heading})[selector]??null,getElementById:id=>({'cast-open':scanButton,'cast-pipeline-row':places.pipeline})[id]??null,createElement:()=>{const node=new Node();created.push(node);return node;}},getComputedStyle:()=>({visibility:'visible'}),
     MutationObserver:class{constructor(fn){this.fn=fn;}observe(){observers.add(this);}disconnect(){observers.delete(this);}}};
+  context.BilikaraExportGuard=createRequire(import.meta.url)('../static/export-guard.js');
   context.window=context;vm.runInNewContext(readFileSync(new URL('../static/media-output.js',import.meta.url),'utf8'),context);
   const options={host:true,t:key=>key,onError:key=>errors.push(key),request:async()=>{throw Error('request failed');}};
   let data={...initial,media_output:{target:'local',requested_target:'local',status:'authorized',authorized:true,available:true,can_manage:true,offset_mode:'splice',busy:false,...initial.media_output}};

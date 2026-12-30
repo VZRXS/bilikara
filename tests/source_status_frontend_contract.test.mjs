@@ -36,7 +36,7 @@ test('Remote UID addition uses the specific loading label and preserves pulling 
   const button={classList:{add(){}},setAttribute:(key,value)=>attributes.set(key,value),removeAttribute:key=>attributes.delete(key)};
   const state={data:{gatcha:{}},followBrowseSelectedUid:'',followBrowseData:{owners:[],items:[]},gatchaUidSaving:false,sourceBusy:false,language:'en'};
   const elements={sourcesFollowGrid:{},sourcesFollowResults:{},sourcesFollowUidInput:{},sourcesAddFollowUidButton:button};
-  const context={window:{},state,elements,t:key=>translations[state.language][key],
+  const context={window:{BilikaraExportGuard:{writeLabel(node,label){node.textContent=label;}}},state,elements,t:key=>translations[state.language][key],
     gatchaTaskBusy:()=>state.sourceBusy,gatchaSourceBusy:()=>state.sourceBusy,
     hideRemoteResultPager(){},renderRemoteGridPages(){},renderSourceCardPage(){},setSourcesFollowBrowseMessage(){},syncRemoteRequestPanelSizeTier(){}};
   vm.runInNewContext(readFileSync(path.join(ROOT,'static/source-status.js'),'utf8')+'\n'+remote.slice(start,end),context);

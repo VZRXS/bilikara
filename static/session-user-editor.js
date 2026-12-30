@@ -239,7 +239,7 @@
       }
       this.all.hidden = this.mode !== "select";
       this.all.disabled = this.busy || !this.entries.length;
-      this.all.textContent = this.t(this.selected.size && this.selected.size === this.entries.length ? "session.clearSelection" : "session.selectAll");
+      window.BilikaraExportGuard.writeLabel(this.all, this.t(this.selected.size && this.selected.size === this.entries.length ? "session.clearSelection" : "session.selectAll"));
       this.all.setAttribute("aria-pressed", String(Boolean(this.entries.length && this.selected.size === this.entries.length)));
       this.count.textContent = this.mode === "select" ? this.t("session.selectedCount", { count: this.selected.size }) : "";
       for (const button of this.footer.querySelectorAll("[data-mode]")) {

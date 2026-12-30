@@ -561,7 +561,7 @@ for (const engine of [chromium,webkit]) test(engine.name()+' pipeline tool inher
       ?route.fulfill({path:path.join(root,'static/accent-palette.css'),contentType:'text/css'}):route.abort());
     await page.setContent('<html data-ui-client="host" data-host-platform="'+platform+'" data-host-layout="'+(platform==='desktop'?'landscape':'portrait')+'"><head><base href="http://ui-controls.test/"></head><body><main class="settings-workspace-body" style="width:calc(100% - 28px);max-width:480px;margin:14px"><section class="settings-section-card"><div data-media-output="settings"></div><div class="cast-pipeline-row" id="cast-pipeline-row"><span class="cast-pipeline-label">Casting</span></div></section></main></body></html>');
     for(const file of ['styles.css','host-layout.css','ui-surfaces.css','cast-ui.css','media-output.css']) await page.addStyleTag({path:path.join(root,'static',file)});
-    await page.addScriptTag({path:path.join(root,'static/media-output.js')});
+    for(const file of ['export-guard.js','media-output.js']) await page.addScriptTag({path:path.join(root,'static',file)});
     await page.evaluate(()=>{window.BilikaraNativeOutput={decoderKind:()=> 'mse'};window.pipelineRequests=0;});
     for(const language of ['zh','en','ja']) for(const theme of ['light','dark','blue']) {
       await page.evaluate(({language,theme,strings})=>{

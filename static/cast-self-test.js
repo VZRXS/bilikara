@@ -272,7 +272,7 @@
         trigger.hidden = adapter.selfTestAvailable?.() === false;
         trigger.disabled = Boolean(adapter.castBusy?.() || adapter.externalScreenChanging());
       }
-      for (const node of dialog.querySelectorAll("[data-test-text]")) node.textContent = labelText(node.dataset.testText);
+      for (const node of dialog.querySelectorAll("[data-test-text]")) window.BilikaraExportGuard.writeLabel(node, labelText(node.dataset.testText));
       el("[data-test-close]").setAttribute("aria-label", adapter.translate("common.close"));
       el("[data-test-close]").disabled = running && !chooses(test) || buttons.size > 0;
       const select = el("[data-test-device]");
@@ -331,7 +331,7 @@
       el("[data-test-start]").disabled = running || buttons.size > 0;
       el("[data-test-start]").className = available ? 'toolbar-button' : 'next-button';
       el("[data-test-start]").dataset.testText = available ? 'retest' : 'start';
-      el("[data-test-start]").textContent = labelText(available ? 'retest' : 'start');
+      window.BilikaraExportGuard.writeLabel(el("[data-test-start]"), labelText(available ? 'retest' : 'start'));
       for (const name of ["copy", "save", "share"]) { el(`[data-test-${name}]`).hidden = !available || test.handoff_available || (name !== "copy" && typeof adapter[`${name}Report`] !== "function"); el(`[data-test-${name}]`).disabled = running || loadingReport || buttons.size > 0; }
       for (const button of buttons) { button.disabled = true; if (button.dataset.testText) button.textContent = adapter.translate("cast.working"); }
       const due = !buttons.has(el("[data-test-start]")) && finished(test);

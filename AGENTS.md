@@ -385,6 +385,7 @@ right component. [Design decisions](docs/ui/design-decisions.md) gives the reaso
 | Casting menu, device dialog, compatibility test | `media-output.js`, `cast-ui.js`, `cast-self-test.js` | `cast_menu_layout_browser`, `cast_browser`, `cast_early_switch_browser`, `cast_self_test_browser` |
 | Volume, Remote playback sheet, restart | `volume-control.css`, `playback-sheet-gestures.js`, `playback-restart.js` | `remote_volume_steps_browser`, `playback_sheet_columns_browser`, `playback_restart_browser`† |
 | Playback after a late reply, a lost connection or the next song | `app.js`, `remote.js`, `playback-restart.js` | `playback_recovery_browser` |
+| Buttons that are held while the page repaints | `writeLabel` in `export-guard.js` | `held_buttons_browser` |
 | Requests, queue, confirmations and ratings while a reply is on its way | `app.js`, `remote.js`, `export-guard.js` | `request_flow_browser` |
 | The page before its first snapshot | `first-paint.js`, `loadTranslations` | `first_paint_browser` |
 | Keyboard, screen reader, contrast themes | `app.js`, `remote.js`, `ui-surfaces.css` | `keyboard_focus_browser`, `mobile_focus_browser` |
@@ -497,6 +498,8 @@ An action that waits for the network, the Host or a native call:
 - Claim no state, such as signed out or no singers, before the first snapshot.
 - Keep the check of snapshot order. A new revision or timestamp alone must not repaint a workspace.
 - Live lists keep their nodes, open menus and pending actions when unchanged content arrives.
+- A refresh replaces nothing inside a button, because a press that is being held would be lost: write labels
+  with `BilikaraExportGuard.writeLabel`. WebKit drops the click even if the same words come as a new text node.
 - Paint progress at most once per second. Never delay final states or playback controls.
 - Measure layout when content, size or fonts change, not on timers or playback ticks.
 - Translate labels in place without resetting forms or busy guards.
@@ -898,9 +901,10 @@ Choose a component by its role and reuse the shared definition. How to choose em
   that with no, and the button would do nothing.
 - A confirmation starts on the harmless choice. A review's Reject alone starts on Reject, where Enter
   confirms by design.
-- Menus of the Host's top bar end at their trigger's right edge and stay 12px inside the window. Measure
-  them without their animation. Phone access, Cast devices and runtime settings exclude each other; a dialog
-  opened from Cast devices brings the menu back when it closes.
+- Menus of the Host's top bar end at their trigger's right edge, also when another language or a warning in
+  the bar moves it, and stay 12px inside the window. Measure them without their animation. Phone access,
+  Cast devices and runtime settings exclude each other; a dialog opened from Cast devices brings the menu
+  back when it closes.
 - Only the window button and the native drag region maximize. A double click in the top bar stays an
   ordinary one.
 - Help bubbles choose above or below by the room there and stay in the window. Break long text at a clause,

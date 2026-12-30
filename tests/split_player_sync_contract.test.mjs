@@ -293,6 +293,7 @@ let mountedVideo = null;
 let mountedAudio = null;
 let mountedOverlay = null;
 global.window = global;
+function setTextContent(node, text) { node.textContent = text; }
 window.requestAnimationFrame = () => 1;
 window.cancelAnimationFrame = () => {};
 const elements = {

@@ -760,11 +760,13 @@ function activeLocale() {
   return "zh-CN";
 }
 
+const { writeLabel } = window.BilikaraExportGuard;
+
 function setTextContent(element, key, replacements = {}) {
   if (!element) {
     return;
   }
-  element.textContent = t(key, replacements);
+  writeLabel(element, t(key, replacements));
 }
 
 function setElementAttribute(element, attribute, key, replacements = {}) {
@@ -5791,11 +5793,7 @@ function renderSourcesFollowBrowse() {
   if (elements.sourcesAddFollowUidButton) {
     elements.sourcesAddFollowUidButton.disabled = state.gatchaUidSaving || sourceBusy;
     window.BilikaraSourceStatus.setBusy(elements.sourcesAddFollowUidButton, state.gatchaUidSaving || sourceBusy);
-    elements.sourcesAddFollowUidButton.textContent = sourceBusy
-      ? t("gatcha.pulling")
-      : state.gatchaUidSaving
-        ? t("search.adding")
-        : t("gatcha.add");
+    window.BilikaraExportGuard.writeLabel(elements.sourcesAddFollowUidButton, sourceBusy ? t("gatcha.pulling") : state.gatchaUidSaving ? t("search.adding") : t("gatcha.add"));
   }
   if (elements.sourcesFollowSearchQuery) {
     elements.sourcesFollowSearchQuery.disabled = state.followBrowseLoading;
@@ -6123,19 +6121,19 @@ function renderGatchaView() {
   // until the new draw settles (AGENTS 5.2). Its own submission keeps aria-busy.
   if (elements.gatchaConfirmButton && !elements.gatchaConfirmButton.hasAttribute("aria-busy")) {
     elements.gatchaConfirmButton.disabled = Boolean(state.gatchaDrawBusy);
-    elements.gatchaConfirmButton.textContent = t("gatcha.confirm");
+    writeLabel(elements.gatchaConfirmButton, t("gatcha.confirm"));
   }
   if (elements.gatchaButton) {
     elements.gatchaButton.disabled = !loggedIn || state.gatchaDrawBusy;
     if (state.gatchaDrawBusy) elements.gatchaButton.setAttribute("aria-busy", "true");
     else elements.gatchaButton.removeAttribute("aria-busy");
-    elements.gatchaButton.textContent = t(state.gatchaDrawBusy ? "gatcha.drawing" : "gatcha.title");
+    writeLabel(elements.gatchaButton, t(state.gatchaDrawBusy ? "gatcha.drawing" : "gatcha.title"));
   }
   if (elements.gatchaRetryButton) {
     elements.gatchaRetryButton.disabled = !loggedIn || state.gatchaDrawBusy || state.gatchaRequestBusy;
     if (state.gatchaDrawBusy) elements.gatchaRetryButton.setAttribute("aria-busy", "true");
     else elements.gatchaRetryButton.removeAttribute("aria-busy");
-    elements.gatchaRetryButton.textContent = t(state.gatchaDrawBusy ? "gatcha.drawing" : "gatcha.retry");
+    writeLabel(elements.gatchaRetryButton, t(state.gatchaDrawBusy ? "gatcha.drawing" : "gatcha.retry"));
   }
 }
 
@@ -6149,7 +6147,7 @@ function renderSourceManagementControls() {
   if (elements.refreshGatchaCacheButton) {
     elements.refreshGatchaCacheButton.disabled = state.gatchaRefreshSaving || taskBusy;
     window.BilikaraSourceStatus.setBusy(elements.refreshGatchaCacheButton, state.gatchaRefreshSaving || taskBusy);
-    elements.refreshGatchaCacheButton.textContent = state.gatchaRefreshSaving ? t("gatcha.refreshing") : t("gatcha.refresh");
+    writeLabel(elements.refreshGatchaCacheButton, t(taskBusy ? "gatcha.pulling" : state.gatchaRefreshSaving ? "gatcha.refreshing" : "gatcha.refresh"));
   }
   if (elements.sourcesFavlistUidInput) {
     elements.sourcesFavlistUidInput.disabled = state.gatchaFavlistSaving || sourceBusy;
@@ -6157,15 +6155,7 @@ function renderSourceManagementControls() {
   if (elements.sourcesPullFavlistButton) {
     elements.sourcesPullFavlistButton.disabled = state.gatchaFavlistSaving || sourceBusy;
     window.BilikaraSourceStatus.setBusy(elements.sourcesPullFavlistButton, state.gatchaFavlistSaving || sourceBusy);
-    elements.sourcesPullFavlistButton.textContent = state.gatchaFavlistSaving ? t("gatcha.pulling") : t("gatcha.pullFavlist");
-  }
-  if (taskBusy) {
-    if (elements.refreshGatchaCacheButton) {
-      elements.refreshGatchaCacheButton.textContent = t("gatcha.pulling");
-    }
-    if (sourceBusy && elements.sourcesPullFavlistButton) {
-      elements.sourcesPullFavlistButton.textContent = t("gatcha.pulling");
-    }
+    writeLabel(elements.sourcesPullFavlistButton, t((taskBusy && sourceBusy) || state.gatchaFavlistSaving ? "gatcha.pulling" : "gatcha.pullFavlist"));
   }
   renderSourcesFollowBrowse();
 }
