@@ -549,6 +549,9 @@ for (const variant of ['morph','slide']) test(`real Remote first-use and ${varia
     // sheet goes on to its end: it neither stays half open nor opens again. The Host
     // page is closed first, for it may still load the media of a song that goes.
     await Promise.all(failureDetails);await player.close();
+    // After two more songs the Remote rates the first one by itself. The rating service is
+    // out of reach here, and the refusal of the Host may arrive before this test ends.
+    await remote.route('**/api/rating/submit',route=>route.fulfill({json:{ok:true,data:{success:true}}}));
     let previous=original.item;
     await remote.emulateMedia({reducedMotion:'no-preference'});
     for(const [name,change] of [
