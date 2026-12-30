@@ -18,20 +18,21 @@ import { root, runNative } from './desktop_construction_support.mjs';
 // so resource and current_exe semantics are unchanged). A later relink creates a
 // new file; it never replaces or removes that link or the inode it names.
 const manifest = path.join(root, 'rust-runtime/Cargo.toml');
-const published = [];
-let targetDirectory, sequence = 0;
+const published = [], targetDirectories = new Map();
+let sequence = 0;
 
 const environment = () => Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'CARGO_BUILD_TARGET'));
 const alive = pid => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } };
 const literal = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-async function selectedTargetDirectory() {
-  if (targetDirectory) return targetDirectory;
+export async function selectedTargetDirectory(manifest) {
+  if (targetDirectories.has(manifest)) return targetDirectories.get(manifest);
   const result = await runNative('cargo', ['metadata', '--manifest-path', manifest, '--locked', '--offline', '--no-deps', '--format-version=1'], environment());
   assert.equal(result.status, 0, result.stderr);
   const selected = JSON.parse(result.stdout).target_directory;
   assert.ok(typeof selected === 'string' && path.isAbsolute(selected), 'Cargo metadata selects an absolute target directory');
-  return (targetDirectory = selected);
+  targetDirectories.set(manifest, selected);
+  return selected;
 }
 
 // Inter-process mutual exclusion granted in FIFO order: each caller enqueues a
@@ -238,7 +239,7 @@ function artifact(args, name, test) {
 }
 
 async function buildArtifact(args, name, test, timeout) {
-  const directory = await selectedTargetDirectory();
+  const directory = await selectedTargetDirectory(manifest);
   return exclusive(directory, async () => {
     const result = await runNative('cargo', [...args, '--manifest-path', manifest,
       '--locked', '--target', 'host-tuple', '--message-format=json'], environment(), timeout);

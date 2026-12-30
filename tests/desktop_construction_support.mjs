@@ -73,7 +73,19 @@ export function runNative(program, args, env = process.env, timeout = 120_000, c
 }
 
 // Shared bootstrap only; real-libav checks do not instantiate command fixtures.
+// Another test file that builds the tool removes Cargo's name of it for a moment,
+// so each process starts its own (tests/native_runtime_artifacts.mjs, which
+// imports this file and is therefore loaded here).
 export async function buildXtask() {
+  const {exclusive, publish, selectedTargetDirectory} = await import('./native_runtime_artifacts.mjs');
+  const directory = await selectedTargetDirectory(path.join(root, 'xtask/Cargo.toml'));
+  return exclusive(directory, async () => {
+    const built = await compileXtask();
+    return { ...built, tool: publish(built.tool, directory) };
+  });
+}
+
+async function compileXtask() {
   const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'CARGO_BUILD_TARGET'));
   const build = await runNative('cargo', ['build', '--manifest-path', path.join(root, 'xtask/Cargo.toml'),
     '--locked', '--target', 'host-tuple', '--message-format=json'], environment, 300_000);
