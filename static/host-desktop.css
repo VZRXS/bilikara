@@ -162,7 +162,7 @@
   font-weight: 700;
 }
 
-body.is-presentation-control-host .stage-context-next { display: none; }
+body.is-presentation-control-host .stage-context:not(.is-song-gap) > .stage-context-next { display: none; }
 
 /* ------------------------------------------------ idle stage invites scanning
    Reuses the local Remote QR; without an address the original hint remains. */

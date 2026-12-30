@@ -22,6 +22,9 @@ const HOST = {
       cast_connection: {...state.data.cast_connection, connected: true, room_name: 'Receiver', connection_type: 'dlna', busy: false},
       media_output: {...state.data.media_output, available: true, can_manage: true, authorized: true, busy: false, target: 'cast', requested_target: 'cast', status: 'streaming'}};
     BilikaraCast.sync(state.data.cast_connection); syncMediaOutputComponents(); ${press('#presentation-settings-toggle')}`, '#presentation-settings-panel:not(.hidden)']],
+  'receiver options': [[`state.data = {...state.data, cast: {phase: 'idle', connected: false, renderers: [{device_key: 'one', label: 'Receiver', preferences_persisted: true}],
+      devices: {one: {early_switch_enabled: true, early_switch_applicable: true, early_switch_reason: null, early_switch_last: {path: 'fallback_natural', reason: 'position_untrusted'}, early_switch_fallbacks: 2}}}};
+    BilikaraCast.sync(state.data.cast_connection); BilikaraCast.show('devices'); document.querySelector('.cast-device-toggle').click();`, '#cast-modal .cast-early-note:not([hidden])']],
   'casting recovers': [[recovery, '#cast-recovery-dialog[open]']],
   'open-source licenses': [[press('#licenses-button'), '#licenses-dialog[open]']],
   displays: [[`state.presentationDisplayInfo = {displays: [{id: 'a', name: 'Screen', width: 1920, height: 1080, identityStable: true, identityQuality: 'stable', selectable: true}]};

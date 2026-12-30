@@ -139,6 +139,14 @@ const recovery = `state.data.media_output = {...state.data.media_output, recover
 const rating = [`openRatingPrompt(${song}, {manual: true}); document.querySelector('.rating-message').textContent = 'Text';`, '.rating-body', {title: '.rating-title', apart: '.rating-message'}];
 const detail = [`initSearchDetailController(); searchDetailController.open({url: 'https://www.bilibili.com/video/BV1xx411c7mD', title: 'Song', owner_name: 'Uploader'});`, '.song-detail-card', {title: '.song-detail-title'}];
 const confirm = intent => `openConfirm({message: 'Text', primaryLabel: 'OK', x: 100, y: 100, ${intent}});`;
+// The early song change is a row of its own, with or without its line, before the
+// compatibility row or at the end of the card (a Host without that test).
+const earlySwitch = (line, last) => [`BilikaraCast.show('devices');`, '#cast-modal .cast-device-options', {...last ? {} : {level: '.cast-compatibility > button'}, now: `${casting}
+    state.data.cast = {...state.data.cast, selected: 'one', renderers: [{device_key: 'one', label: 'TV'}], self_test: ${last ? 'null' : '{}'}, devices: {one: {early_switch_enabled: true,
+      early_switch_applicable: true, early_switch_reason: null, early_switch_last: {path: 'fallback_natural', reason: 'position_untrusted'}, early_switch_fallbacks: ${line ? 2 : 0}}}};
+    BilikaraCast.sync(state.data.cast_connection);
+    for (const [selector, shown] of [['.cast-early .cache-preview-switch', true], ['.cast-early-note', ${line}], ['.cast-compatibility', ${!last}], ['.cast-notice', false], ['.cast-this-run', false]])
+      if (Boolean(document.querySelector('#cast-modal .cast-device-options ' + selector).getClientRects().length) !== shown) throw Error(selector + ' should be ' + (shown ? 'shown' : 'hidden'));`}];
 const HOST_DIALOGS = {
   confirmation: [confirm(`type: 'clear-playlist'`), '#confirm-popover', {insets: true}],
   update: [confirm(`type: 'install-app-update'`), '#confirm-popover', {title: '#confirm-title', ends: false}],
@@ -166,6 +174,10 @@ const HOST_DIALOGS = {
     BilikaraCast.sync(state.data.cast_connection);
     for (const node of document.querySelectorAll('.cast-notice, [data-cast-notice], .cast-compatibility, [data-cast-compatibility-test]')) node.hidden = false;
     document.querySelector('.cast-notice > p').textContent = 'Text'; document.querySelector('[data-cast-notice]').textContent = 'Retry';`}],
+  'options of a device, early song change': earlySwitch(false, false),
+  'options of a device, early song change with its line': earlySwitch(true, false),
+  'options of a device, ending with the early song change': earlySwitch(false, true),
+  'options of a device, ending with its line': earlySwitch(true, true),
   'full screen, phone access': [`document.querySelector('.player-panel').classList.add('is-tauri-fullscreen'); document.querySelector('.fullscreen-action-control').classList.add('is-qr-pinned');`,
     '#player-fullscreen-remote-popover .remote-access-card', {insets: true}],
 };

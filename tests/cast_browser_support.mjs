@@ -46,8 +46,8 @@ export async function installCameraFixture(page,cameraQr=''){
   },cameraQr);
 }
 
-export async function openManage(t,{width=700,height=800,language='zh',platform='desktop',selfTest=false,hasTouch=true,realScanner=false,cameraQr='',view=realScanner||cameraQr?'scan':'devices'}={}){
-  const browser=await chromium.launch({headless:true,args:['--autoplay-policy=no-user-gesture-required']});
+export async function openManage(t,{engine=chromium,width=700,height=800,language='zh',platform='desktop',selfTest=false,hasTouch=true,realScanner=false,cameraQr='',view=realScanner||cameraQr?'scan':'devices'}={}){
+  const browser=await engine.launch({headless:true,args:engine===chromium?['--autoplay-policy=no-user-gesture-required']:[]});
   t.after(()=>browser.close());
   const page=await browser.newPage({viewport:{width,height},hasTouch});
   if(realScanner)await secureFixtureOrigin(page);

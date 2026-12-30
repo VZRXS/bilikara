@@ -538,6 +538,7 @@ fn start_observed(
         .map_err(|e| ApiError::io("cache_storage", "无法清理旧媒体缓存", e))?;
     let preferences = host_network_store::HostNetworkFile::load(&directory);
     let profiles = crate::app_state::cast::profiles::Profiles::load(&directory);
+    let early_switch = crate::app_state::cast::early_switch::Settings::load(&directory);
     progress.enter(Stage::ListenerBind);
     let (listeners, bind_address, listener_port) =
         environment::listeners(desktop, preferences.port)?;
@@ -659,6 +660,7 @@ fn start_observed(
         session.network.port = listener_port;
         session.network.preferences = preferences;
         session.cast.profiles = profiles;
+        session.cast.early_settings = early_switch;
         let root = user_sync::root(&session.user_sync_base_url, desktop);
         app.sync_runtime()?.root = root;
         user_sync::service::admit(app);

@@ -22,6 +22,9 @@ use std::sync::Arc;
 #[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
 pub mod continued;
 mod diagnostic_context;
+mod early_switch;
+#[cfg(test)]
+pub(super) use early_switch::test_gap;
 mod handoff;
 mod l1;
 mod machine;
@@ -293,6 +296,9 @@ pub(crate) struct State {
     pub session_devices: std::collections::BTreeMap<String, crate::app_state::cast::Device>,
     /// What tests found out about receivers, and their encoding choices.
     pub profiles: profiles::Profiles,
+    /// Receivers whose user lets a song end a moment early, and the gap.
+    pub early_settings: crate::app_state::cast::early_switch::Settings,
+    pub early: early_switch::EarlySwitch,
     // One refusal is insufficient evidence. Never persist the first strike.
     pub(super) live_pause_rejection: Option<(String, &'static str)>,
     pub receiver_state: Option<&'static str>,
@@ -704,12 +710,21 @@ impl State {
             let stored = preferences.devices.contains_key(key);
             !stored && !self.session_devices.contains_key(key) && self.profiles.get(key).is_some()
         });
+        // Nothing but the early song change can be said about the others yet:
+        // the page keeps its own defaults for what their rows leave out.
+        let mut listed: Vec<_> = self.renderers.iter().map(renderer_key).collect();
+        listed.retain(|key| {
+            let stored = preferences.devices.contains_key(key);
+            !stored && !self.session_devices.contains_key(key) && !tested.contains(key)
+        });
         let devices = preferences
             .devices
             .iter()
             .chain(self.session_devices.iter())
             .chain(tested.iter().map(|key| (key, &untouched)))
-            .map(|(key, device)| {
+            .map(|entry| (entry, true))
+            .chain(listed.iter().map(|key| ((key, &untouched), false)))
+            .map(|((key, device), known)| {
                 let picture = self.picture_of(key, device);
                 let (effective_mode, locked) = if in_use && self.selected.as_ref() == Some(key) {
                     (
@@ -723,15 +738,21 @@ impl State {
                 } else {
                     (device.pure_mode(), false)
                 };
-                let row = json!({
-                    "mode": device.mode,
-                    "learned_mode": device.learned_mode,
-                    "picture": picture,
-                    "picture_automatic": self.chosen_picture(key, device).is_none(),
-                    "effective_mode": effective_mode,
-                    "delivery_locked": locked.then_some(picture),
-                });
-                (key.clone(), row)
+                let mut row = self.early_row(key, locked.then_some(picture));
+                if known {
+                    row.extend([
+                        ("mode".into(), json!(device.mode)),
+                        ("learned_mode".into(), json!(device.learned_mode)),
+                        ("picture".into(), json!(picture)),
+                        (
+                            "picture_automatic".into(),
+                            json!(self.chosen_picture(key, device).is_none()),
+                        ),
+                        ("effective_mode".into(), json!(effective_mode)),
+                        ("delivery_locked".into(), json!(locked.then_some(picture))),
+                    ]);
+                }
+                (key.clone(), Value::Object(row))
             })
             .collect::<serde_json::Map<_, _>>();
         json!({"self_test":self.self_test.snapshot(),"phase":self.projected_phase(),"owns_playback":self.owns_playback,
@@ -753,6 +774,7 @@ impl State {
             "resume_pending":self.resume_status_pending && self.resume.is_some() && self.published_resume == self.resume,
             "mode":preference.mode,"learned_mode":preference.learned_mode,"effective_mode":self.mode,
             "picture":self.picture_of(self.selected.as_deref().unwrap_or(""), &preference),"compositing":crate::cast_compositor::capability(),
+            "song_gap":self.song_gap(),
             "busy":self.busy(),"local_media":if self.owns_playback {"retain_paused_muted"} else {"host"}})
     }
     pub(super) fn busy(&self) -> bool {
@@ -1499,6 +1521,7 @@ pub(super) fn route(
                         | "cast.set_device_bit_rate"
                         | "cast.set_device_frame_rate"
                         | "cast.set_device_height"
+                        | "cast.set_device_early_switch"
                         | "cast.use_anyway"
                 )
             )
@@ -1543,6 +1566,13 @@ pub(super) fn route(
             let revision = body["revision"]
                 .as_u64()
                 .ok_or_else(|| ApiError::invalid("Missing revision"))?;
+            if body["command"] == "cast.set_device_early_switch" {
+                let enabled = body["enabled"]
+                    .as_bool()
+                    .ok_or_else(|| ApiError::invalid("Invalid early switch"))?;
+                app.cast_set_early_switch(&context.directory, &key, persistent, revision, enabled)?;
+                return app.native_snapshot(true);
+            }
             let mut device = app
                 .cast_preferences()?
                 .devices

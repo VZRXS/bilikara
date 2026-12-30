@@ -38,6 +38,13 @@ pub(crate) enum HandbackSource {
     Host,
 }
 
+/// How a song made way for the next one: fixed names only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct SongSwitch {
+    pub path: &'static str,
+    pub reason: Option<&'static str>,
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub(super) struct PlaybackTrace {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -50,6 +57,7 @@ pub(super) struct PlaybackTrace {
     pub last_polls: VecDeque<TimedPoll>,
     end_attempts: VecDeque<Decision>,
     eof_gap: Option<EofGap>,
+    song_switch: Option<SongSwitch>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -236,6 +244,12 @@ impl SessionTrace {
             rejection: result.as_ref().err().copied(),
             grace: result.unwrap_or_default(),
         });
+    }
+
+    pub(crate) fn song_switch(&self, output: u64, result: SongSwitch) {
+        if let Some(o) = self.lock().outputs.iter_mut().find(|o| o.id == output) {
+            o.playback.song_switch = Some(result);
+        }
     }
 
     pub(crate) fn begin_gap(

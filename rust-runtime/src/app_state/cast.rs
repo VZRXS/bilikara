@@ -4,6 +4,8 @@
 
 //! Persisted device choices. Addresses, credentials and active sessions never belong here.
 use super::*;
+#[cfg(feature = "native-host")]
+pub(crate) mod early_switch;
 pub(super) mod pacing;
 #[cfg(feature = "native-host")]
 pub(crate) mod profiles;

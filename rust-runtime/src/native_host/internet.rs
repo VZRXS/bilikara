@@ -15,6 +15,10 @@ fn public_state(app: &mut AppState) -> Result<Value, ApiError> {
     let snapshot = app.native_snapshot(false)?;
     state["media_output"] = snapshot["media_output"].clone();
     state["ktv_room"] = snapshot["ktv_room"].clone();
+    let gap = &snapshot["cast"]["song_gap"];
+    if gap.is_object() {
+        state["cast"] = json!({"song_gap": gap});
+    }
     if let Some(marker) = snapshot["capabilities"].get("past_names") {
         state["capabilities"]["past_names"] = marker.clone();
     }
@@ -977,6 +981,19 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn public_state_carries_the_gap_between_two_cast_songs_and_no_more() {
+        use super::super::cast_session::test_gap;
+        let (mut app, _) = crate::app_state::native_session::ear_monitor_tests::setup();
+        assert!(public_state(&mut app).unwrap().get("cast").is_none());
+        test_gap(&mut app);
+        assert_eq!(
+            public_state(&mut app).unwrap()["cast"],
+            json!({"song_gap":{"state":"waiting","remaining_seconds":4,"next_item_id":"next"}})
+        );
+    }
+
     #[test]
     fn public_source_refresh_keeps_progress_and_commit_counters_only() {
         let projected = public_source_status(&json!({

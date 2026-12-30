@@ -190,6 +190,9 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) #presentatio
 .cast-field.is-disabled > .runtime-settings-select-shell {cursor:not-allowed;}
 .cast-field.is-disabled .runtime-settings-select {pointer-events:none;}
 .cast-field option.is-refused {color:var(--muted);}
+/* The row is as high as a touch target and holds the room around its text. */
+.cast-early:not([hidden]) {display:grid;gap:4px;min-width:0;}
+.cast-early .settings-switch-name {color:var(--ink);line-height:var(--text-caption-line);}
 .cast-compatibility, .cast-notice {display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0;}
 .cast-compatibility {border-top:1px solid var(--line);padding-top:12px;}
 .cast-compatibility > div, .cast-notice > p {flex:1 1 0;min-width:0;}
