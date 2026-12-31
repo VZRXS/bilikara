@@ -42,6 +42,9 @@ on:
       - static/media-output.js
       - static/cast-recovery.js
       - static/media-output.css
+      - static/local-video-files.js
+      - static/local-videos.js
+      - static/local-videos.css
       - static/media-list.js
       - static/remote.css
       - static/remote.html
@@ -110,6 +113,8 @@ jobs:
           node --check static/gatcha-dice.js
           node --check static/media-output.js
           node --check static/cast-recovery.js
+          node --check static/local-video-files.js
+          node --check static/local-videos.js
           node --check static/media-list.js
           node --check static/help-text.js
           node --check static/part-selector.js

@@ -1,0 +1,29 @@
+{
+  "ok": true,
+  "data": {
+    "revision": 3,
+    "count": 2,
+    "sharing": false,
+    "accept_transfers": true,
+    "updated_at": 1798710000,
+    "folders": [
+      {
+        "id": "folder1",
+        "name": "KTV",
+        "count": 2,
+        "unsupported": 1,
+        "state": "ready",
+        "updated_at": 1798710000
+      },
+      {
+        "id": "folder2",
+        "name": "MV",
+        "count": 0,
+        "unsupported": 0,
+        "state": "unreadable",
+        "reason": "permission",
+        "updated_at": 1798700000
+      }
+    ]
+  }
+}

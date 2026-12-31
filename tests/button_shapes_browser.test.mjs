@@ -29,7 +29,7 @@ const OTHER_ROLES = [
   // Rows that open a page or a section, names that open details, choices in lists.
   '.android-menu-row', '.remote-menu-section-toggle', '.cast-device-toggle', '#binding-video-toggle', '#binding-audio-toggle', '.internet-remote-disclosure', '[data-catalog-tool]',
   '.playback-dock *', '#playback-dock', '.playback-dock-summary', '[class*="category"] button', '[class*="cover"]', '[data-catalog-category]', '.song-detail-bilibili-link', '[class*="letter"]',
-  '.presentation-display-option',
+  '.presentation-display-option', '.local-video-card',
   // Glyphs of the window frame.
   '.window-control-button',
   // Menu triggers of the top bar: squares with bold text.

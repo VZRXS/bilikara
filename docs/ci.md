@@ -64,6 +64,10 @@ CI starts only the test files that a group or a step of `.github/actions/*-check
 runners lack; page tests without a suite of their own belong to `test:page-contracts`. An npm entry
 that no group names is a local command: a green CI says nothing about the rest of its files.
 
+The shared group takes `local_video_files.test.mjs` and `local_videos_browser.test.mjs` from
+`test:page-contracts`. The latter serves [example replies](local-video-api.md) to Chromium and
+WebKit. These tests do not exercise native pickers, codecs or a real network transfer.
+
 Some checks stay local on purpose because they need a desktop session, sound, private source or much
 time: `test:native-launcher`, `test:native-login-window`, `test:native-gstreamer-desktop`,
 `test:native-shared`, `test:user-sync-d1`, `test:media`, `test:media-fixtures`, `test:native-relay`,

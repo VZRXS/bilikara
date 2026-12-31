@@ -2367,7 +2367,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   text-align: left;
 }
 :root :is(#host-workspace-request, .request-workspace, .request-panel, .selection-modal, .binding-sheet)
-  :is(.follow-up-name, .tag-browser-tag-name) {
+  :is(.follow-up-name, .tag-browser-tag-name, .local-video-device-name) {
   margin: 0;
   min-width: 0;
   height: 32px;

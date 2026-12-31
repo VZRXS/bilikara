@@ -1,0 +1,168 @@
+{
+  "ok": true,
+  "data": {
+    "state_epoch": "epoch1",
+    "state_revision": 1,
+    "revision": 1,
+    "queue_version": "queue1",
+    "remote_session_id": "room1",
+    "playback_generation": 1,
+    "playback_mode": "local",
+    "playback_program": null,
+    "current_item": null,
+    "session_users": [
+      "Alice"
+    ],
+    "session_user_entries": [
+      {
+        "id": "alice",
+        "name": "Alice"
+      }
+    ],
+    "player_settings": {
+      "volume_percent": 60,
+      "muted": false,
+      "song_advance_delay_seconds": 0,
+      "key_shift": 0,
+      "av_offset_ms": 0
+    },
+    "capabilities": {
+      "local_videos": 1
+    },
+    "local_videos": {
+      "revision": 7
+    },
+    "playlist": [
+      {
+        "id": "item0",
+        "item_incarnation_id": "inc0",
+        "display_title": "Video 0",
+        "requester_name": "Alice",
+        "requester_user_id": "alice",
+        "cache_status": "queued",
+        "cache_progress": 0,
+        "local_video": {
+          "device_name": "小明的手机",
+          "transferring": true
+        }
+      },
+      {
+        "id": "item1",
+        "item_incarnation_id": "inc1",
+        "display_title": "Video 1",
+        "requester_name": "Alice",
+        "requester_user_id": "alice",
+        "cache_status": "downloading",
+        "cache_progress": 35,
+        "local_video": {
+          "device_name": "小明的手机",
+          "transferring": true
+        }
+      },
+      {
+        "id": "item2",
+        "item_incarnation_id": "inc2",
+        "display_title": "Video 2",
+        "requester_name": "Alice",
+        "requester_user_id": "alice",
+        "cache_status": "failed",
+        "cache_progress": 0,
+        "local_video": {
+          "device_name": "小明的手机",
+          "transferring": false,
+          "reason": "offline"
+        }
+      },
+      {
+        "id": "item3",
+        "item_incarnation_id": "inc3",
+        "display_title": "Video 3",
+        "requester_name": "Alice",
+        "requester_user_id": "alice",
+        "cache_status": "failed",
+        "cache_progress": 0,
+        "local_video": {
+          "device_name": "小明的手机",
+          "transferring": false,
+          "reason": "interrupted"
+        }
+      },
+      {
+        "id": "item4",
+        "item_incarnation_id": "inc4",
+        "display_title": "Video 4",
+        "requester_name": "Alice",
+        "requester_user_id": "alice",
+        "cache_status": "failed",
+        "cache_progress": 0,
+        "local_video": {
+          "device_name": "小明的手机",
+          "transferring": false,
+          "reason": "cancelled"
+        }
+      },
+      {
+        "id": "item5",
+        "item_incarnation_id": "inc5",
+        "display_title": "Video 5",
+        "requester_name": "Alice",
+        "requester_user_id": "alice",
+        "cache_status": "failed",
+        "cache_progress": 0,
+        "local_video": {
+          "device_name": "小明的手机",
+          "transferring": false,
+          "reason": "unsupported"
+        }
+      },
+      {
+        "id": "item6",
+        "item_incarnation_id": "inc6",
+        "display_title": "Video 6",
+        "requester_name": "Alice",
+        "requester_user_id": "alice",
+        "cache_status": "failed",
+        "cache_progress": 0,
+        "local_video": {
+          "device_name": "小明的手机",
+          "transferring": false,
+          "reason": "storage"
+        }
+      },
+      {
+        "id": "item7",
+        "item_incarnation_id": "inc7",
+        "display_title": "Video 7",
+        "requester_name": "Alice",
+        "requester_user_id": "alice",
+        "cache_status": "failed",
+        "cache_progress": 0,
+        "local_video": {
+          "device_name": "小明的手机",
+          "transferring": false,
+          "reason": "file_gone"
+        }
+      }
+    ],
+    "history": [
+      {
+        "key": "history1",
+        "display_title": "YOASOBI - 夜に駆ける",
+        "request_count": 1,
+        "requester_name": "Alice",
+        "requested_at": 1798710000,
+        "local_video": {
+          "device": {
+            "id": "phone",
+            "name": "小明的手机",
+            "kind": "phone",
+            "own": false,
+            "host": false
+          },
+          "file_id": "two",
+          "size": 1717986918
+        }
+      }
+    ]
+  }
+}

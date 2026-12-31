@@ -1081,6 +1081,7 @@ function syncRemoteSearchModeSelection() {
       panel.dataset.remoteSearchPanel === activeMode,
     );
   });
+  globalThis.BilikaraLocalVideos?.current?.show();
 }
 
 function syncRemoteDiscoverModeSelection() {
@@ -2068,6 +2069,7 @@ function renderRemoteIdentity() {
 function applyRemoteIdentity(payload) {
   const wasRegistered = Boolean(state.remoteIdentity?.registered);
   state.remoteIdentity = normalizedRemoteIdentity(payload);
+  globalThis.BilikaraLocalVideos?.sync(state.data);
   state.remoteIdentityChecking = false;
   state.remoteIdentitySaving = false;
   state.remoteIdentityModalMode = "register";
@@ -3272,7 +3274,7 @@ async function submitAddRequest(url, position, options = {}) {
   const before = state.data, requester = String(options.requesterName || "");
   state.requestedSong = null;
   const data = await apiPost("/api/playlist/add", {
-    url,
+    ...(options.localVideo ? {local_video:options.localVideo} : {url}),
     position,
     requester_name: requester,
     allow_repeat: Boolean(options.allowRepeat),
@@ -3296,6 +3298,7 @@ function positionVisibleDialogs() {
   positionVisibleDialog(elements.duplicateDialog);
   positionVisibleDialog(elements.castRecoveryDialog);
   positionVisibleDialog(elements.historyExportDialog);
+  if (globalThis.BilikaraLocalVideos?.current) positionVisibleDialog(document.getElementById("local-video-dialog"));
 }
 
 // Confine a modal to the visible viewport above the playback dock. One too tall for
@@ -3730,6 +3733,7 @@ function applyStateSnapshot(snapshot, { forceRender = false } = {}) {
   if (cacheFailure) setAppMessage(localizedCacheMessage(cacheFailure.cache_message, "failed"), true);
   globalThis.BilikaraPlayStats?.sync(state.data, snapshot);
   state.data = snapshot;
+  globalThis.BilikaraLocalVideos?.sync(snapshot);
   syncRemoteEarMonitor(snapshot);
   const volumeControl = globalThis.BilikaraVolumeControl;
   volumeControl?.refreshAutomatic(elements.remoteVolumeSlider);
@@ -3930,6 +3934,10 @@ function connectStateStream() {
       streamLost();
     }, 8000);
   }
+  source.addEventListener("local_video", event => {
+    if (state.eventSource !== source || !state.remoteIdentity.registered || window.BilikaraRemoteTransport?.mode === "internet") return;
+    try { window.BilikaraLocalVideos?.current?.receive(JSON.parse(event.data)); } catch { /* Malformed private frame. */ }
+  });
   source.addEventListener("ktv", event => {
     if (state.eventSource!==source) return;
     try {window.BilikaraKtvRemote?.presence(JSON.parse(event.data));} catch { /* malformed private frame */ }
@@ -4455,6 +4463,7 @@ function renderSearchResults(items) {
 
 // A pending request owns its button; the cards follow once it settles.
 function localizeLocalSearchResults() {
+  if (window.BilikaraLocalVideos?.current) return window.BilikaraLocalVideos.current.localize();
   const container = elements.searchResults;
   if (localLibrarySearch.loading || container.classList.contains("hidden") || container.querySelector('button[aria-busy="true"]')) return;
   renderSearchResults(localLibrarySearch.failed ? [] : localLibrarySearch.data.items);
@@ -7325,6 +7334,9 @@ function availablePartEntriesForItem(item) {
 }
 
 function partOptionsForItem(item) {
+  if (item?.local_video) return audioVariantsForItem(item).map((track, index) => ({
+    ...track, bound: true, label: track.label || t("localVideo.track", {count:index + 1}),
+  }));
   const availableParts = availablePartEntriesForItem(item);
   if (!availableParts?.length) {
     return [];
@@ -9067,6 +9079,7 @@ function syncQueueItemCacheStatus(node, item) {
   }
   const noteNode = node.querySelector(".queue-note");
   const noteText = queueNoteText(item);
+  node.classList.toggle("is-local-transfer", Boolean(item.local_video?.transferring && noteText));
   if (noteNode && noteNode.textContent !== noteText) {
     noteNode.textContent = noteText;
   }
@@ -9089,6 +9102,8 @@ function syncQueueItemCacheStatus(node, item) {
 }
 
 function queueNoteText(item) {
+  const local = globalThis.BilikaraLocalVideos?.status(item, t);
+  if (local) return local;
   if (!item) {
     return "";
   }
@@ -9130,6 +9145,7 @@ function queueStateLabel(item) {
 }
 
 function shouldShowRetryButton(item) {
+  if (item?.local_video) return item.cache_status === "failed" && item.local_video.reason !== "unsupported";
   if (!item) return false;
   const itemId = String(item.id || "");
   if (!itemId) return false;
@@ -9251,6 +9267,11 @@ function syncCurrentCacheState(current) {
 
 
 function currentCacheStateLabel(item) {
+  const local = globalThis.BilikaraLocalVideos?.status(item, t);
+  if (local) {
+    const progress = cacheProgressPercentForItem(item);
+    return progress === null ? local : local + " · " + progress + "%";
+  }
   if (!item) {
     return "";
   }
@@ -9563,13 +9584,16 @@ function renderHistory(history) {
     const requesterNode = node.querySelector(".history-requester");
     renderListRequester(requesterNode, entry.requester_name);
     node.querySelector(".history-time").textContent = formatHistoryTime(entry.requested_at);
-    node.querySelector(".history-count").textContent = t("history.requestCount", { count: entry.request_count });
+    const local = globalThis.BilikaraLocalVideos?.current && entry.local_video;
+    node.querySelector(".history-count").textContent = (local ? t("localVideo.tab") + " · " : "")
+      + t("history.requestCount", { count: entry.request_count });
     node.querySelectorAll("button").forEach((button) => {
       // The resolved link names the part that was sung, so a song with several
       // parts offers that one first again, as on the Host.
-      button.dataset.url = entry.resolved_url || entry.original_url || "";
+      button.localVideo = local;
+      button.dataset.url = local ? entry.key : entry.resolved_url || entry.original_url || "";
     });
-    if (state.openHistoryMenuId === (entry.resolved_url || entry.original_url || "")) {
+    if (state.openHistoryMenuId === (local ? entry.key : entry.resolved_url || entry.original_url || "")) {
       const menu = node.querySelector(".menu-content");
       if (menu) {
         menu.classList.remove("hidden");
@@ -9604,6 +9628,7 @@ function formatHistoryTime(timestamp) {
 }
 
 async function submitRequest(position) {
+  if (window.BilikaraLocalVideos?.current?.selected) return window.BilikaraLocalVideos.current.quick(position);
   const url = elements.urlInput.value.trim();
   const requesterName = selectedRequesterName();
   if (!url) {
@@ -10022,6 +10047,7 @@ elements.requestForm.addEventListener("submit", async (event) => {
 
 async function handleLocalSearchSubmit(event) {
   event.preventDefault();
+  if (window.BilikaraLocalVideos?.current) return window.BilikaraLocalVideos.current.search();
   if (localLibrarySearch.loading) return;
   const query = String(elements.searchQuery.value || "").trim();
   if (!query) {
@@ -10518,7 +10544,7 @@ function closeTopRemoteLayer() {
 }
 // The page's own Back controls that are shown, the deepest first.
 function remoteLevelsUp() {
-  return ['.request-panel :is([data-category-browse-back], [data-d1-browse-back])', "#sources-follow-back", "#favlist-browse-back", "#remote-request-secondary-back"]
+  return ["#local-video-back", '.request-panel :is([data-category-browse-back], [data-d1-browse-back])', "#sources-follow-back", "#favlist-browse-back", "#remote-request-secondary-back"]
     .flatMap(selector => [...document.querySelectorAll(selector)]).filter(button => button.getClientRects().length);
 }
 function openRemoteLevels() {
@@ -11728,7 +11754,11 @@ elements.historyList.addEventListener("click", async (event) => {
     return;
   }
   closeOpenMenus();
-  await handleAddByHistory(url, button.dataset.action === "history-next" ? "next" : "tail");
+  const position = button.dataset.action === "history-next" ? "next" : "tail";
+  if (button.localVideo) {
+    await window.BilikaraExportGuard.createExportGuard([button]).run(() =>
+      window.BilikaraLocalVideos?.current?.request(button.localVideo, position, true));
+  } else await handleAddByHistory(url, position);
 });
 
 document.addEventListener("click", (event) => {
@@ -11978,7 +12008,14 @@ function remoteModalStore() {
   return remoteModalStore.value || (remoteModalStore.value = {layers: new Map(), openedAt: new Map(), sequence: 0});
 }
 function registerRemoteModal(id, spec) {
-  remoteModalStore().layers.set(id, {id, rank: 0, native: false, lastFocus: null, ...spec});
+  const store = remoteModalStore();
+  const layer = {id, rank: 0, native: false, lastFocus: null, ...spec};
+  store.layers.set(id, layer);
+  return () => {
+    if (store.layers.get(id) !== layer) return;
+    store.layers.delete(id);
+    store.openedAt.delete(id);
+  };
 }
 function openRemoteModalLayers() {
   const store = remoteModalStore();
@@ -12273,6 +12310,22 @@ async function startRemoteSession() {
   if (catalogReady === false) setAppMessage(t("gatcha.catalogUnavailable"), true);
   renderRemoteConnectionStatus();
   initSearchDetailController();
+  window.BilikaraLocalVideos?.install({
+    remote:true, t, language:() => state.language, headers:clientHeaders, get:fetch, post:apiPost,
+    identity:() => state.remoteIdentity.userId, positionDialog:positionVisibleDialog,
+    registered:snapshot => Boolean(selectedRequesterName() && state.remoteIdentity.userId && state.remoteIdentity.sessionId)
+      && state.remoteIdentity.sessionId === snapshot.remote_session_id && !state.clientId.startsWith("weak-"),
+    requester:() => selectedRequesterName() || setFormMessage(t("session.requireRequester"), true),
+    active:() => state.remoteRequestView === "search" && state.remoteSearchMode === "local",
+    add:submitAddRequest, turn:requestTurn, duplicate:duplicateConfirmMessage,
+    requested(data, position) {
+      applyStateSnapshot(data, {forceRender:true});
+      setRequestedMessage(t(position === "next" ? "request.addedNext" : "request.addedTail"));
+    },
+    notify:setAppMessage, detail:searchDetailController, formatBytes, formatDuration:formatSearchDuration,
+    bindInfo:bindRemoteContextualInfo, closeInfo:closeRemoteContextualInfo,
+    modal: { register: registerRemoteModal, opened: remoteModalOpened, closed: remoteModalClosed },
+  });
   syncRemoteRequestViewSelection();
   renderRemoteIdentity();
   renderGatchaView();

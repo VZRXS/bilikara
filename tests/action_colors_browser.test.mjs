@@ -29,6 +29,7 @@ const NO_LOSS = [
   '.search-clear-button', // Only the typed text.
   '.source-retry-cleanup', // Finishes a removal that was confirmed before.
   '#cast-recovery-local', // The way to go on singing after the connection failed.
+  '[id^="local-video-remove-"]', // Takes a folder off the list; its files stay where they are.
 ];
 const THEMES = ['light', 'dark', 'blue'];
 const LISTS = {DANGER, DISCONNECT, DANGER_CONFIRMATIONS, LOSS_WORDS, NO_LOSS, THEMES};

@@ -194,6 +194,18 @@ that cannot be accepted is disabled with a reason and the unavailable cursor. A 
 queued or downloading part is busy and explains its own state; the other parts use the
 unavailable look until it settles.
 
+## Local videos
+
+With [version 1](../local-video-api.md) the local search tab shows devices first. Each device opens
+its own list. Only the owner sees Manage. A query at the top searches all visible sources. Compact
+cards keep two title lines and show the source and duration or size. Unsupported videos stay visible.
+Details show only known facts and use the same two request actions as a link.
+
+Quick Request keeps the link draft while a file is selected. The requester confirms a transfer over
+1 GB, including a song on somebody else's device. The sender can cancel from the Request page.
+The ordinary queue shows progress, a localized failure and a retry when it can help. Rate follows
+the same rule as for YouTube, so the previous song can still be rated.
+
 ## Statistics of the account
 
 - While scoped statistics (`capabilities.stats_v2`) are off, a Host whose snapshot carries

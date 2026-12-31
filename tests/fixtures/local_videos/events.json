@@ -1,0 +1,77 @@
+[
+  {
+    "seq": 1,
+    "phase": "waiting",
+    "file_id": "upload",
+    "transfer_id": "tx1",
+    "title": "Test",
+    "requester_name": "Alice",
+    "progress": 0
+  },
+  {
+    "seq": 2,
+    "phase": "block",
+    "file_id": "upload",
+    "transfer_id": "tx1",
+    "title": "Test",
+    "requester_name": "Alice",
+    "progress": 0,
+    "offset": 0,
+    "length": 3,
+    "block_id": "part1"
+  },
+  {
+    "seq": 3,
+    "phase": "slowed",
+    "file_id": "upload",
+    "transfer_id": "tx1",
+    "title": "Test",
+    "requester_name": "Alice",
+    "progress": 33
+  },
+  {
+    "seq": 4,
+    "phase": "block",
+    "file_id": "upload",
+    "transfer_id": "tx1",
+    "title": "Test",
+    "requester_name": "Alice",
+    "progress": 33,
+    "offset": 3,
+    "length": 3,
+    "block_id": "part3"
+  },
+  {
+    "seq": 5,
+    "phase": "block",
+    "file_id": "upload",
+    "transfer_id": "tx1",
+    "title": "Test",
+    "requester_name": "Alice",
+    "progress": 66,
+    "offset": 6,
+    "length": 3,
+    "block_id": "part4"
+  },
+  {
+    "seq": 6,
+    "phase": "end",
+    "file_id": "upload",
+    "transfer_id": "tx1"
+  },
+  {
+    "seq": 7,
+    "phase": "release",
+    "file_id": "upload"
+  },
+  {
+    "seq": 8,
+    "phase": "reselect",
+    "file_id": "upload",
+    "transfer_id": "tx2",
+    "title": "Test",
+    "requester_name": "Alice",
+    "progress": 0,
+    "size": 9
+  }
+]

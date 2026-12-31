@@ -1,0 +1,12 @@
+{
+  "ok": true,
+  "data": {
+    "capabilities": {},
+    "playlist": [
+      {
+        "id": "item1",
+        "display_title": "Video 1"
+      }
+    ]
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "ok": true,
+  "data": {
+    "revision": 7,
+    "devices": [
+      {
+        "id": "desk",
+        "name": "客厅电脑",
+        "kind": "computer",
+        "own": true,
+        "host": true,
+        "count": 2
+      },
+      {
+        "id": "phone",
+        "name": "小明的手机",
+        "kind": "phone",
+        "own": false,
+        "host": false,
+        "count": 1
+      }
+    ]
+  }
+}

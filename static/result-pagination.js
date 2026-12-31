@@ -309,7 +309,7 @@
     return Array.from({ length }, (_, index) => start + index);
   }
 
-  function create(container, { translate, renderItems, reportError, rows = 0, ignoreSwipe = "", footer = null, fit = null, minimumRows = 1, minimumFrame = null, retainPages = false, onCommit = () => {}, onTurn = () => {} }) {
+  function create(container, { translate, renderItems, renderPending, reportError, rows = 0, ignoreSwipe = "", footer = null, fit = null, minimumRows = 1, minimumFrame = null, retainPages = false, onCommit = () => {}, onTurn = () => {} }) {
     const viewport = document.createElement("div");
     viewport.className = "result-page-viewport";
     container.before(viewport);
@@ -637,6 +637,7 @@
       }
     }
     const resizeObserver = new ResizeObserver(scheduleLayout);
+    const detach = [];
     resizeObserver.observe(pager);
     resizeObserver.observe(viewport);
     resizeObserver.observe(container);
@@ -645,7 +646,9 @@
       const panel = container.closest("#host-workspace-request");
       if (panel) for (const node of [panel, ...panel.children]) resizeObserver.observe(node);
       document.fonts?.ready.then(scheduleLayout);
-      document.fonts?.addEventListener("loadingdone", () => {fittedGeometry = null;scheduleLayout();});
+      const changed = () => {fittedGeometry = null;scheduleLayout();};
+      document.fonts?.addEventListener("loadingdone", changed);
+      detach.push(() => document.fonts?.removeEventListener("loadingdone", changed));
     }
 
     function animate(element, frames, duration = 220) {
@@ -847,12 +850,13 @@
       // old songs on screen while that read finishes. The same cover/title/
       // metadata tracks reserve the final geometry, without stale identities,
       // clickable actions or a loading message that changes the grid height.
-      if (!container.classList.contains("search-results")) {
+      if (!renderPending && !container.classList.contains("search-results")) {
         renderItems([], translate("search.browseLoading"), target);
         return;
       }
       const remaining = model.total === null ? model.pageSize
         : Math.max(1, Math.min(model.pageSize, model.total - (page - 1) * model.pageSize));
+      if (renderPending) return renderPending(target, remaining);
       const cards = Array.from({length:remaining}, () => {
         const card = document.createElement("div");
         card.className = "search-result-item result-page-placeholder";
@@ -937,7 +941,7 @@
         if (!retainPages && swipe && !await swipe) return;
         // Preserve document height on shorter pages, including the last page.
         if (!fit) viewport.style.minHeight = `${viewport.getBoundingClientRect().height}px`;
-        if (distance === null && retainPages && container.classList.contains("search-results")
+        if (distance === null && retainPages && (renderPending || container.classList.contains("search-results"))
           && Number.isSafeInteger(page) && page >= 1 && page <= model.lastPage
           && !model.peek(page) && typeof model.load === "function") {
           pendingPage(container, page);
@@ -1076,6 +1080,10 @@
     // While there are pages of cards, a finger turns them from every free place of
     // the view: also beside the title, between the controls and below the last row.
     const area = viewport.closest('[role="tabpanel"]') || viewport;
+    function listenArea(type, listener, options) {
+      area.addEventListener(type, listener, options);
+      detach.push(() => area.removeEventListener(type, listener, options));
+    }
     function startDrag(id, point, target, edgeNavigation) {
       suppressClick = false;
       if (drag) { cancelNavigation(); return; }
@@ -1110,19 +1118,19 @@
       startDrag(event.pointerId, event, event.target, event.pointerType !== "mouse");
     }, {passive:true});
     if (touchEvents) {
-      area.addEventListener("touchstart", event => {
+      listenArea("touchstart", event => {
         if (!viewport.hasAttribute("data-turns-pages") || !viewport.contains(event.target) && event.target.closest(".result-pager,.source-frame-footer")) return;
         if (event.touches.length === 1) startDrag("touch", event.touches[0], event.target, true);
       }, {passive:true});
       // Chromium exposes the first small movement before touchmove's slop
       // threshold. Remember only the initial axis; Touch alone drives paging.
-      area.addEventListener("pointermove", event => {
+      listenArea("pointermove", event => {
         if (event.pointerType !== "touch" || drag?.id !== "touch" || drag.axis || drag.horizontal) return;
         const dx = Math.abs(event.clientX - drag.x), dy = Math.abs(event.clientY - drag.y);
         if (dx >= 8 && dx > dy * 1.15) drag.axis = "x";
         else if (dy >= 8 && dy > dx * 1.15) drag.axis = "y";
       }, {passive:true});
-      area.addEventListener("touchmove", event => {
+      listenArea("touchmove", event => {
         if (drag?.id !== "touch") return;
         if (!event.cancelable || event.touches.length !== 1 || drag.axis === "y") { cancelNavigation(); return; }
         const point = event.touches[0];
@@ -1135,12 +1143,12 @@
         moveDrag("touch", point.clientX, point.clientY);
         if (drag?.horizontal) event.preventDefault();
       }, {passive:false});
-      area.addEventListener("touchend", event => {
+      listenArea("touchend", event => {
         if (drag?.id !== "touch") return;
         const point = [...event.changedTouches].find(point => point.identifier === drag.touchId);
         if (point) finishDrag({pointerId:"touch", clientX:point.clientX, clientY:point.clientY});
       }, {passive:true});
-      area.addEventListener("touchcancel", () => { if (drag?.id === "touch") cancelNavigation(); }, {passive:true});
+      listenArea("touchcancel", () => { if (drag?.id === "touch") cancelNavigation(); }, {passive:true});
     }
     viewport.addEventListener("lostpointercapture", event => {
       if (event.target === viewport && drag?.id === event.pointerId) cancelNavigation();
@@ -1188,6 +1196,12 @@
       resources() {
         return {pages:paintedPages.size, limit:3, preparing:deferPaint,
           nodes:Array.from(paintedPages.values()).reduce((sum, entry) => sum + entry.nodes.length, 0)};
+      },
+      // Capability-scoped pages can retire while their parent tab stays mounted.
+      dispose() {
+        this.hide();
+        resizeObserver.disconnect();
+        for (const remove of detach) remove();
       },
       hide() {
         if (layoutFrame !== null) { cancelAnimationFrame(layoutFrame); layoutFrame = null; }

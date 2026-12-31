@@ -41,6 +41,7 @@ const SURFACES = {
   'volume-control.js': {sites: 2, layers: ['volume']},
   'play-stats.js': {sites: 3, layers: ['playStats']},
   'song-detail.js': {sites: 2, layers: ['songDetail']},
+  'local-videos.js': {sites: 2, layers: ['localVideos']},
   'remote-transport-client.js': {sites: 2, layers: ['internetJoin']},
   'ktv-remote.js': {sites: 1, layers: ['ktv']},
 };
@@ -92,12 +93,13 @@ test('every Remote modal surface is created only at inventoried sites', () => {
 });
 
 test('every inventoried modal surface is registered with the modal key dispatcher', () => {
-  const sources = Object.fromEntries(['remote.js', 'ktv-remote.js', 'volume-control.js', 'play-stats.js', 'song-detail.js']
+  const sources = Object.fromEntries(['remote.js', 'ktv-remote.js', 'volume-control.js', 'play-stats.js', 'song-detail.js', 'local-videos.js']
     .map(file => [file, code(read(file))]));
   const registered = new Set([
     ...[...sources['remote.js'].matchAll(/registerRemoteModal\("([A-Za-z]+)"/g)].map(match => match[1]),
     ...[...sources['ktv-remote.js'].matchAll(/modalLayers\.register\("([A-Za-z]+)"/g)].map(match => match[1]),
     ...[...sources['volume-control.js'].matchAll(/modal\?\.register\("([A-Za-z]+)"/g)].map(match => match[1]),
+    ...[...sources['local-videos.js'].matchAll(/modal\?\.register\("([A-Za-z]+)"/g)].map(match => match[1]),
     ...[...sources['play-stats.js'].matchAll(/modal\?\.register\("([A-Za-z]+)"/g)].map(match => match[1]),
   ]);
   // Remote hands the dispatcher hooks to each shared script in that call's own
@@ -106,6 +108,8 @@ test('every inventoried modal surface is registered with the modal key dispatche
   const volumeCall = callArguments(sources['remote.js'], 'globalThis.BilikaraVolumeControl?.bind(');
   const statsCall = callArguments(sources['remote.js'], 'window.BilikaraPlayStats?.install(');
   const detailCall = callArguments(sources['remote.js'], 'window.BilikaraSongDetail.createSongDetailController(');
+  const localCall = callArguments(sources['remote.js'], 'window.BilikaraLocalVideos?.install(');
+  assert.ok(localCall.includes(`modal: { ${HOOKS}`), localCall);
   assert.ok(volumeCall.includes(`modal: { ${HOOKS}`), volumeCall);
   assert.ok(statsCall.includes(`modal: { ${HOOKS}`), statsCall);
   const detailId = detailCall.match(new RegExp(`modal: \\{ id: "([A-Za-z]+)", ${HOOKS.replace(/[{}]/g, '\\$&')}`))?.[1];
@@ -119,6 +123,7 @@ test('every inventoried modal surface is registered with the modal key dispatche
   const reports = {
     'remote.js': ['rescan', 'binding', 'gatchaFavlist', 'poolConfig', 'reorderConfirm', 'playback', 'rating', 'historyExport',
       'duplicate', 'identity', 'castRecovery'].map(id => [`remoteModalOpened("${id}")`, `remoteModalClosed("${id}")`]).flat(),
+    'local-videos.js': ['modal?.opened("localVideos")', 'modal?.closed("localVideos")'],
     'volume-control.js': ['modal?.opened("volume")', 'modal?.closed("volume")'],
     'play-stats.js': ['modal?.opened("playStats")', 'modal?.closed("playStats")'],
     'ktv-remote.js': ['modalLayers.opened("ktv")', 'modalLayers.closed("ktv")'],

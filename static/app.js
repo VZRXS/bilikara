@@ -5100,6 +5100,7 @@ function syncHostSearchCounts() {
 
 function syncSearchModeSelection() {
   syncHostSearchCounts();
+  globalThis.BilikaraLocalVideos?.current?.show();
   const activeMode = normalizeSearchMode(state.searchMode);
   const focusedMode = normalizeSearchMode(state.focusedSearchMode, activeMode);
   state.searchMode = activeMode;
@@ -9329,6 +9330,10 @@ function localizeSearchResults() {
     ["local", elements.searchResults, setSearchMessage, "search.localNotFound"],
     ["shared", elements.sharedSearchResults, setSharedSearchMessage, "search.sharedNoResults"],
   ]) {
+    if (mode === "local" && window.BilikaraLocalVideos?.current) {
+      window.BilikaraLocalVideos.current.localize();
+      continue;
+    }
     const modeState = state.searchModeState[mode];
     if (modeState.loading) continue;
     // A pending request owns its button; the cards follow once it settles.
@@ -12934,6 +12939,11 @@ function renderPlaybackRepairControls(currentItem) {
     return;
   }
   const hasCurrentItem = Boolean(currentItem?.id);
+  if (currentItem?.local_video?.reason === "unsupported") {
+    button.disabled = true;
+    button.title = t("localVideo.unsupported");
+    return;
+  }
   button.disabled = !hasCurrentItem || button.getAttribute("aria-busy") === "true";
   button.title = hasCurrentItem
     ? t("service.retryCurrentTitle")
@@ -13574,6 +13584,7 @@ function acceptHostStateSnapshot(snapshot) {
   if (cacheFailure) setAppMessage(localizedCacheMessage(cacheFailure.cache_message, "failed"), true);
   globalThis.BilikaraPlayStats?.sync(state.data, snapshot);
   state.data = snapshot;
+  globalThis.BilikaraLocalVideos?.sync(snapshot);
   globalThis.BilikaraUserSync?.followStats();
   globalThis.BilikaraNetworkDiagnostics?.sync(snapshot.network_diagnostics_enabled);
   globalThis.BilikaraCatalogUpload?.sync({ available: Boolean(snapshot.capabilities?.native_host) });
@@ -13904,6 +13915,8 @@ function cacheTrackDetailTextForItem(item) {
 }
 
 function hostCacheDetailTextForItem(item) {
+  const local = globalThis.BilikaraLocalVideos?.status(item, t);
+  if (local) return local;
   if (!item) {
     return "";
   }
@@ -13922,7 +13935,7 @@ function hostCacheDetailTextForItem(item) {
 }
 
 function queueCurrentCacheDetailForItem(item, currentState) {
-  return "";
+  return globalThis.BilikaraLocalVideos?.status(item, t) || "";
 }
 
 function audioVariantsForItem(item) {
@@ -13982,6 +13995,9 @@ function availablePartEntriesForItem(item) {
 }
 
 function partOptionsForItem(item) {
+  if (item?.local_video) return audioVariantsForItem(item).map((track, index) => ({
+    ...track, bound: true, label: track.label || t("localVideo.track", {count:index + 1}),
+  }));
   const availableParts = availablePartEntriesForItem(item);
   if (!availableParts.length) {
     return [];
@@ -20918,6 +20934,7 @@ function badgeStateForItem(item, index, currentItem, cachePolicy) {
 }
 
 function shouldShowRetryButton(item) {
+  if (item?.local_video) return item.cache_status === "failed" && item.local_video.reason !== "unsupported";
   if (!item) {
     return false;
   }
@@ -21072,9 +21089,12 @@ function renderHistory(history) {
     title.title = ownerTooltip;
     renderListRequester(requester, entry.requester_name);
     node.querySelector(".history-time").textContent = formatHistoryTime(entry.requested_at);
-    node.querySelector(".history-count").textContent = t("history.requestCount", { count: entry.request_count });
+    const local = globalThis.BilikaraLocalVideos?.current && entry.local_video;
+    node.querySelector(".history-count").textContent = (local ? t("localVideo.tab") + " · " : "")
+      + t("history.requestCount", { count: entry.request_count });
     node.querySelectorAll("button[data-action]").forEach((button) => {
-      button.dataset.url = entry.resolved_url || entry.original_url;
+      button.localVideo = local;
+      button.dataset.url = local ? entry.key : entry.resolved_url || entry.original_url;
       button.dataset.key = entry.key || "";
     });
   });
@@ -21092,6 +21112,8 @@ function renderHistory(history) {
 }
 
 function badgeTitleForItem(item) {
+  const local = globalThis.BilikaraLocalVideos?.status(item, t);
+  if (local) return local;
   if (item.cache_status === "ready") {
     return t("cache.ready");
   }
@@ -21102,6 +21124,8 @@ function badgeTitleForItem(item) {
 }
 
 function noteForItem(item) {
+  const local = globalThis.BilikaraLocalVideos?.status(item, t);
+  if (local) return local;
   if (item.cache_status === "failed") {
     return localizedCacheMessage(item.cache_message, item.cache_status) || t("cache.failed");
   }
@@ -22014,7 +22038,7 @@ async function submitAddRequest(url, position, options = {}) {
   const before = state.data, requester = String(options.requesterName || "");
   state.requestedSong = null;
   const accepted = await apiPostStateSnapshot("/api/playlist/add", {
-    url,
+    ...(options.localVideo ? {local_video:options.localVideo} : {url}),
     position,
     requester_name: requester,
     allow_repeat: Boolean(options.allowRepeat),
@@ -22669,6 +22693,7 @@ async function confirmBindingModal() {
 }
 
 async function handleAdd(position, anchorPoint) {
+  if (window.BilikaraLocalVideos?.current?.selected) return window.BilikaraLocalVideos.current.quick(position);
   const url = elements.urlInput.value.trim();
   if (!url) {
     setFormMessage(t("request.urlRequired"), true);
@@ -24442,6 +24467,7 @@ elements.addForm.addEventListener("submit", async (event) => {
 
 async function handleLocalSearchSubmit(event) {
   event.preventDefault();
+  if (window.BilikaraLocalVideos?.current) return window.BilikaraLocalVideos.current.search();
   if (state.searchModeState.local.loading) {
     return;
   }
@@ -26365,7 +26391,9 @@ elements.historyList.addEventListener("click", async (event) => {
   button.textContent = t("search.adding");
 
   try {
-    await handleAddByUrl(url, action === "history-next" ? "next" : "tail", point, "history");
+    const position = action === "history-next" ? "next" : "tail";
+    if (button.localVideo) await window.BilikaraLocalVideos?.current?.request(button.localVideo, position, true);
+    else await handleAddByUrl(url, position, point, "history");
   } finally {
     button.disabled = false;
     button.removeAttribute("aria-busy");
@@ -26873,6 +26901,8 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     return;
   }
+  // This dialog still owns Escape when repainting its controls dropped the focus.
+  if (document.getElementById("local-video-dialog")?.open) return;
   if (closeHighestRequestTaskLayerForEscape()) {
     event.preventDefault();
     return;
@@ -26887,7 +26917,7 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     return;
   }
-  if (closeOrdinaryPopoverForEscape()) {
+  if (closeOrdinaryPopoverForEscape() || window.BilikaraLocalVideos?.current?.up()) {
     event.preventDefault();
     return;
   }
@@ -28002,6 +28032,17 @@ async function startPolling() {
   bindContributorSettings();
   syncApplicationRestartAvailability();
   initSearchDetailController();
+  window.BilikaraLocalVideos?.install({
+    remote:false, t, language:() => state.language, headers:clientHeaders, get:fetchHostApi, post:apiPost,
+    requester:validatedRequesterNameForAdd, add:submitAddRequest, duplicate:duplicateConfirmMessage,
+    active:() => state.requestSubview === "search" && state.searchMode === "local",
+    requested(_accepted, position) {
+      setRequestedMessage(t(position === "next" ? "request.addedNext" : "request.addedTail"));
+      render();
+    },
+    notify:setAppMessage, detail:searchDetailController, formatBytes, formatDuration:formatSearchDuration,
+    bindInfo:bindHostContextualInfo, closeInfo:closeCacheAdvancedInfo,
+  });
   await initializeLocalPresentation();
   // Select the execution engine before the first program can be mounted.
   bindMediaEngineSettings();

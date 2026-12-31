@@ -349,7 +349,7 @@
   justify-items: start;
 }
 
-/* Loading and waiting rows show no note, so it must not change their distances. */
+/* A note does not change the gap between the title and the singer. */
 .queue-main,
 .queue-main.is-compact {
   gap: 8px;
@@ -380,13 +380,14 @@
 }
 
 
-/* Only a failure has a line of its own: its reason, in two lines at most, as on the Host. */
-.queue-item:not(.failed) .queue-note,
+/* Keep ordinary download notes hidden. A local transfer names its source. */
+.queue-item:not(.failed):not(.is-local-transfer) .queue-note,
 .queue-note.hidden {
   display: none !important;
 }
 
-.queue-item.failed .queue-note {
+.queue-item.failed .queue-note,
+.queue-item.is-local-transfer .queue-note {
   line-clamp: 2;
   -webkit-line-clamp: 2;
 }

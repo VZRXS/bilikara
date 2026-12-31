@@ -3,6 +3,11 @@
 // read every button or text of a page read it once in each of these states.
 // Add a new state here, set the way the page itself gets it.
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+
+const localReply = name => JSON.parse(readFileSync(new URL('./fixtures/local_videos/' + name + '.json', import.meta.url), 'utf8')).data;
+const enableVideos = `state.data.capabilities = {...state.data.capabilities, local_videos:1};
+  BilikaraLocalVideos.sync(state.data);`;
 
 const press = selector => `document.querySelector('${selector}').click();`;
 const modal = id => `document.getElementById('${id}').showModal();`;
@@ -15,7 +20,21 @@ const recovery = `state.data.media_output = {...state.data.media_output, recover
   BilikaraCastRecovery.open(state.data.media_output.recovery);`;
 
 // Each state is a list of steps: what happens, and what is there afterwards.
+function localVideos(remote) {
+  const quick = remote ? 'activateRemoteRequestView("quick");' :
+    `if (window.BilikaraHostLayout?.isPortrait()) { ${press('[data-android-page="request"]')} }
+     else activateHostWorkspace("request"); activateRequestSubview("quick");`;
+  const search = remote ? 'activateRemoteRequestView("search"); activateRemoteSearchMode("local");'
+    : 'activateRequestSubview("search"); activateSearchMode("local");';
+  return {
+    'choose video': [[enableVideos + quick, '#local-video-choose']],
+    'manage videos': [[enableVideos + quick + search, '.local-video-card'],
+      [press('.local-video-card'), '.local-video-path:not([hidden]) .settings-tool-button:not([hidden])'],
+      [press('.local-video-path .settings-tool-button'), '#local-video-dialog[open] [role="switch"]']],
+  };
+}
 const HOST = {
+  ...localVideos(false),
   'network check': [[`if (window.BilikaraHostLayout?.isPortrait()) ${press('[data-android-page="playback"]')}`, '#network-status:not([hidden]) #network-status-summary:not(:empty)']],
   'phone access': [['setRemoteQrPinned(true);', '#remote-mini-popover .is-management-layout #internet-remote-current-password']],
   casting: [[`state.data = {...state.data, cast: {...state.data.cast, phase: 'active', connected: true, busy: false},
@@ -53,6 +72,7 @@ const HOST = {
   announcements: [[press('#announcements-button'), '.announcement-markdown p']],
 };
 const REMOTE = {
+  ...localVideos(true),
   start: [['0;', 'body']],
   offline: [["setRemoteConnectionPhase('offline'); setRemoteMenuOpen(true);", '.remote-reconnect-button:not([hidden])']],
   'casting recovers': [[recovery, '#cast-recovery-dialog[open]']],
@@ -67,6 +87,9 @@ export const CLIENTS = [['/', 'desktop', {width: 1280, height: 844}], ['/', 'and
 
 // What the Host would get from an account, the announcements or an earlier session.
 const REPLIES = {
+  '/api/local-videos/devices': localReply('devices'),
+  '/api/local-videos/folders': localReply('folders'),
+  '/api/local-videos/search': localReply('search'),
   '/api/user-sync': {enabled: true, generation: 1, bindings: {}, view: {singers: [{singer_id: 'a', display_name: 'Earlier'}], songs: [], favlists: [], sources: []}},
   '/api/remote/past-names': [{name: 'Earlier', requester: 'Earlier'}],
   '/api/announcements/check': {available: true, automatic_ids: [], items: [{id: 'a', kind: 'notice', published_at: '2026-01-01T00:00:00Z', ends_at: '2027-01-01T00:00:00Z',
@@ -80,8 +103,13 @@ export async function openClient(browser, host, [url, platform, viewport]) {
   const phone = platform !== 'desktop';
   const context = await browser.newContext({viewport, hasTouch: phone, isMobile: phone, reducedMotion: 'reduce'});
   await context.addCookies([...host.cookies].map(([name, value]) => ({name, value, url: host.base})));
-  await context.route(target => Object.hasOwn(REPLIES, target.pathname), route =>
-    route.fulfill({json: {ok: true, data: REPLIES[new URL(route.request().url()).pathname]}}));
+  await context.route(target => Object.hasOwn(REPLIES, target.pathname), route => {
+    const path = new URL(route.request().url()).pathname;
+    const data = platform === 'remote' && path === '/api/local-videos/devices'
+      ? {revision:1, devices:[{id:'self', own:true, host:false, kind:'phone', name:'Phone', count:0}]}
+      : REPLIES[path];
+    return route.fulfill({json: {ok:true, data}});
+  });
   if (platform !== 'remote') await context.route(target => target.pathname === '/', async route => {
     const response = await route.fetch();
     await route.fulfill({response, body: (await response.text()).replace(/data-host-platform="[^"]*"/, `data-host-platform="${platform}"`)});

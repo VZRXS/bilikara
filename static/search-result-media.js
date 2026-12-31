@@ -242,6 +242,9 @@ globalThis.BilikaraTextMarquee = {
   }
   function remove(title) {
     if (title.isConnected) return;
+    // A retained page will be measured again from its text, without the loop copy.
+    const entry = titles.get(title);
+    if (entry) BilikaraTextMarquee.reset(entry.second, entry.track);
     titles.delete(title);
     visible.delete(title);
     pending.delete(title);

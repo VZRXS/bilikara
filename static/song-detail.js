@@ -212,7 +212,7 @@
   function createSongDetailController(options) {
     const container = options?.container;
     const translate = typeof options?.t === "function" ? options.t : (key) => key;
-    const onRequest = typeof options?.onRequest === "function" ? options.onRequest : async () => false;
+    const requestLink = typeof options?.onRequest === "function" ? options.onRequest : async () => false;
     const onOpenExternal = typeof options?.onOpenExternal === "function" ? options.onOpenExternal : null;
     const resolveReturnFocus = typeof options?.resolveReturnFocus === "function"
       ? options.resolveReturnFocus
@@ -290,7 +290,10 @@
     elements.playsLabel.dataset.i18n = "search.playCountLabel";
     elements.ratingLabel.dataset.i18n = "search.detailRating";
     elements.bilibiliLink.dataset.i18n = "search.openOnBilibili";
-    let activeItem = null;
+    let activeItem = null, localVideo = null;
+    const onRequest = (url, position, item) => localVideo
+      ? global.BilikaraLocalVideos.current.request(localVideo, position)
+      : requestLink(url, position, item);
     let activeUrl = "";
     let activeBilibiliUrl = "";
     let generation = 0;
@@ -317,6 +320,18 @@
     }
 
     function render(item) {
+      if (localVideo) {
+        const hero = root.querySelector(".song-detail-hero");
+        hero.classList.add("hidden");
+        const facts = document.createElement("div");
+        facts.className = "local-video-facts";
+        hero.after(facts);
+        global.BilikaraLocalVideos.current.facts(facts, localVideo);
+        elements.title.textContent = item.title;
+        elements.close.setAttribute("aria-label", translate("common.close"));
+        setBusy(false);
+        return;
+      }
       elements.close.setAttribute("aria-label", translate("common.close"));
       elements.playsLabel.textContent = translate("search.playCountLabel");
       elements.ratingLabel.textContent = translate("search.detailRating");
@@ -344,8 +359,15 @@
       setBusy(false);
     }
 
-    function open(item) {
-      const itemUrl = firstValue(item, ["url", "resolved_url", "original_url"]);
+    function clearLocal() {
+      if (!localVideo) return;
+      root.querySelector(".local-video-facts")?.remove();
+      root.querySelector(".song-detail-hero").classList.remove("hidden");
+      localVideo = null;
+    }
+
+    function show(item, video) {
+      const itemUrl = video || firstValue(item, ["url", "resolved_url", "original_url"]);
       if (!itemUrl) {
         return false;
       }
@@ -354,6 +376,8 @@
       root.classList.toggle("is-page-modal", destination === document.body);
       root.setAttribute("aria-modal", String(destination === document.body || document.documentElement?.dataset?.uiClient === "remote"));
       generation += 1;
+      clearLocal();
+      localVideo = video;
       activeItem = { ...(item || {}) };
       activeUrl = itemUrl;
       previouslyFocused = document.activeElement;
@@ -382,6 +406,7 @@
         root.classList.remove("closing");
         root.setAttribute("aria-hidden", "true");
         activeItem = null;
+        clearLocal();
         activeUrl = "";
         activeBilibiliUrl = "";
         renderBilibiliMetadata(elements, null, translate);
@@ -468,7 +493,11 @@
     });
 
     return {
-      open,
+      open: item => show(item, null),
+      openLocal: video => show({title:video.title}, video),
+      localizeVideo() {
+        if (localVideo) global.BilikaraLocalVideos.current.facts(root.querySelector(".local-video-facts"), localVideo);
+      },
       close,
       isOpen: () => !root.classList.contains("hidden"),
       // An answered request closes the song it was sent from, never the next one.

@@ -1,0 +1,57 @@
+{
+  "ok": true,
+  "data": {
+    "revision": 7,
+    "offset": 0,
+    "limit": 48,
+    "matched_count": 3,
+    "has_more": false,
+    "next_offset": null,
+    "items": [
+      {
+        "device": {
+          "id": "desk",
+          "name": "客厅电脑",
+          "kind": "computer",
+          "own": true,
+          "host": true
+        },
+        "file_id": "one",
+        "title": "周杰伦 - 晴天",
+        "size": 1610612736,
+        "folder": "KTV",
+        "duration": 269,
+        "audio_tracks": 2,
+        "supported": true
+      },
+      {
+        "device": {
+          "id": "phone",
+          "name": "小明的手机",
+          "kind": "phone",
+          "own": false,
+          "host": false
+        },
+        "file_id": "two",
+        "title": "YOASOBI - 夜に駆ける",
+        "size": 1717986918,
+        "supported": null
+      },
+      {
+        "device": {
+          "id": "desk",
+          "name": "客厅电脑",
+          "kind": "computer",
+          "own": true,
+          "host": true
+        },
+        "file_id": "three",
+        "title": "旧录像 - 片段",
+        "size": 1048576,
+        "folder": "KTV",
+        "supported": false,
+        "reason": "unsupported"
+      }
+    ]
+  }
+}

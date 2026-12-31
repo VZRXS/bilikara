@@ -383,6 +383,7 @@ right component. [Design decisions](docs/ui/design-decisions.md) gives the reaso
 | Columns, stage and phone picture | `data-host-columns`; `fitPersistentStage`, `fitPhoneStageFrame` in `app.js` | `desktop_tablet_layout_browser`, `shared_host_layout_browser` |
 | Phone pages, Web dock, native iOS dock | `host-layout.css`, `host-layout.js`, `ios-host.js` | `mobile_host_browser`, `android_phone_ui_browser`, `mobile_shell_browser` |
 | Scroll owners and gutters | `host-layout.css`, `result-pagination.css` | `scroll_contract_frontend`, `scroll_contract_browser` |
+| Local videos and LAN file transfer | `local-videos.js`, `local-video-files.js`, `local-videos.css`, `song-detail.js` | `local_video_files`, `local_videos_browser` |
 | Request bars, grids, cards, page capacity | `request-tabs.css`, `--request-*`, `result-pagination.js` | `request_topslot_contract`, `source_pagination_browser`, `request_grid_contract_browser` |
 | Swipes between tabs and pages | `subtab-swipe.js`, `result-pagination.js` | `subtab_swipe`, `subtab_swipe_browser`, `source_pagination_browser` |
 | Motion of a chosen tab and its content | `tab-motion.js` | `tab_motion_browser` |
@@ -968,6 +969,14 @@ Choose a component by its role and reuse the shared definition. How to choose em
 
 ### 5.8 Request navigation, search and list layout
 
+**Local videos**
+
+- Only `capabilities.local_videos: 1` replaces the local library search. Keep the old tab without it.
+  The [contract](docs/local-video-api.md) defines the LAN boundary. A browser keeps its own files in
+  memory and answers one private request for bytes at a time. Native grants never expose paths.
+- Use compact entries without covers. Only the owner manages a device. The requester confirms files
+  larger than 1 GB only when they travel. Public rooms see just the title in the queue.
+
 **Navigation and search**
 
 - Host and Remote share the tabs of `request-tabs.css`. A wide Host shows both rows; phones show one
@@ -1311,6 +1320,7 @@ points, not a complete list:
 | Rust domain / Runtime | fmt, clippy and tests of the crate (below); the Runtime also with `--features native-host`, and `portable-loudness` when affected. |
 | Native construction / shell | xtask and `src-tauri` on their actual OS, `node scripts/ci_tests.mjs tooling`, `test:native-import`, `test:native-smoke`, extracted-package checks. `npm run build` builds the desktop, not mobile. |
 | Shared frontend | `test:frontend`, `test:host-experience`, `test:mobile-host`, `test:remote-sync`, `test:media-output` and the affected browser tests on Chromium and WebKit. |
+| Local video pages and sender | `node --test tests/local_video_files.test.mjs tests/local_videos_browser.test.mjs` in `test:page-contracts`, both browser engines. Native pickers and real transfers need separate device checks. |
 | Android Remote / WebView | `test:android-builtin-remote`, `test:android-webview`, Gradle unit tests, a real APK build. Device tests are separate. |
 | iOS bridge / Remote / compatibility | `test:ios-bootstrap`, `test:ios-build`, `test:ios-signing`, `test:ios-fullscreen`, the affected `ios_*_browser` tests and the Rust bridge and target policy tests. Apple Actions runs `node scripts/ios.mjs check`; Bundle checks the IPA. |
 | Playback / timing | `test:ios-playback`, `test:media-core` and the engine's own checks in [media execution](docs/media-backend.md). A ready flag, an element time or a platform marker does not prove audible output or synchronization. |
@@ -1370,6 +1380,7 @@ Owners, not a complete inventory. Use `rg` to find the caller and the implementa
 | Boundary | Entry / owner |
 | --- | --- |
 | Rust state and admission | `rust-runtime/src/app_state.rs`, `app_state/native_session.rs`; generation and queue-version checks run under AppState's lock. |
+| Local video API and fixtures | [Contract](docs/local-video-api.md), `tests/fixtures/local_videos/`. The pages wait for a native capability. |
 | Native HTTP and authentication | `rust-runtime/src/native_host/`, first `api.rs` and `client.rs`. |
 | Native playback | `static/media-backend.js`, `static/native-playback.js`, `src-tauri/src/native_local_worker.rs`, platform sinks, `media-engine/`; keep exact program and artifact leases. |
 | Cast and receivers | `native_host/cast_session/`, `dlna/`, `native_output/`, `cast_platform.rs`. |

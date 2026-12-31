@@ -203,6 +203,9 @@ test('actual workflow reader handles Windows CRLF checkouts without losing jobs 
 test('CI shared selection retains every public suite test exactly once, including former native-media imports', () => {
   const plan = selectTests(groups.shared, scripts);
   assert.equal(plan.files.length, new Set(plan.files).size);
+  for (const file of ['local_video_files', 'local_videos_browser']) {
+    assert.equal(plan.entries.filter(entry => entry === `tests/${file}.test.mjs`).length, 1);
+  }
   for (const file of ['ios_playback', 'ios_playback_browser', 'media_output_transport', 'media_output_browser',
     'app_update_startup', 'app_update_startup_browser', 'internet_remote_deployment', 'internet_remote_provisioning',
     'shared_host_layout_browser', 'mobile_host_browser', 'mobile_idle_qr_browser', 'play_stats_tap_browser', 'fullscreen_player_browser', 'shared_workspace_icon', 'native_desktop_media',
