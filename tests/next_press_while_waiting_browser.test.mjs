@@ -15,7 +15,6 @@ import {root} from './desktop_construction_support.mjs';
 import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
 import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
 import {r7Item} from './queue_r7_support.mjs';
-import {watchStateReload} from './browser_state_reload.mjs';
 import {mediaFixtures} from './cast_real_host_support.mjs';
 
 const explicit = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY;
@@ -30,9 +29,26 @@ after(() => files?.remove());
 const song = index => ({...r7Item(`A${index}`), bvid: `BV1xx411c7m${'DEFGHJ'[index]}`, aid: 10 + index, cid: 10 + index,
   selected_cids: [10 + index], video_page: 1, available_pages: [1], available_cids: [10 + index], available_durations: [120], available_parts: ['P1']});
 
+// Hold the request before Rust sees it, or just its answer after the commit.
+async function holdOn(page, route = 'player/next', {afterCommit = false} = {}) {
+  let release, arrived, taken = false;
+  const gate = new Promise(done => { release = done; }), sent = new Promise(done => { arrived = done; });
+  // Takes one request and then stays in place: Playwright lets go what other rules still hold once a rule ends.
+  await page.route(`**/api/${route}`, async route => {
+    if (taken) return route.fallback();
+    taken = true;
+    const response = afterCommit ? await route.fetch() : null;
+    arrived();
+    if (await gate === 'lost') await route.abort();
+    else if (response) await route.fulfill({response});
+    else await route.continue();
+  });
+  return {get sent() { return inTime(sent); }, release};
+}
+
 // Songs A0, A1 and so on, all of them downloading; or, with ready, the three
 // songs that the fixture publishes before the Host opens.
-async function start(t, engine, {songs = 5, interval = 3, platform = 'desktop', ready = false, playable = false} = {}) {
+async function start(t, engine, {songs = 5, interval = 3, platform = 'desktop', ready = false, playable = false, opening = false} = {}) {
   mkdirSync(path.join(root, '.tmp'), {recursive: true});
   const home = mkdtempSync(path.join(root, '.tmp/next-press-')), sockets = new Set(), errors = [];
   const proxy = net.createServer(socket => { sockets.add(socket); socket.on('error', () => {}); socket.resume(); });
@@ -58,7 +74,7 @@ async function start(t, engine, {songs = 5, interval = 3, platform = 'desktop', 
   if (!ready) await host.api('/api/session/startup-choice', {choice: 'continue'});
   await host.api('/api/player/advance-delay', {delay_seconds: interval});
   browser = await engine.launch(playable && engine === chromium ? {args: ['--autoplay-policy=no-user-gesture-required']} : {});
-  let reload;
+  let restart;
   const open = async (route = '') => {
     const context = await browser.newContext({viewport: platform === 'desktop' ? {width: 1280, height: 800} : {width: 393, height: 844}, hasTouch: platform !== 'desktop', locale: 'zh-CN'});
     if (!route) await context.addCookies([...host.cookies].map(([name, value]) => ({name, value, url: host.base})));
@@ -74,10 +90,10 @@ async function start(t, engine, {songs = 5, interval = 3, platform = 'desktop', 
     });
     const page = await context.newPage();
     page.setDefaultTimeout(12000);
-    // A page that goes away gives its song back; WebKit reports that request when the reload cuts it off.
-    const watched = watchStateReload(page, engine.name(), host.base, error => errors.push(error.message), ['/api/player/retire-program']);
-    if (!route) reload = watched;
-    const restarted = route ? null : page.waitForResponse(response => response.url().endsWith('/api/player/restart-program'));
+    page.on('pageerror', error => errors.push(error.message));
+    // With opening the case begins while the page still asks for its own restart.
+    if (opening && !route) restart = await holdOn(page, 'player/restart-program');
+    const restarted = route || opening ? null : page.waitForResponse(response => response.url().endsWith('/api/player/restart-program'));
     await page.goto(host.base + route);
     await page.waitForFunction(() => typeof state !== 'undefined' && state.data?.current_item);
     // The time of the last change of song, kept by the test itself: it does not rest on what it checks.
@@ -100,7 +116,7 @@ async function start(t, engine, {songs = 5, interval = 3, platform = 'desktop', 
   const current = async () => (await host.api('/api/state')).current_item?.id ?? null;
   const shown = id => page.waitForFunction(id => (state.data.current_item?.id ?? null) === id, id);
   return {
-    host, page, next, current, shown, open, reload,
+    host, page, next, current, shown, open, restart,
     // Past the time in which a second tap belongs to the song before.
     settle: () => page.waitForFunction(ms => performance.now() - songChangedAt >= ms, DOUBLE_TAP_MS),
     // The menu of a waiting song.
@@ -116,22 +132,7 @@ async function start(t, engine, {songs = 5, interval = 3, platform = 'desktop', 
       && state.localShouldBePlaying && state.hostPlaybackSession?.logicalPlayIntent
       && !shouldHoldCurrentItemForTransition() && !state.localAdvanceInFlight && !state.localAdvanceRequest
       && !state.localAdvanceDelayTimer && !state.localAdvanceCountdownTimer, id),
-    // Hold the request before Rust sees it, or just its answer after the commit.
-    hold: async (route = 'player/next', {afterCommit = false} = {}) => {
-      let release, arrived, taken = false;
-      const gate = new Promise(done => { release = done; }), sent = new Promise(done => { arrived = done; });
-      // Takes one request and then stays in place: Playwright lets go what other rules still hold once a rule ends.
-      await page.route(`**/api/${route}`, async route => {
-        if (taken) return route.fallback();
-        taken = true;
-        const response = afterCommit ? await route.fetch() : null;
-        arrived();
-        if (await gate === 'lost') await route.abort();
-        else if (response) await route.fulfill({response});
-        else await route.continue();
-      });
-      return {get sent() { return inTime(sent); }, release};
-    },
+    hold: (route, options) => holdOn(page, route, options),
   };
 }
 // The page holds the song back: it plays only after its countdown.
@@ -210,13 +211,8 @@ for (const engine of [chromium, webkit]) {
   });
 
   for (const opening of [true, false]) test(`${name}: the first Next meets a restart ${opening ? 'as the page opens' : 'before playback starts'}, without an interval`, {skip, timeout: 60000}, async t => {
-    const {host, page, next, current, hold, shown, reload} = await start(t, engine, {interval: 0, ready: true});
-    const restart = opening ? await hold('player/restart-program') : null;
-    if (restart) {
-      await reload();
-      await restart.sent;
-      await page.evaluate(() => activateHostWorkspace('queue'));
-    }
+    const {host, page, next, current, hold, shown, restart} = await start(t, engine, {interval: 0, ready: true, opening});
+    if (restart) await restart.sent;
     const before = await page.evaluate(() => state.data.playback_generation);
     const press = await hold();
     await next.click(); await press.sent;
