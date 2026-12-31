@@ -289,6 +289,9 @@ const state = {
   backupBannerMotionFrame: null,
   backupBannerMotionTimer: null,
   localAdvanceInFlight: false,
+  // The program whose Next is on its way to Rust; 0 when none is.
+  localAdvanceRequestGeneration: 0,
+  currentSongChangedAt: -Infinity,
   localAdvanceDelayTimer: null,
   localAdvanceCountdownTimer: null,
   localAdvanceOverlayHideTimer: null,
@@ -3835,7 +3838,7 @@ function presentationPlaybackStateModel(session = state.hostPlaybackSession) {
       Math.max(0, Math.min(5, Number(volumeSource?.bilikaraVolume ?? volumeSource?.volume ?? state.localPlayerVolume))) * 100,
     ),
     muted: Boolean(volumeSource?.muted ?? state.localPlayerMuted),
-    canSkip: Boolean(currentItem) && !state.localAdvanceInFlight,
+    canSkip: Boolean(currentItem) && !(state.localAdvanceInFlight && !canSkipHeldSong()),
   };
 }
 
@@ -13598,6 +13601,7 @@ function acceptHostStateSnapshot(snapshot) {
     setAppMessage(globalThis.BilikaraLoginMessages?.startupMessage(snapshot.startup_warning) ?? snapshot.startup_warning, true);
   }
   if (previousSnapshot?.current_item?.item_incarnation_id !== snapshot.current_item?.item_incarnation_id) {
+    if (previousSnapshot?.current_item) state.currentSongChangedAt = performance.now();
     state.playerSettingsEchoSuppressUntil = 0;
     state.volumeSaveSeq += 1;
     state.pendingPlayerKeyShift = null;
@@ -14349,6 +14353,13 @@ function shouldHoldCurrentItemForTransition(item = state.data?.current_item) {
       )
     ),
   );
+}
+
+// A song that waits for its media or its countdown can still be skipped by hand,
+// unless its own Next is already on the way.
+function canSkipHeldSong() {
+  return state.localAdvanceRequestGeneration !== state.data?.playback_generation
+    && shouldHoldCurrentItemForTransition();
 }
 
 function isLocalAdvanceHoldingItem(itemId) {
@@ -16075,7 +16086,10 @@ function handleTauriMediaSessionAction(action, details = {}) {
   const playbackSession = state.hostPlaybackSession;
   if (!video || !audio) {
     clearTauriMediaSessionState();
-    return false;
+    // A song without media yet can still be skipped.
+    if (action !== "nexttrack" || !state.data?.current_item) return false;
+    requestNextTrack().catch(() => {});
+    return true;
   }
 
   const eventName = tauriMediaSessionActionEvent(action);
@@ -23671,6 +23685,8 @@ async function advanceLocalPlayerNow({
   expectedPlaybackGeneration: issuedPlaybackGeneration = null,
   expectedQueueVersion = null,
   ended = false,
+  manual = false,
+  heldBefore = false,
 } = {}) {
   if (
     session
@@ -23678,7 +23694,7 @@ async function advanceLocalPlayerNow({
   ) {
     return false;
   }
-  if (state.localAdvanceInFlight) {
+  if (state.localAdvanceInFlight && !(manual && canSkipHeldSong())) {
     return false;
   }
   const expectedPlaybackGeneration = issuedPlaybackGeneration
@@ -23693,6 +23709,8 @@ async function advanceLocalPlayerNow({
   ) {
     return false;
   }
+  const pressedProgram = state.data?.playback_program;
+  const wasHeld = heldBefore || shouldHoldCurrentItemForTransition();
   const shouldResumeOnFailure = state.localShouldBePlaying;
   const nextItemId = String(queuedNextItem()?.id || "");
   const delaySeconds = manualTransitionOverlaySeconds(state.data);
@@ -23727,12 +23745,18 @@ async function advanceLocalPlayerNow({
         || isCurrentHostPlaybackSession(session, session.video, session.audio)
       )
     ) {
-      state.localShouldBePlaying = shouldResumeOnFailure;
+      state.localShouldBePlaying = shouldResumeOnFailure || wasHeld;
+      if (wasHeld) {
+        // The song stays, so it waits again as it did before the press.
+        maybeShowSongTransitionOverlay(null, state.data, { force: true });
+        flushPendingSongTransitionOverlay();
+      }
       syncMountedLocalPlayer(true);
     }
     return true;
   };
   state.localAdvanceInFlight = true;
+  state.localAdvanceRequestGeneration = expectedPlaybackGeneration;
   try {
     const previousData = state.data;
     const outcome = await apiPostExactStateCommand("/api/player/next", {
@@ -23774,12 +23798,28 @@ async function advanceLocalPlayerNow({
     render();
     return true;
   } catch (error) {
+    if (manual && error.code === "playback_generation_mismatch") {
+      await fetchState().catch(() => {});
+      const sameSong = state.data?.current_item?.item_incarnation_id === pressedProgram?.item_incarnation_id;
+      const waited = wasHeld || pressedProgram?.artifact_set_id === null;
+      if (state.data?.playback_generation !== expectedPlaybackGeneration && (!sameSong || waited)) {
+        releaseOwnedLocalAdvance();
+        // Someone else's change of song has answered the press already. But a song
+        // that still waited gets a new generation when its media becomes ready or a
+        // page opens, and the press still means this song.
+        return sameSong ? await advanceLocalPlayerNow({ showTransition, expectedQueueVersion, manual, heldBefore: wasHeld }) : false;
+      }
+    }
     releaseOwnedLocalAdvance();
     if (!window.BilikaraCastRecovery?.offer(error)) setAppMessage(error.message, true);
     return false;
   } finally {
-    if (!shouldHoldCurrentItemForTransition(state.data?.current_item)) {
-      state.localAdvanceInFlight = false;
+    // A press on the song that followed may already have its own request.
+    if (state.localAdvanceRequestGeneration === expectedPlaybackGeneration) {
+      state.localAdvanceRequestGeneration = 0;
+      if (!shouldHoldCurrentItemForTransition(state.data?.current_item)) {
+        state.localAdvanceInFlight = false;
+      }
     }
   }
 }
@@ -23806,6 +23846,8 @@ async function requestNextTrack(expectedPlaybackGeneration = null, expectedQueue
   ) {
     return false;
   }
+  // The second tap of a double tap was meant for the song that has just left.
+  if (performance.now() - Number(state.currentSongChangedAt ?? -Infinity) < 600) return false;
   const session = state.hostPlaybackSession;
   const capturedSession = isCurrentHostPlaybackSession(
     session,
@@ -23834,7 +23876,8 @@ async function handleLocalPlaybackEnded(
   ) {
     return false;
   }
-  if (state.localAdvanceInFlight) {
+  const manual = reason === "manual-next";
+  if (state.localAdvanceInFlight && !(manual && canSkipHeldSong())) {
     return false;
   }
   const ended = reason === "media-ended";
@@ -23846,6 +23889,7 @@ async function handleLocalPlaybackEnded(
       expectedPlaybackGeneration,
       expectedQueueVersion,
       ended,
+      manual,
     });
   }
   return advanceLocalPlayerNow({
@@ -23854,6 +23898,7 @@ async function handleLocalPlaybackEnded(
     expectedPlaybackGeneration,
     expectedQueueVersion,
     ended,
+    manual,
   });
 }
 
@@ -24319,13 +24364,9 @@ async function handlePlaylistAction(button) {
   if (action !== "retry-cache" && state.data?.queue_mutation_version >= 1) {
     target[1].expected_queue_version = state.renderedQueue?.version || state.data.queue_version;
   }
-  if (
-    action === "play-now"
-    && manualTransitionOverlaySeconds(state.data) > 0
-    && state.localAdvanceInFlight
-  ) {
-    return;
-  }
+  // Its own busy state keeps a song from being sent twice. Another song may be
+  // chosen at any time, also while the current one waits: Rust refuses the choice
+  // if the queue version, which names the current song too, has changed since.
   if (button.getAttribute("aria-busy") === "true") {
     return;
   }
@@ -24334,6 +24375,9 @@ async function handlePlaylistAction(button) {
   button.setAttribute("aria-busy", "true");
 
   const shouldResumeOnFailure = state.localShouldBePlaying;
+  const heldSong = shouldHoldCurrentItemForTransition()
+    ? state.data?.current_item?.item_incarnation_id
+    : null;
   let transitionGeneration = 0;
   if (action === "play-now" && manualTransitionOverlaySeconds(state.data) > 0) {
     clearLocalAdvanceDelay();
@@ -24376,6 +24420,11 @@ async function handlePlaylistAction(button) {
     ) {
       clearLocalAdvanceDelay({ resetInFlight: true });
       state.localShouldBePlaying = shouldResumeOnFailure;
+      if (heldSong && state.data?.current_item?.item_incarnation_id === heldSong) {
+        // The song stays, so it waits again as it did before the press.
+        maybeShowSongTransitionOverlay(null, state.data, { force: true });
+        flushPendingSongTransitionOverlay();
+      }
       syncMountedLocalPlayer(true);
     }
     setAppMessage(error.message, true);
@@ -25942,6 +25991,13 @@ elements.playerFrame?.addEventListener("dblclick", (event) => {
   }
   handlePlayerFrameDoubleClick().catch(() => {});
 });
+
+// A key that is held down is one press, not one for every song in the queue.
+for (const button of [elements.nextButton, elements.presentationHostNext]) {
+  button?.addEventListener("keydown", (event) => {
+    if (event.repeat && event.key === "Enter") event.preventDefault();
+  });
+}
 
 elements.nextButton.addEventListener("click", async () => {
   const button = elements.nextButton;

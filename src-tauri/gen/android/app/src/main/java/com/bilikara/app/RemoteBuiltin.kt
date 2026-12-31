@@ -92,9 +92,10 @@ internal object RemoteBuiltin {
   }
 
   // Mirror the headers each origin already sends for these documents. A bundled
-  // copy must not widen what the Host or the hosted room page permits, with one
-  // exception: the bundled public page may scan for its own Pure K assistance,
-  // with the camera (same-origin only) and the bundled WebAssembly QR reader.
+  // copy must not widen what the Host or the hosted room page permits. The public
+  // policies are those of the hosted page, word for word: covers of Bilibili and
+  // YouTube, and for its scan the camera (same-origin only), a chosen photo
+  // (blob:) and the WebAssembly QR reader.
   // RemoteModeActivity still grants only video capture to that main document,
   // after the App's own camera permission.
   fun headers(target: RemoteTarget): Map<String, String> = mapOf(
@@ -102,7 +103,7 @@ internal object RemoteBuiltin {
     "Referrer-Policy" to "no-referrer",
     "X-Content-Type-Options" to "nosniff",
   ) + if (target.isPublic) mapOf(
-    "Content-Security-Policy" to "default-src 'self'; connect-src 'self' wss:; img-src 'self' https://*.hdslb.com; style-src 'self'; script-src 'self' 'wasm-unsafe-eval'; base-uri 'none'; frame-ancestors 'none'",
+    "Content-Security-Policy" to "default-src 'self'; connect-src 'self' wss:; img-src 'self' blob: https://*.hdslb.com https://i.ytimg.com; style-src 'self'; script-src 'self' 'wasm-unsafe-eval'; base-uri 'none'; frame-ancestors 'none'",
     "Permissions-Policy" to "camera=(self), microphone=(), geolocation=()",
   ) else mapOf(
     "Content-Security-Policy" to "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.hdslb.com https://*.bilibili.com https://i.ytimg.com; media-src 'self' blob:; connect-src 'self' https://rtc.kevinx96.icu wss://rtc.kevinx96.icu; font-src 'self' data:; object-src 'none'; frame-src 'none'; base-uri 'self'",

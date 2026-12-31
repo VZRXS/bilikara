@@ -145,8 +145,9 @@ so each bypass is exactly `https://host:port` and cleartext HTTP stays closed. P
 express a TURN-only rule or pin DNS answers; the exception trusts the service's DNS during the peer
 session and is revoked with it. WebViewClient still rejects foreign documents and resources.
 
-The bundled public document alone sends `Permissions-Policy: camera=(self)`, so that its Pure K
-assistance scan can use the camera, and allows `'wasm-unsafe-eval'` for the bundled QR reader. Its
+The bundled public document sends the policies of the hosted page: covers from Bilibili and
+`i.ytimg.com`, and for its Pure K assistance scan `Permissions-Policy: camera=(self)`, `blob:`
+pictures for a chosen photo and `'wasm-unsafe-eval'` for the bundled QR reader. Its
 scanner asks the App through the mode bridge first; both answer only that document, and the WebView
 request is granted video capture only. DataChannels need no microphone or camera grant.
 

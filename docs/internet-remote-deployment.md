@@ -55,11 +55,13 @@ page uses the Host-approved recovery. See the [KTV assistance
 protocol](internet-remote-v1-protocol.md#ktv-assistance-extension).
 
 The page needs no runtime CDN or additional CSP script origin; licenses and provenance files travel
-with the copied QR readers (`zxing-reader.*`, `qr-decoder.*`). A deployment that sets CSP should allow
+with the copied QR readers (`zxing-reader.*`, `qr-decoder.*`). A deployment that sets CSP must name the
+hosts of the covers in `img-src`, `https://*.hdslb.com` and `https://i.ytimg.com`, and should allow
 `blob:` in `img-src`: the scanner then reads any picture the browser can show. Without it a chosen JPEG,
 PNG or WebP file is still read, within the same size limits, and other kinds are refused. It must allow
 `'wasm-unsafe-eval'` in `script-src` for the better reader; without it the page falls back to jsQR, which
 misses small and blurred codes. Icons and ticks are files in
 `pic/` and markup carries no `style` attribute, so `data:` and `'unsafe-inline'` are not needed. Serve
 `.wasm` as `application/wasm`. A `Permissions-Policy` must keep `camera=(self)`, or the page cannot open the
-camera. Camera access still requires a secure context and browser permission.
+camera. Camera access still requires a secure context and browser permission. The Android App sends the
+same policies with its bundled copy (`RemoteBuiltin.kt`); change both together.
