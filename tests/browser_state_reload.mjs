@@ -1,9 +1,10 @@
 // WebKit can report a caught poll cancelled by navigation as a pageerror.
 const POLLS = ['/api/state', '/api/ear-monitor/clock'];
-export function watchStateReload(page, engineName, hostBase, reportError) {
+// A test names further requests that its own reload cancels and the page catches.
+export function watchStateReload(page, engineName, hostBase, reportError, caught = []) {
   const url = new URL(hostBase);
   const name = 'Fetch API cannot load ' + url.protocol.slice(0, -1);
-  const messages = POLLS.map(path => '//' + url.host + path + ' due to access control checks.');
+  const messages = [...POLLS, ...caught].map(path => '//' + url.host + path + ' due to access control checks.');
   let reloading = false;
   page.on('pageerror', error => {
     // WebKit splits at the protocol colon. Playwright versions can leave

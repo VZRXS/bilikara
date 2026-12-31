@@ -289,8 +289,7 @@ const state = {
   backupBannerMotionFrame: null,
   backupBannerMotionTimer: null,
   localAdvanceInFlight: false,
-  // The program whose Next is on its way to Rust; 0 when none is.
-  localAdvanceRequestGeneration: 0,
+  localAdvanceRequest: null,
   currentSongChangedAt: -Infinity,
   localAdvanceDelayTimer: null,
   localAdvanceCountdownTimer: null,
@@ -13620,6 +13619,21 @@ function acceptHostStateSnapshot(snapshot) {
     || !sameProgram
   ) {
     maybeShowSongTransitionOverlay(previousSnapshot, snapshot);
+    const request = state.localAdvanceRequest;
+    if (request && !sameProgram) {
+      // The first files can name the default track. A later set replaces them.
+      const before = current?.program;
+      const firstFiles = before?.artifact_set_id === null && next.program?.artifact_set_id
+        && (!before.selected_audio_variant_id || before.selected_audio_variant_id === next.program.selected_audio_variant_id);
+      if (request.incarnation !== next.program?.item_incarnation_id) {
+        finishLocalAdvance(request);
+      } else if (!firstFiles) {
+        // A new track or replacement files take over the song and its wait.
+        request.replaced = true;
+        request.releaseOwnedLocalAdvance();
+        finishLocalAdvance(request);
+      }
+    }
     scheduleAcceptedHostPlaybackProgramReconciliation(
       next.playbackGeneration,
       next.program,
@@ -14343,6 +14357,7 @@ function shouldHoldCurrentItemForTransition(item = state.data?.current_item) {
     normalizedItemId
     && (
       currentItemIdFromData(state.pendingSongTransitionOverlayData) === normalizedItemId
+      || (state.data?.current_item?.id === normalizedItemId && waitingForLocalAdvance())
       || (
         state.manualTransitionHoldGeneration > 0
         && state.manualTransitionHoldItemId === normalizedItemId
@@ -14355,11 +14370,64 @@ function shouldHoldCurrentItemForTransition(item = state.data?.current_item) {
   );
 }
 
+function waitingForLocalAdvance() {
+  const request = state.localAdvanceRequest;
+  return Boolean(request?.held && request.token === state.localAdvanceDelayToken
+    && request.incarnation === state.data?.current_item?.item_incarnation_id);
+}
+
 // A song that waits for its media or its countdown can still be skipped by hand,
-// unless its own Next is already on the way.
+// unless a request to leave this very song is already on the way.
 function canSkipHeldSong() {
-  return state.localAdvanceRequestGeneration !== state.data?.playback_generation
-    && shouldHoldCurrentItemForTransition();
+  return !state.localAdvanceRequest && shouldHoldCurrentItemForTransition();
+}
+
+function beginLocalAdvance(nextItemId, { hideOverlay = true, session = null } = {}) {
+  const incarnation = state.data?.current_item?.item_incarnation_id;
+  // A second choice inherits the wait. Play or Pause may have changed in between.
+  const previous = state.localAdvanceRequest;
+  const request = {
+    incarnation,
+    held: state.hostPlaybackSession?.phase !== "playing" && shouldHoldCurrentItemForTransition(),
+    resume: previous ? state.hostPlaybackSession?.logicalPlayIntent ?? previous.resume : state.localShouldBePlaying,
+  };
+  const generation = state.data?.playback_generation;
+  clearLocalAdvanceDelay({ hideOverlay });
+  state.pendingSongTransitionOverlayData = null;
+  state.pendingSongTransitionGeneration = 0;
+  request.transitionGeneration = nextItemId ? registerManualTransitionHold(nextItemId) : 0;
+  request.token = state.localAdvanceDelayToken;
+  state.localAdvanceRequest = request;
+  state.localAdvanceInFlight = true;
+
+  request.releaseOwnedLocalAdvance = () => {
+    // A poll can already have started the chosen song's own countdown.
+    if (state.localAdvanceRequest !== request || state.localAdvanceDelayToken !== request.token
+      || state.pendingSongTransitionOverlayData || state.pendingSongTransitionGeneration
+      || state.manualTransitionHoldGeneration !== request.transitionGeneration) return;
+    clearLocalAdvanceDelay({ resetInFlight: true });
+    if (request.held) {
+      maybeShowSongTransitionOverlay(null, state.data, { force: true });
+      // On replacement the new player will take the wait when it mounts.
+      if (!request.replaced) flushPendingSongTransitionOverlay();
+    } else if (state.data?.playback_generation === generation
+      && (!session || isCurrentHostPlaybackSession(session, session.video, session.audio))) {
+      state.localShouldBePlaying = request.resume;
+      syncMountedLocalPlayer(true);
+    }
+  };
+  return request;
+}
+
+function finishLocalAdvance(request) {
+  if (state.localAdvanceRequest !== request) return;
+  state.localAdvanceRequest = null;
+  if (!shouldHoldCurrentItemForTransition()) state.localAdvanceInFlight = false;
+  const command = state.data?.player_control_command;
+  if (command?.action === "next-track" && command.seq > state.lastAppliedPlayerControlSeq) {
+    applyRemotePlayerControl(command, state.data.current_item, frontendPlaybackMode(state.data.playback_mode));
+  }
+  if (typeof renderPresentationHostSurface === "function") renderPresentationHostSurface();
 }
 
 function isLocalAdvanceHoldingItem(itemId) {
@@ -19474,11 +19542,7 @@ function reconcileHostPlaybackSession(currentItem) {
   const preserveAdvanceDelayOverlay = Boolean(
     hasPendingSongTransitionOverlayForItem(currentItem)
     || hasLocalAdvanceDelayOverlay()
-    || (
-      state.localAdvanceInFlight
-      && state.manualTransitionHoldGeneration > 0
-      && state.manualTransitionHoldItemId
-    )
+    || state.localAdvanceInFlight
   );
   // Engine handoff already retired the old renderer. Rebind its countdown
   // to the new session before the old timer's identity guard can discard it.
@@ -20149,6 +20213,8 @@ function runRemotePlayerControl(command, currentItem, playbackMode) {
     && (!commandItemId || commandItemId === currentItem.id)
   ) {
     if (action === "next-track") {
+      // Leave it at the head. The pending request will check the command again.
+      if (state.localAdvanceRequest) return;
       requestNextTrack(expectedPlaybackGeneration, command.expected_queue_version ?? null).catch(() => {});
     } else {
       const playbackSession = state.hostPlaybackSession;
@@ -23686,7 +23752,6 @@ async function advanceLocalPlayerNow({
   expectedQueueVersion = null,
   ended = false,
   manual = false,
-  heldBefore = false,
 } = {}) {
   if (
     session
@@ -23697,7 +23762,7 @@ async function advanceLocalPlayerNow({
   if (state.localAdvanceInFlight && !(manual && canSkipHeldSong())) {
     return false;
   }
-  const expectedPlaybackGeneration = issuedPlaybackGeneration
+  let expectedPlaybackGeneration = issuedPlaybackGeneration
     ?? session?.playbackGeneration
     ?? state.data?.playback_generation;
   if (
@@ -23709,64 +23774,37 @@ async function advanceLocalPlayerNow({
   ) {
     return false;
   }
-  const pressedProgram = state.data?.playback_program;
-  const wasHeld = heldBefore || shouldHoldCurrentItemForTransition();
-  const shouldResumeOnFailure = state.localShouldBePlaying;
+  const beforeFirstPlay = !session?.readyCommitted;
   const nextItemId = String(queuedNextItem()?.id || "");
   const delaySeconds = manualTransitionOverlaySeconds(state.data);
-  clearLocalAdvanceDelay({ hideOverlay: !showTransition });
-  state.pendingSongTransitionOverlayData = null;
-  state.pendingSongTransitionGeneration = 0;
-  const transitionGeneration = (
-    showTransition && delaySeconds > 0 && nextItemId
-      ? registerManualTransitionHold(nextItemId)
-      : 0
+  const request = beginLocalAdvance(
+    showTransition && delaySeconds > 0 ? nextItemId : "", { hideOverlay: !showTransition, session },
   );
-  const localAdvanceOwnershipToken = state.localAdvanceDelayToken;
-  const releaseOwnedLocalAdvance = () => {
-    const ownsLocalAdvance = Boolean(
-      state.localAdvanceDelayToken === localAdvanceOwnershipToken
-      && !state.pendingSongTransitionOverlayData
-      && state.pendingSongTransitionGeneration === 0
-      && (
-        transitionGeneration > 0
-          ? transitionGeneration === state.manualTransitionHoldGeneration
-          : state.manualTransitionHoldGeneration === 0
-      )
-    );
-    if (!ownsLocalAdvance) {
-      return false;
-    }
-    clearLocalAdvanceDelay({ resetInFlight: true });
-    if (
-      state.data?.playback_generation === expectedPlaybackGeneration
-      && (
-        !session
-        || isCurrentHostPlaybackSession(session, session.video, session.audio)
-      )
-    ) {
-      state.localShouldBePlaying = shouldResumeOnFailure || wasHeld;
-      if (wasHeld) {
-        // The song stays, so it waits again as it did before the press.
-        maybeShowSongTransitionOverlay(null, state.data, { force: true });
-        flushPendingSongTransitionOverlay();
-      }
-      syncMountedLocalPlayer(true);
-    }
-    return true;
-  };
-  state.localAdvanceInFlight = true;
-  state.localAdvanceRequestGeneration = expectedPlaybackGeneration;
+  const { transitionGeneration, releaseOwnedLocalAdvance } = request;
   try {
     const previousData = state.data;
-    const outcome = await apiPostExactStateCommand("/api/player/next", {
-      playback_generation: expectedPlaybackGeneration,
-      // EOS binds the completed program, not a user-chosen waiting order.
-      // Explicit manual/Remote Next passes its captured token through this path.
-      expected_queue_version: expectedQueueVersion,
-      // A lost receiver holds back what a person presses, not the end of the song.
-      ...(ended ? { ended } : {}),
-    });
+    let outcome;
+    // Opening the page and finishing the download can each change the generation once.
+    for (let retries = 0; ; retries += 1) {
+      try {
+        outcome = await apiPostExactStateCommand("/api/player/next", {
+          playback_generation: expectedPlaybackGeneration,
+          // Only an explicit Next binds the waiting order, also on a retry.
+          expected_queue_version: expectedQueueVersion,
+          // A lost receiver holds back what a person presses, not the end of the song.
+          ...(ended ? { ended } : {}),
+        });
+        break;
+      } catch (error) {
+        if (!manual || error.code !== "playback_generation_mismatch") throw error;
+        if (state.localAdvanceRequest === request) await fetchState().catch(() => {});
+        if (request.replaced) throw error;
+        if (state.localAdvanceRequest !== request || state.localAdvanceDelayToken !== request.token) return false;
+        if (retries >= 2 || state.data.playback_generation <= expectedPlaybackGeneration
+          || !(request.held || beforeFirstPlay)) throw error;
+        expectedPlaybackGeneration = state.data.playback_generation;
+      }
+    }
     if (!outcome.commandApplied) {
       releaseOwnedLocalAdvance();
       return false;
@@ -23798,29 +23836,11 @@ async function advanceLocalPlayerNow({
     render();
     return true;
   } catch (error) {
-    if (manual && error.code === "playback_generation_mismatch") {
-      await fetchState().catch(() => {});
-      const sameSong = state.data?.current_item?.item_incarnation_id === pressedProgram?.item_incarnation_id;
-      const waited = wasHeld || pressedProgram?.artifact_set_id === null;
-      if (state.data?.playback_generation !== expectedPlaybackGeneration && (!sameSong || waited)) {
-        releaseOwnedLocalAdvance();
-        // Someone else's change of song has answered the press already. But a song
-        // that still waited gets a new generation when its media becomes ready or a
-        // page opens, and the press still means this song.
-        return sameSong ? await advanceLocalPlayerNow({ showTransition, expectedQueueVersion, manual, heldBefore: wasHeld }) : false;
-      }
-    }
     releaseOwnedLocalAdvance();
     if (!window.BilikaraCastRecovery?.offer(error)) setAppMessage(error.message, true);
     return false;
   } finally {
-    // A press on the song that followed may already have its own request.
-    if (state.localAdvanceRequestGeneration === expectedPlaybackGeneration) {
-      state.localAdvanceRequestGeneration = 0;
-      if (!shouldHoldCurrentItemForTransition(state.data?.current_item)) {
-        state.localAdvanceInFlight = false;
-      }
-    }
+    finishLocalAdvance(request);
   }
 }
 
@@ -23846,8 +23866,8 @@ async function requestNextTrack(expectedPlaybackGeneration = null, expectedQueue
   ) {
     return false;
   }
-  // The second tap of a double tap was meant for the song that has just left.
-  if (performance.now() - Number(state.currentSongChangedAt ?? -Infinity) < 600) return false;
+  // A Remote has already counted its own taps, even if this poll first showed us the song.
+  if (!state.applyingPlayerControlSeq && performance.now() - Number(state.currentSongChangedAt ?? -Infinity) < 600) return false;
   const session = state.hostPlaybackSession;
   const capturedSession = isCurrentHostPlaybackSession(
     session,
@@ -24374,18 +24394,9 @@ async function handlePlaylistAction(button) {
   button.disabled = true;
   button.setAttribute("aria-busy", "true");
 
-  const shouldResumeOnFailure = state.localShouldBePlaying;
-  const heldSong = shouldHoldCurrentItemForTransition()
-    ? state.data?.current_item?.item_incarnation_id
+  const advance = action === "play-now" && manualTransitionOverlaySeconds(state.data) > 0
+    ? beginLocalAdvance(itemId)
     : null;
-  let transitionGeneration = 0;
-  if (action === "play-now" && manualTransitionOverlaySeconds(state.data) > 0) {
-    clearLocalAdvanceDelay();
-    state.pendingSongTransitionOverlayData = null;
-    state.pendingSongTransitionGeneration = 0;
-    transitionGeneration = registerManualTransitionHold(itemId);
-    state.localAdvanceInFlight = true;
-  }
   try {
     const previousData = state.data;
     const outcome = action === "retry-cache"
@@ -24403,10 +24414,10 @@ async function handlePlaylistAction(button) {
     if (!outcome.snapshotAccepted) {
       return;
     }
-    if (action === "play-now") {
+    if (advance) {
       maybeShowSongTransitionOverlay(previousData, state.data, {
         force: true,
-        generation: transitionGeneration,
+        generation: advance.transitionGeneration,
       });
     }
     if (action === "play-now" || action === "move-next") {
@@ -24414,26 +24425,12 @@ async function handlePlaylistAction(button) {
     }
     render();
   } catch (error) {
-    if (
-      transitionGeneration
-      && transitionGeneration === state.manualTransitionHoldGeneration
-    ) {
-      clearLocalAdvanceDelay({ resetInFlight: true });
-      state.localShouldBePlaying = shouldResumeOnFailure;
-      if (heldSong && state.data?.current_item?.item_incarnation_id === heldSong) {
-        // The song stays, so it waits again as it did before the press.
-        maybeShowSongTransitionOverlay(null, state.data, { force: true });
-        flushPendingSongTransitionOverlay();
-      }
-      syncMountedLocalPlayer(true);
-    }
+    advance?.releaseOwnedLocalAdvance();
     setAppMessage(error.message, true);
   } finally {
     button.disabled = originallyDisabled;
     button.removeAttribute("aria-busy");
-    if (!shouldHoldCurrentItemForTransition(state.data?.current_item)) {
-      state.localAdvanceInFlight = false;
-    }
+    if (advance) finishLocalAdvance(advance);
   }
 }
 
