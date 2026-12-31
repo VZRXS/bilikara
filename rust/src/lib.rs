@@ -34,6 +34,7 @@ mod preferred_audio_source_binding;
 mod quality_policy;
 pub mod refused_content;
 mod release_selection;
+pub mod segment_recovery;
 mod title_cleanup;
 mod tool_download_candidate_planning;
 mod tool_prepare_policy;

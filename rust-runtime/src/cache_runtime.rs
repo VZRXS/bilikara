@@ -9,7 +9,7 @@ use crate::app_state::{
 use crate::bilibili_service::{BilibiliDashRequest, BilibiliStream, fetch_dash_playurl};
 use crate::http_downloader::{
     DownloadCandidate, DownloadError, DownloadErrorKind, DownloadRequest, HttpHeader,
-    download_to_path, download_to_path_cancellable,
+    download_cache, download_to_path,
 };
 use crate::media_backend::{
     ExpectedMediaKind, MediaNormalizeRequest, MediaProbe, cached_audio_requires_refresh,
@@ -2152,18 +2152,19 @@ fn run_download_track(
                 emit_track_progress(shared, job, track, "downloading", attempt, bytes);
             })
         } else {
-            let request = match download_request(&job.spec, &stream, raw_path.clone()) {
-                Ok(request) => request,
-                Err(error) => {
-                    let _ = fs::remove_dir_all(&attempt_dir);
-                    return Err(error);
-                }
-            };
+            let (request, groups) =
+                match native_download_request(&job.spec, &stream, track.kind, raw_path.clone()) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        let _ = fs::remove_dir_all(&attempt_dir);
+                        return Err(error);
+                    }
+                };
             // Downloader callbacks also poll cancellation while a socket is idle.
             // Only forward transfer activity or an explicit retry to AppState.
             let mut last_bytes = (0, 0);
             let mut phase = "downloading";
-            download_to_path_cancellable(&request, cancel, shared.transfer(job), |progress, retry| {
+            download_cache(&request, &groups, cancel, shared.transfer(job), |progress, retry| {
                 let bytes = (progress.downloaded_bytes, progress.total_bytes.unwrap_or(0));
                 if let Some(reason) = retry {
                     append_log(&job.spec.log_file, &format!("{}: {reason}", track.label));
@@ -2669,6 +2670,47 @@ fn select_audio(
         .ok_or_else(|| CacheRuntimeError::new("selection", "invalid selected audio stream"))
 }
 
+fn native_download_request(
+    job: &CacheJobSpec,
+    stream: &BilibiliStream,
+    kind: ExpectedMediaKind,
+    destination: PathBuf,
+) -> Result<(DownloadRequest, Vec<usize>), CacheRuntimeError> {
+    use bilikara_rust::{
+        MediaDownloadPlanMode, MediaDownloadPlanRequest, MediaStreamKind, MediaStreamUrlInput,
+        plan_media_download_candidates,
+    };
+
+    if !job.media_source.is_bilibili() {
+        return download_request(job, stream, destination).map(|request| (request, Vec::new()));
+    }
+    // Selection already narrowed this track to one representation. Keep
+    // stream identity alongside the URLs, never infer it from a CDN or size.
+    let plan = plan_media_download_candidates(&MediaDownloadPlanRequest {
+        mode: MediaDownloadPlanMode::DashStreams,
+        stream_kind: if kind == ExpectedMediaKind::Video {
+            MediaStreamKind::Video
+        } else {
+            MediaStreamKind::Audio
+        },
+        streams: vec![MediaStreamUrlInput {
+            original_index: 0,
+            primary_url: stream.url.clone(),
+            backup_urls: stream.backup_urls.clone(),
+        }],
+    })
+    .map_err(|_| CacheRuntimeError::new("selection", "invalid media download plan"))?;
+    let mut urls = Vec::new();
+    let mut groups = Vec::new();
+    for candidate in plan.candidates {
+        if !urls.contains(&candidate.url) {
+            urls.push(candidate.url);
+            groups.push(candidate.stream_index);
+        }
+    }
+    Ok((request_for_urls(job, urls, destination)?, groups))
+}
+
 fn download_request(
     job: &CacheJobSpec,
     stream: &BilibiliStream,
@@ -2684,6 +2726,14 @@ fn download_request(
             urls.push(value.to_owned());
         }
     }
+    request_for_urls(job, urls, destination)
+}
+
+fn request_for_urls(
+    job: &CacheJobSpec,
+    urls: Vec<String>,
+    destination: PathBuf,
+) -> Result<DownloadRequest, CacheRuntimeError> {
     if urls.is_empty() {
         return Err(CacheRuntimeError::new(
             "selection",
@@ -5749,8 +5799,14 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
             bandwidth: Some(1_000_000),
             order: None,
         };
-        let request = download_request(&guest_job, &stream, root.join("guest.m4s"))
-            .expect("guest download request");
+        let (request, groups) = native_download_request(
+            &guest_job,
+            &stream,
+            ExpectedMediaKind::Video,
+            root.join("guest.m4s"),
+        )
+        .expect("guest download request");
+        assert_eq!(groups, [0, 0]);
         assert_eq!(request.candidates.len(), 2);
         assert!(request.candidates.iter().all(|candidate| {
             candidate

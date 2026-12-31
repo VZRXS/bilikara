@@ -19,6 +19,8 @@ pub(crate) struct Gate {
     busy: std::sync::atomic::AtomicBool,
     tracked: std::sync::atomic::AtomicBool,
     disabled: std::sync::atomic::AtomicBool,
+    #[cfg(all(test, feature = "native-host"))]
+    pub(crate) peak_slots: std::sync::atomic::AtomicUsize,
     state: Mutex<Bucket>,
     wake: Condvar,
 }
@@ -302,6 +304,17 @@ impl Track {
         self.waits.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// A hint for replacing a slow range. Admission still goes through request().
+    pub fn single_slot(&self) -> bool {
+        let gate = &self.gate;
+        let state = gate.lock();
+        let (unlimited, urgent) = state.admission(
+            (gate.authorized() == self.token).then_some(self.token),
+            Instant::now(),
+        );
+        gate.pacing_enabled() && !unlimited && !urgent && state.policy.slots() == 1
+    }
+
     pub fn local_wait(&self, now: Instant) -> Duration {
         self.waits().total(now)
     }
@@ -353,6 +366,10 @@ impl Track {
                                 && s.block_until.is_none_or(|until| now >= until)) =>
                     {
                         s.slots += 1;
+                        #[cfg(all(test, feature = "native-host"))]
+                        self.gate
+                            .peak_slots
+                            .fetch_max(s.slots, std::sync::atomic::Ordering::Relaxed);
                         s.tracks.get_mut(&self.token).expect("live track").slots += 1;
                         break Ok(0);
                     }

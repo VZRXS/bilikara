@@ -13,14 +13,15 @@ use std::io;
 pub(super) struct Client<'a> {
     #[cfg(feature = "native-host")]
     cache_transfer: bool,
-    pacing: Option<Arc<crate::download_pacing::Track>>,
+    pub(super) pacing: Option<Arc<crate::download_pacing::Track>>,
+    pub(super) clock: Option<Arc<recovery::Clock>>,
     http: reqwest::Client,
     runtime: Arc<tokio::runtime::Runtime>,
     cancel: &'a CancelCheck<'a>,
     stopped: Option<Arc<AtomicBool>>,
     /// Goes on with a piece whose connection broke.
     pub(super) patient: bool,
-    idle_timeout: Option<Duration>,
+    pub(super) idle_timeout: Option<Duration>,
     // Native cache's 30-minute budget covers one track attempt, including
     // all candidates, mirror variants, ranges and their retry backoff.
     // Only time blocked by the shared pacing gate is excluded.
@@ -74,6 +75,7 @@ impl<'a> Client<'a> {
             runtime: Arc::new(runtime),
             cancel,
             stopped: None,
+            clock: None,
             idle_timeout,
             deadline: idle_timeout
                 .map(|_| Instant::now() + Duration::from_millis(request.request_timeout_ms)),
@@ -163,18 +165,26 @@ impl<'a> Client<'a> {
         }
     }
 
+    fn paced<T>(&self, operation: impl FnOnce() -> T) -> T {
+        if let Some(clock) = &self.clock {
+            clock.during_wait(operation)
+        } else {
+            operation()
+        }
+    }
+
     pub(super) fn get(&self, url: &str, headers: HeaderMap) -> io::Result<Response<'a>> {
         let slot = self
             .pacing
             .as_ref()
-            .map(|t| t.request(false, || self.admit()))
+            .map(|t| self.paced(|| t.request(false, || self.admit())))
             .transpose()?;
         let last_data = Instant::now();
         let response = self.wait(last_data, || self.http.get(url).headers(headers).send())?;
         Ok(Response {
             client: self.clone(),
-            _slot: slot,
             response,
+            _slot: slot,
             buffer: Vec::new(),
             offset: 0,
             last_data,
@@ -183,15 +193,25 @@ impl<'a> Client<'a> {
 }
 
 pub(super) struct Response<'a> {
-    _slot: Option<crate::download_pacing::Slot>,
     client: Client<'a>,
     response: reqwest::Response,
+    _slot: Option<crate::download_pacing::Slot>,
     buffer: Vec<u8>,
     offset: usize,
     last_data: Instant,
 }
 
 impl Response<'_> {
+    // After the first bytes, resume the normal idle limit. The bounded
+    // writer queue can stall even when the socket has more data ready.
+    pub(super) fn deliver<T>(&mut self, idle: Option<Duration>, send: impl FnOnce() -> T) -> T {
+        self.client.idle_timeout = idle;
+        let began = Instant::now();
+        let result = self.client.paced(send);
+        self.last_data += began.elapsed();
+        result
+    }
+
     pub(super) fn status(&self) -> StatusCode {
         self.response.status()
     }
@@ -216,7 +236,9 @@ impl Read for Response<'_> {
         }
         let (limit, revision) = if let Some(track) = &self.client.pacing {
             let began = Instant::now();
-            let budget = track.read_budget(output.len(), || self.client.admit())?;
+            let budget = self
+                .client
+                .paced(|| track.read_budget(output.len(), || self.client.admit()))?;
             // Local backpressure is not CDN silence. Preserve any previous
             // network idle time, cancellation checks and the active deadline.
             self.last_data += began.elapsed();

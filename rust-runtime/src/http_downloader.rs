@@ -3,6 +3,9 @@
 // Copied, translated or ported code keeps this notice and NOTICE.
 
 use reqwest::StatusCode;
+mod recovery;
+#[cfg(test)]
+mod recovery_tests;
 mod transport;
 use reqwest::header::{ACCEPT_ENCODING, CONTENT_RANGE, HeaderMap, HeaderName, HeaderValue, RANGE};
 use serde::{Deserialize, Serialize};
@@ -218,8 +221,22 @@ where
     )
 }
 
+#[cfg(test)]
 pub(crate) fn download_to_path_cancellable<F>(
     request: &DownloadRequest,
+    cancel: &AtomicBool,
+    pacing: Option<Arc<crate::download_pacing::Track>>,
+    continue_download: F,
+) -> Result<DownloadResult, DownloadError>
+where
+    F: FnMut(DownloadProgress, Option<&str>) -> bool,
+{
+    download_cache(request, &[], cancel, pacing, continue_download)
+}
+
+pub(crate) fn download_cache<F>(
+    request: &DownloadRequest,
+    groups: &[usize],
     cancel: &AtomicBool,
     pacing: Option<Arc<crate::download_pacing::Track>>,
     mut continue_download: F,
@@ -227,8 +244,9 @@ pub(crate) fn download_to_path_cancellable<F>(
 where
     F: FnMut(DownloadProgress, Option<&str>) -> bool,
 {
-    download_with_redirects(
+    download_grouped(
         request,
+        groups,
         TransferPurpose::Cache(pacing),
         media_redirects(),
         &|| cancel.load(Ordering::Acquire),
@@ -520,6 +538,26 @@ fn download_with_redirects(
     idle_timeout: Option<Duration>,
     continue_download: &mut TransferCallback<'_>,
 ) -> Result<DownloadResult, DownloadError> {
+    download_grouped(
+        request,
+        &[],
+        purpose,
+        redirects,
+        cancelled,
+        idle_timeout,
+        continue_download,
+    )
+}
+
+fn download_grouped(
+    request: &DownloadRequest,
+    groups: &[usize],
+    purpose: TransferPurpose,
+    redirects: reqwest::redirect::Policy,
+    cancelled: &CancelCheck<'_>,
+    idle_timeout: Option<Duration>,
+    continue_download: &mut TransferCallback<'_>,
+) -> Result<DownloadResult, DownloadError> {
     validate_request(request)?;
     if request.destination.exists() {
         return Err(DownloadError::new(
@@ -534,9 +572,22 @@ fn download_with_redirects(
     };
     let client = Client::new(request, redirects, cancelled, idle_timeout, purpose)?;
 
+    if !groups.is_empty() && groups.len() != request.candidates.len() {
+        return Err(DownloadError::new(
+            DownloadErrorKind::InvalidRequest,
+            "invalid stream groups",
+        ));
+    }
+    let mut exhausted = std::collections::HashSet::new();
     let mut last_error =
         DownloadError::new(DownloadErrorKind::Network, "all download candidates failed");
-    for (candidate_index, candidate) in request.candidates.iter().enumerate() {
+    'candidates: for (candidate_index, candidate) in request.candidates.iter().enumerate() {
+        if groups
+            .get(candidate_index)
+            .is_some_and(|g| exhausted.contains(g))
+        {
+            continue;
+        }
         let headers = candidate_headers(candidate).map_err(|error| {
             DownloadError::new(DownloadErrorKind::InvalidRequest, error)
                 .for_candidate(candidate_index)
@@ -583,6 +634,12 @@ fn download_with_redirects(
                     .for_candidate(candidate_index));
                 }
 
+                let mut group = groups.get(candidate_index).map(|&id| recovery::Group {
+                    request,
+                    groups,
+                    id,
+                    started: false,
+                });
                 let outcome = download_candidate(
                     &client,
                     &url,
@@ -592,6 +649,7 @@ fn download_with_redirects(
                     attempt,
                     host_rewritten,
                     maximum_bytes,
+                    group.as_mut(),
                     continue_download,
                 );
                 if cancelled() {
@@ -619,6 +677,10 @@ fn download_with_redirects(
                         return Err(error);
                     }
                     Err(error) => last_error = error,
+                }
+                if let Some(group) = group.filter(|g| g.started) {
+                    exhausted.insert(group.id);
+                    continue 'candidates;
                 }
             }
         }
@@ -724,6 +786,7 @@ fn download_candidate(
     attempt: u32,
     host_rewritten: bool,
     maximum_bytes: Option<u64>,
+    group: Option<&mut recovery::Group<'_>>,
     continue_download: &mut TransferCallback<'_>,
 ) -> Result<DownloadResult, DownloadError> {
     let started = std::time::Instant::now();
@@ -774,6 +837,7 @@ fn download_candidate(
             attempt,
             host_rewritten,
             shape,
+            group,
             continue_download,
         ) {
             Err(MultipartError::RangeUnsupported) => {
@@ -1023,6 +1087,7 @@ fn stream_multipart(
     attempt: u32,
     host_rewritten: bool,
     (segment_bytes, max_workers): (u64, usize),
+    group: Option<&mut recovery::Group<'_>>,
     continue_download: &mut TransferCallback<'_>,
 ) -> Result<DownloadResult, MultipartError> {
     let output = create_temp_file(temp_path, candidate_index).map_err(MultipartError::Download)?;
@@ -1046,6 +1111,83 @@ fn stream_multipart(
         })
         .collect();
     let worker_count = segments.len().clamp(1, max_workers);
+    let segment_count = segments.len();
+    let downloaded_bytes = if let Some(group) = group {
+        group.started = true;
+        let sources = group.sources(candidate_index, host_rewritten)?;
+        recovery::run(
+            client,
+            &sources,
+            &segments,
+            worker_count,
+            content_length,
+            temp_path,
+            continue_download,
+        )?
+    } else {
+        ordinary_ranges(
+            client,
+            url,
+            headers,
+            temp_path,
+            candidate_index,
+            host_rewritten,
+            segments,
+            worker_count,
+            content_length,
+            continue_download,
+        )?
+    };
+    if downloaded_bytes != content_length {
+        return Err(MultipartError::Download(
+            DownloadError::new(
+                DownloadErrorKind::LengthMismatch,
+                "multipart response length did not match Content-Length",
+            )
+            .for_candidate(candidate_index),
+        ));
+    }
+    if !continue_download(
+        DownloadProgress {
+            downloaded_bytes,
+            total_bytes: Some(content_length),
+        },
+        None,
+    ) {
+        return Err(MultipartError::Download(
+            DownloadError::new(DownloadErrorKind::Cancelled, "download cancelled")
+                .for_candidate(candidate_index),
+        ));
+    }
+
+    publish_download(
+        output,
+        temp_path,
+        destination,
+        downloaded_bytes,
+        Some(content_length),
+        candidate_index,
+        attempt,
+        segment_count,
+        worker_count,
+        host_rewritten,
+    )
+    .map_err(MultipartError::Download)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ordinary_ranges(
+    client: &Client,
+    url: &str,
+    headers: HeaderMap,
+    temp_path: &Path,
+    candidate_index: usize,
+    host_rewritten: bool,
+    segments: Vec<(u64, u64)>,
+    worker_count: usize,
+    content_length: u64,
+    continue_download: &mut TransferCallback<'_>,
+) -> Result<u64, MultipartError> {
     let segments = Arc::new(segments);
     let next_segment = Arc::new(AtomicUsize::new(0));
     let stopped = Arc::new(AtomicBool::new(false));
@@ -1155,62 +1297,23 @@ fn stream_multipart(
     if let Some(error) = first_error {
         return Err(error);
     }
-    let downloaded_bytes = downloaded_bytes.load(Ordering::Relaxed);
-    if downloaded_bytes != content_length {
-        return Err(MultipartError::Download(
-            DownloadError::new(
-                DownloadErrorKind::LengthMismatch,
-                "multipart response length did not match Content-Length",
-            )
-            .for_candidate(candidate_index),
-        ));
-    }
-    if !continue_download(
-        DownloadProgress {
-            downloaded_bytes,
-            total_bytes: Some(content_length),
-        },
-        None,
-    ) {
-        return Err(MultipartError::Download(
-            DownloadError::new(DownloadErrorKind::Cancelled, "download cancelled")
-                .for_candidate(candidate_index),
-        ));
-    }
-
-    publish_download(
-        output,
-        temp_path,
-        destination,
-        downloaded_bytes,
-        Some(content_length),
-        candidate_index,
-        attempt,
-        segments.len(),
-        worker_count,
-        host_rewritten,
-    )
-    .map_err(MultipartError::Download)
+    Ok(downloaded_bytes.load(Ordering::Relaxed))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn download_segment(
-    client: &Client,
+fn range_response<'a>(
+    client: &Client<'a>,
     url: &str,
     mut headers: HeaderMap,
-    temp_path: &Path,
-    next_byte: &mut u64,
+    start: u64,
     end: u64,
     total: u64,
     candidate_index: usize,
-    downloaded_bytes: &AtomicU64,
-) -> Result<(), MultipartError> {
-    let start = *next_byte;
+) -> Result<Response<'a>, MultipartError> {
     headers.insert(
         RANGE,
         HeaderValue::from_str(&format!("bytes={start}-{end}")).expect("numeric range header"),
     );
-    let mut response = client.get(url, headers).map_err(|error| {
+    let response = client.get(url, headers).map_err(|error| {
         if error.kind() == std::io::ErrorKind::TimedOut {
             return MultipartError::Idle;
         }
@@ -1261,6 +1364,24 @@ fn download_segment(
             .for_candidate(candidate_index),
         ));
     }
+    Ok(response)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn download_segment(
+    client: &Client,
+    url: &str,
+    headers: HeaderMap,
+    temp_path: &Path,
+    next_byte: &mut u64,
+    end: u64,
+    total: u64,
+    candidate_index: usize,
+    downloaded_bytes: &AtomicU64,
+) -> Result<(), MultipartError> {
+    let start = *next_byte;
+    let mut response = range_response(client, url, headers, start, end, total, candidate_index)?;
+    let expected_length = end - start + 1;
     let mut output = OpenOptions::new()
         .write(true)
         .open(temp_path)
@@ -1436,7 +1557,7 @@ mod tests {
     const TEST_MULTIPART_BYTES: usize = 20 * 1024 * 1024 * 2 + 17;
     const IDLE_FIXTURE_BYTES: usize = MULTIPART_SEGMENT_BYTES as usize + 17;
 
-    fn test_dir(label: &str) -> PathBuf {
+    pub(super) fn test_dir(label: &str) -> PathBuf {
         let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target")
@@ -1470,7 +1591,10 @@ mod tests {
         (format!("http://{address}"), requests, handle)
     }
 
-    fn request(destination: PathBuf, candidates: Vec<DownloadCandidate>) -> DownloadRequest {
+    pub(super) fn request(
+        destination: PathBuf,
+        candidates: Vec<DownloadCandidate>,
+    ) -> DownloadRequest {
         DownloadRequest {
             schema_version: 1,
             candidates,
@@ -1481,7 +1605,7 @@ mod tests {
         }
     }
 
-    fn candidate(url: String) -> DownloadCandidate {
+    pub(super) fn candidate(url: String) -> DownloadCandidate {
         DownloadCandidate {
             url,
             headers: Vec::new(),
