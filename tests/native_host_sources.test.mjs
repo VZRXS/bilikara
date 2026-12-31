@@ -332,9 +332,14 @@ test('catalog Gacha rejects truncated snapshots from either provider before publ
     assert.equal(accepted.source, 'worker');
     assert.equal(accepted.pending_shrinks, undefined);
     assert.equal(accepted.failures, 0);
-    const events = (await host.api('/api/diagnostics/native')).events;
-    assert.ok(events.some(e => e.reason === 'shrink_accepted_after_confirm' && e.kind === 'worker'
-      && e.message === '5 → 2' && e.consecutive === 3 && e.first_rejected <= accepted.validated - 48 * 3600));
+    // The Host saves the receipt before it logs the confirmed shrink.
+    const reported = e => e.reason === 'shrink_accepted_after_confirm' && e.kind === 'worker'
+      && e.message === '5 → 2' && e.consecutive === 3 && e.first_rejected <= accepted.validated - 48 * 3600;
+    const events = await waitFor(async () => {
+      const events = (await host.api('/api/diagnostics/native')).events;
+      return events.some(reported) && events;
+    }, 'worker shrink_accepted_after_confirm (5 → 2, third observation after 48 hours) was not reported');
+    assert.ok(events.some(reported));
     await waitFor(async () => {
       const song = await host.api('/api/gatcha/candidate');
       return song.catalog_source === 'worker' && !song.catalog_stale && song.catalog_reason === 'shrink_accepted_after_confirm';
