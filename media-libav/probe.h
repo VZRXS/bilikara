@@ -485,6 +485,69 @@ BM_EXPORT void bm_local_pcm_close_v1(void *handle);
 BM_EXPORT uint32_t bm_ear_info_v1(uint32_t size, BmEarInfo *info);
 BM_EXPORT uint32_t bm_ear_audio_v1(const BmEarRequest *, BmEarResult *);
 
+/* Local files only. No paths, AV objects or ownership transfer. The host
+ * bounds positional I/O to one read-only input slice and fresh scratch files.
+ * Callbacks return byte counts (negative on error) and never unwind. */
+/* Per-output status only. Discard the copy and retry this AAC stream once
+ * with action 3. Never publish the failed attempt. No layout change. */
+#define BM_VIDEO_RETRY_AAC 12u
+typedef int32_t (*BmVideoRead)(void *, int64_t, uint8_t *, uint32_t);
+typedef struct {
+    void *opaque;
+    BmVideoRead read_at;
+    int32_t (*cancelled)(void *);
+    void (*packet)(void *);
+    int64_t length;
+    uint32_t measure; /* bit per selected stream, zero for ordinary discovery */
+} BmVideoInput;
+typedef struct {
+    uint32_t is_default, attached_picture;
+    int32_t rotation_deg;
+    BmText title, language, pixel_format;
+} BmVideoTags;
+typedef struct {
+    int64_t source_start_us; /* first presentation, excluding decoder preroll */
+    uint32_t skip_samples, silence_samples;
+    uint32_t status; /* optional audio failure, never trusted as a start */
+} BmVideoStart;
+typedef struct {
+    BmResult metadata;
+    BmVideoTags tags[BM_STREAMS];
+    BmVideoStart starts[BM_STREAMS];
+} BmVideoMetadata;
+typedef struct {
+    void *opaque;
+    BmVideoRead read_at; /* only this output, for faststart and verification */
+    int32_t (*write_at)(void *, int64_t, const uint8_t *, uint32_t);
+    /* Faststart may seek beyond EOF. Check quota before moving, then
+     * recheck and zero-fill the gap on actual write. Zero means allowed. */
+    int32_t (*check_extent)(void *, int64_t);
+    uint32_t index, action; /* 1 video copy, 2 audio copy, 3 encode AAC */
+    BmText codec; /* check the selected input still matches discovery */
+    BmVideoStart start;
+    int64_t lead_us; /* hold the first picture or prepend silence */
+} BmVideoOutput;
+typedef struct {
+    uint64_t packets, payload_bytes;
+    int64_t start_us;
+    int64_t first_frame_duration_us; /* measured in output, zero for audio */
+    int64_t max_frame_duration_us;
+    uint32_t status; /* failed audio outputs must be discarded */
+} BmVideoSummary;
+typedef struct {
+    uint8_t *rgb; /* tightly packed RGB24, caller owns 320 * 320 * 3 bytes */
+    uint32_t capacity, width, height; /* zero dimensions mean no frame */
+    int64_t pts_us, end_us;
+} BmVideoFrame;
+typedef struct {
+    uint32_t schema, input_size, metadata_size, output_size, summary_size, frame_size;
+} BmVideoInfo;
+BM_EXPORT uint32_t bm_video_info_v1(uint32_t size, BmVideoInfo *info);
+BM_EXPORT uint32_t bm_video_probe_v1(const BmVideoInput *, BmVideoMetadata *);
+BM_EXPORT uint32_t bm_video_split_v1(const BmVideoInput *, const BmVideoOutput *,
+                                     uint32_t count, BmVideoSummary *);
+BM_EXPORT uint32_t bm_video_frame_v1(const BmVideoInput *, uint32_t video, BmVideoFrame *);
+
 #ifdef __cplusplus
 }
 #endif

@@ -8,6 +8,7 @@ replaces a missing capability with an FFmpeg program.
 | Document | Content |
 | --- | --- |
 | [REBUILD](REBUILD.md) | Building the libraries, the companion and the mobile variants |
+| [LOCAL_VIDEO](LOCAL_VIDEO.md) | Inspecting a private input slice, staging separate MP4 tracks and taking a midpoint frame |
 | [COPY_REMUX](COPY_REMUX.md), [FLAC_NORMALIZATION](FLAC_NORMALIZATION.md) | Copying a track into MP4 or native FLAC |
 | [PACKET_SCAN](PACKET_SCAN.md) | Reading one stream to its end |
 | [CAST_MUX](CAST_MUX.md) | TS and MP4 for receivers, and the file storage of casting |

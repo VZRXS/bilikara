@@ -976,10 +976,15 @@ static uint32_t l2_transcode_open(LiveInput *in, L2Video *s, const BmL2Request *
         s->has_current = 1; s->decoder_eof = 1;
         s->origin_us = q->l1.live.start_us;
     } else {
+        /* Desktop downloaders can supply HEVC for composition. The mobile
+         * HEVC decoder is for thumbnails. The Host checks local eligibility
+         * before entering this shared network-song path. */
         status = live_open(&s->source, &q->l1.live.video, AVMEDIA_TYPE_VIDEO, AV_CODEC_ID_NONE, "mov");
         if (status) return status;
         AVStream *source = s->source.format->streams[0];
         const AVCodecParameters *par = source->codecpar;
+        if (par->codec_id != AV_CODEC_ID_H264 &&
+            (BM_MOBILE_HOST || par->codec_id != AV_CODEC_ID_HEVC)) return BM_UNSUPPORTED_CODEC;
         if (par->width <= 0 || par->height <= 0 || par->width > L2_MAX_SOURCE_WIDTH || par->height > L2_MAX_SOURCE_HEIGHT)
             return BM_UNSUPPORTED_LAYOUT;
         color = par;

@@ -86,6 +86,12 @@ fn source_kit(data: Vec<u8>) -> Result<()> {
     {
         return Err("APK rebuild source pin mismatch".into());
     }
+    crate::libav_cache::local_video_components(std::str::from_utf8(&bytes(
+        &mut zip,
+        &names,
+        "records/config_components.h",
+        1024 * 1024,
+    )?)?)?;
     let manifest: Value = serde_json::from_slice(&bytes(
         &mut zip,
         &names,
@@ -113,6 +119,13 @@ fn source_kit(data: Vec<u8>) -> Result<()> {
     }
     for name in [
         "media-libav/probe.c",
+        "media-libav/probe.h",
+        "media-libav/local_video.c",
+        "media-libav/local_video_start.c",
+        "media-libav/local_video_split.c",
+        "media-libav/local_video_audio.c",
+        "media-libav/local_video_frame.c",
+        "media-libav/LOCAL_VIDEO.md",
         "media-libav/live_ts.c",
         "media-libav/live_audio.c",
         "media-libav/stretch.cpp",

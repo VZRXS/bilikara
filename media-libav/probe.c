@@ -14,6 +14,14 @@
 #else
 #include <unistd.h>
 #endif
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+#define BM_MOBILE_HOST 1
+#else
+#define BM_MOBILE_HOST 0
+#endif
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/avutil.h>
@@ -118,6 +126,34 @@ static uint32_t media_type(enum AVMediaType t) {
     }
 }
 
+static int describe_stream(const AVStream *stream, BmStream *v) {
+    const AVCodecParameters *p = stream->codecpar;
+    v->index = stream->index;
+    v->media_type = media_type(p->codec_type);
+    if (p->codec_id != AV_CODEC_ID_NONE && !COPY(v->codec, avcodec_get_name(p->codec_id))) {
+        return 0;
+    }
+    if (stream->time_base.num > 0 && stream->time_base.den > 0) {
+        v->present |= BM_TIME_BASE;
+        v->time_base_num = stream->time_base.num; v->time_base_den = stream->time_base.den;
+        if (stream->duration != AV_NOPTS_VALUE && stream->duration >= 0) {
+            v->present |= BM_DURATION; v->duration_ticks = stream->duration;
+        }
+        if (stream->start_time != AV_NOPTS_VALUE) { v->present |= BM_START; v->start_ticks = stream->start_time; }
+    }
+    if (p->codec_type == AVMEDIA_TYPE_VIDEO) {
+        if (p->width > 0) { v->present |= BM_WIDTH; v->width_px = p->width; }
+        if (p->height > 0) { v->present |= BM_HEIGHT; v->height_px = p->height; }
+    }
+    if (p->codec_type == AVMEDIA_TYPE_AUDIO) {
+        if (p->sample_rate > 0) { v->present |= BM_RATE; v->sample_rate_hz = p->sample_rate; }
+        if (p->ch_layout.nb_channels > 0) { v->present |= BM_CHANNELS; v->channels = p->ch_layout.nb_channels; }
+    }
+    if (p->bit_rate > 0) { v->present |= BM_BIT_RATE; v->bit_rate_bps = p->bit_rate; }
+    if (p->bits_per_raw_sample > 0) { v->present |= BM_RAW_BITS; v->raw_bit_depth = p->bits_per_raw_sample; }
+    return 1;
+}
+
 static void scan_packets(AVFormatContext *s, Call *call, const BmScanRequest *q, BmScanResult *r);
 enum CopyMode { COPY_MP4, COPY_FLAC, COPY_DURL };
 static void remux_packets(AVFormatContext *s, Call *call, const BmRemuxRequest *q, BmRemuxResult *r, int flac);
@@ -213,32 +249,9 @@ static uint32_t inspect(const BmRequest *q, BmResult **out,
     if (s->bit_rate > 0) { r->present |= BM_BIT_RATE; r->bit_rate_bps = s->bit_rate; }
     r->stream_count = s->nb_streams;
     for (uint32_t j = 0; j < r->stream_count; j++) {
-        const AVStream *stream = s->streams[j];
-        const AVCodecParameters *p = stream->codecpar;
-        BmStream *v = &r->streams[j];
-        v->index = stream->index;
-        v->media_type = media_type(p->codec_type);
-        if (p->codec_id != AV_CODEC_ID_NONE && !COPY(v->codec, avcodec_get_name(p->codec_id))) {
+        if (!describe_stream(s->streams[j], &r->streams[j])) {
             fail(r, BM_BACKEND_FAILURE, "codec name exceeds bound"); goto done;
         }
-        if (stream->time_base.num > 0 && stream->time_base.den > 0) {
-            v->present |= BM_TIME_BASE;
-            v->time_base_num = stream->time_base.num; v->time_base_den = stream->time_base.den;
-            if (stream->duration != AV_NOPTS_VALUE && stream->duration >= 0) {
-                v->present |= BM_DURATION; v->duration_ticks = stream->duration;
-            }
-            if (stream->start_time != AV_NOPTS_VALUE) { v->present |= BM_START; v->start_ticks = stream->start_time; }
-        }
-        if (p->codec_type == AVMEDIA_TYPE_VIDEO) {
-            if (p->width > 0) { v->present |= BM_WIDTH; v->width_px = p->width; }
-            if (p->height > 0) { v->present |= BM_HEIGHT; v->height_px = p->height; }
-        }
-        if (p->codec_type == AVMEDIA_TYPE_AUDIO) {
-            if (p->sample_rate > 0) { v->present |= BM_RATE; v->sample_rate_hz = p->sample_rate; }
-            if (p->ch_layout.nb_channels > 0) { v->present |= BM_CHANNELS; v->channels = p->ch_layout.nb_channels; }
-        }
-        if (p->bit_rate > 0) { v->present |= BM_BIT_RATE; v->bit_rate_bps = p->bit_rate; }
-        if (p->bits_per_raw_sample > 0) { v->present |= BM_RAW_BITS; v->raw_bit_depth = p->bits_per_raw_sample; }
     }
     if (expected_config && (s->nb_streams != 1 ||
         !same_decoder_config(expected_config, s->streams[0]->codecpar))) {
@@ -392,3 +405,4 @@ void bm_scan_release_v1(BmScanResult *result) { free(result); }
 
 #include "cast_mux.c"
 #include "ear_audio.c"
+#include "local_video.c"

@@ -23,11 +23,13 @@ pub(crate) const SOURCE_KIT: &str = "bilikara-third-party-sources.zip";
 pub(crate) const FINGERPRINT: &str = "FCF986EA15E6E293A5644F10B4322F04D67658D8";
 pub(crate) const CAST_CONFIGURE: &[&str] = &[
     "--disable-everything",
-    "--enable-decoder=aac,flac,h264,eac3,ac3,mp3,opus",
+    // The HEVC parser alone does not report video_delay. Matroska B pictures
+    // need the decoder's SPS reorder depth even when copying every packet.
+    "--enable-decoder=aac,flac,h264,eac3,ac3,mp3,opus,hevc",
     "--enable-encoder=aac",
-    "--enable-demuxer=mov,flac,mpegts,flv",
+    "--enable-demuxer=mov,flac,mpegts,flv,matroska",
     "--enable-muxer=mp4,flac,mpegts,adts",
-    "--enable-parser=aac,flac,h264,eac3,ac3,mpegaudio,opus",
+    "--enable-parser=aac,flac,h264,eac3,ac3,mpegaudio,opus,hevc,av1",
     "--enable-protocol=fd,file",
     "--enable-bsf=h264_mp4toannexb,extract_extradata,aac_adtstoasc",
 ];

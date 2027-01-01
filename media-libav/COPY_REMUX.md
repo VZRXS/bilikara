@@ -1,5 +1,7 @@
 # libav MP4 copy-remux 契约
 
+本契约和 durl 的检查只约束原有操作。[本地视频](LOCAL_VIDEO.md) 使用独立接口，不能用它放宽下载文件的检查。
+
 把一条 H.264 或 AAC 轨原样重新封装成普通的 faststart MP4，不解码、不编码、不混音，也不调整音画对齐。
 C 实现在 `media-libav/remux.c`（`probe.c` 的私有实现单元），Rust 封装在 `rust-runtime/src/experimental_libav/remux.rs`。
 

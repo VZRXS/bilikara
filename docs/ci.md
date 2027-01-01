@@ -70,7 +70,7 @@ WebKit. These tests do not exercise native pickers, codecs or a real network tra
 
 Some checks stay local on purpose because they need a desktop session, sound, private source or much
 time: `test:native-launcher`, `test:native-login-window`, `test:native-gstreamer-desktop`,
-`test:native-shared`, `test:user-sync-d1`, `test:media`, `test:media-fixtures`, `test:native-relay`,
+`test:native-shared`, `test:local-video-playback`, `test:user-sync-d1`, `test:media`, `test:media-fixtures`, `test:native-relay`,
 `test:playlist-stress`, `node tests/run_cast_l2_endurance.mjs` and the [Skia painter
 tests](#skia-test-builds). Android's Gradle unit tests run in Bundle, not in CI; its instrumentation
 tests are only compiled there and run on a device.
