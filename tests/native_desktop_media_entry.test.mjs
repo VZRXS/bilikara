@@ -89,7 +89,7 @@ test('explicit required media input rejects absent, malformed and foreign librar
 
 test('native browser media caller runs once after required prefix, test oracle and installed browser; old producer is retired',()=>{
   const scripts=JSON.parse(readFileSync(path.join(root,'package.json'),'utf8')).scripts;
-  assert.equal(scripts['test:native-media'],'node --test tests/shared_workspace_icon.test.mjs tests/shared_host_layout_browser.test.mjs tests/native_desktop_media.test.mjs');
+  assert.equal(scripts['test:native-media'],'node --test tests/shared_workspace_icon.test.mjs tests/shared_host_layout_browser.test.mjs tests/native_desktop_media.test.mjs tests/native_host_local_cache.test.mjs tests/local_video_next_press_browser.test.mjs');
   assert.equal(scripts['test:native-shared'],'node tests/run_desktop_rust_host.mjs');
   assert.equal(existsSync(path.join(root,'tests/run_desktop_rust_host.py')),false);
   const workflow=desktopWorkflow;

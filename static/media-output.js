@@ -123,7 +123,7 @@
       try { await work(); clearError(); }
       catch (error) {
         const unavailable = control === nodes.pipeline ? "mediaOutput.standaloneUnavailable" : "mediaOutput.backendUnavailable";
-        const key = error?.outputKey || (error?.code==="cast_output_backend_unavailable"?unavailable:"ktv.error.failed");
+        const key = error?.outputKey || (error?.code==="cast_output_backend_unavailable"?unavailable:error?.code==="cast_output_local_format"?"mediaOutput.localFormat":"ktv.error.failed");
         if(epoch===actionEpoch&&visible()){errorKey=key;errorContext=context(current);}
         else clearError();
         options.onError?.(options.t(key), key, error?.code);
@@ -280,8 +280,10 @@
       current = data;
       const output = data?.media_output, network = selected(data), t = options.t;
       const waiting = output?.requested_target==="cast" && output.authorized && output.status==="waiting";
+      // This one song plays on the Host only. The output goes on by itself after it.
+      const aside = !network && !waiting && output?.requested_target==="cast" && output.authorized && output.last_error==="cast_local_only";
       const receiverReconnecting = !options.host && output?.receiver_volume?.reconnecting === true;
-      root.hidden = !output || (!network && !waiting && !receiverReconnecting && !options.host && !lossText(data,t,false));
+      root.hidden = !output || (!network && !waiting && !aside && !receiverReconnecting && !options.host && !lossText(data,t,false));
       if (root.hidden) { actionEpoch++; clearError(); if (nodes.connection) trouble = {key:"",text:""}; return; }
       const host = options.host && output.can_manage, noDevice = !output.authorized;
       const handoff = handoffOf(data), held = handoffHeld(data);
@@ -297,6 +299,7 @@
       text(nodes.status, t(`mediaOutput.status.${["local","notConnected","authorized","probing","unverified","ready","unsupported","starting","streaming","paused","pausing","stopping","waiting","error","stopped"].includes(phase)?phase:"stopped"}`));
       if(waiting && ["song","cache","cache_failed"].includes(output.waiting_reason))
         text(nodes.status,t(`cast.waiting.${output.waiting_reason}`));
+      if(aside)text(nodes.status,t("cast.error.cast_local_only"));
       // File delivery: delay/pitch edits wait for a regenerated file.
       if(network && output.file_regenerating)text(nodes.status,t("mediaOutput.fileRegenerating"));
       // The help of the menu and of the device dialog already says how to connect.
@@ -312,14 +315,14 @@
       text(nodes.pipeline,t(nodes.pipeline.hasAttribute("aria-busy")?"mediaOutput.working":localTest?"mediaOutput.pipelineStop":"mediaOutput.pipelineTest"));
       nodes.targets.hidden = !host;
       // A local pipeline preview does not select DLNA, on any mirrored surface.
-      nodes.toggle.checked=!nativePreview && (network || waiting);
+      nodes.toggle.checked=!nativePreview && (network || waiting || aside);
       nodes.toggle.setAttribute("aria-label",t("mediaOutput.dlna")+(!network&&noDevice?` · ${t("mediaOutput.status.notConnected")}`:""));
       // The DLNA switch keeps its own meaning; a held handoff only disables it.
       nodes.toggle.disabled=pending||output.busy||nativePreview||held||(!network&&noDevice);
       nodes.targets.title=t(nodes.toggle.hasAttribute("aria-busy")?"mediaOutput.working":nativePreview?"mediaOutput.pipelineStop":network?"mediaOutput.local":noDevice?"mediaOutput.status.notConnected":!output.available?"mediaOutput.backendUnavailable":"mediaOutput.dlna");
       const trackError = ["cast_track_prepare_failed", "cast_track_rejected", "cast_track_no_delivery", "cast_track_restore_failed",
         "cast_media_unsupported_codec", "cast_retry_live"].includes(output.last_error)
-        ? `cast.error.${output.last_error}` : null;
+        ? `cast.error.${output.last_error}` : output.last_error === "cast_output_local_format" ? "mediaOutput.localFormat" : null;
       nodes.retry.hidden=!host||!network||!output.last_error||Boolean(trackError && phase!=="error");
       text(nodes.retry,t(nodes.retry.hasAttribute("aria-busy")?"mediaOutput.working":nativePreview?"mediaOutput.pipelineRetry":"mediaOutput.retry"));
       nodes.retry.disabled=pending||output.busy||held;
@@ -335,12 +338,12 @@
       const specific = deliveryError || {cast_authorization_required:"cast.receiverError.authorization_required",cast_output_backend_unavailable:"mediaOutput.backendUnavailable",cast_output_codec:"mediaOutput.codec",cast_output_foreground_required:"mediaOutput.foreground",cast_output_thermal:"mediaOutput.thermal",cast_output_notification_stop:"mediaOutput.notificationStop",cast_output_no_av_transport:"cast.output.noAvTransport",cast_output_no_video_format:"cast.output.noVideoFormat",cast_output_not_requested:"cast.output.notRequested",cast_output_request_rejected:"cast.output.requestRejected",cast_output_no_delivery:"cast.output.noDelivery"}[output.last_error];
       // Host-only: the step that failed, in words. The code stays in the diagnostics.
       const failure=!trackError&&!errorKey&&options.host&&output.failure?.code===output.last_error&&["media_preparation","media_pipeline","control","before_play","starting","not_requested","request_rejected_or_interrupted","transport_stopped","delivered_unverified"].includes(output.failure?.stage)?output.failure:null;
-      nodes.error.hidden = !errorKey && !serverError && !trackError;
+      nodes.error.hidden = !errorKey && (aside || !serverError && !trackError);
       text(nodes.error,failure?t("cast.failedStep",{message:t(specific||"mediaOutput.error"),step:t(`mediaOutput.stage.${failure.stage}`)}):t(errorKey||trackError||specific||"mediaOutput.error"));
       if(errorKey)text(nodes.status,t("mediaOutput.actionFailed"));
       // The Settings/Tools heading owns the connection summary. Keep this
       // row for distinct media activity, recovery and actionable failures.
-      nodes.status.hidden=!errorKey&&options.host
+      nodes.status.hidden=!errorKey&&!aside&&options.host
         &&(["local","authorized"].includes(phase)||root.dataset.mediaOutput==="settings"&&phase==="notConnected");
       const loss = lossText(data,t,options.host);
       if (loss) {
@@ -367,7 +370,7 @@
         root.classList.toggle("is-empty", [...root.children].every(node => node.hidden));
         // A failed press is answered where it was made, a failed track under its button.
         const failed = !nodes.error.hidden && !errorKey && !trackError?.includes(".cast_track_"), taken = ["yielded","foreign"].includes(handoff?.state);
-        trouble = {key: failed ? [output.status,output.last_error,data.cast?.error_code].join() : taken ? handoff.state : "",
+        trouble = aside && !errorKey ? {key:"aside,"+data.current_item?.id, text:nodes.status.textContent, failed:false, seen:visible()} : {key: failed ? [output.status,output.last_error,data.cast?.error_code].join() : taken ? handoff.state : "",
           text: failed ? nodes.error.textContent : nodes.handoffStatus.textContent,
           failed, seen: visible()};
       } else if (root.dataset.mediaOutput === "room") {

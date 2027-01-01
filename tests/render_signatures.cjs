@@ -5,11 +5,13 @@ const assert = require('node:assert/strict');
 const slice = (source, start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
 const host = fs.readFileSync('static/app.js', 'utf8');
 const remote = fs.readFileSync('static/remote.js', 'utf8');
+const window = {};
+vm.runInNewContext(fs.readFileSync('static/local-video-playback.js', 'utf8'), { window });
 for (const [name, source, signature] of [
   ['Host', slice(host, 'function renderSignatureForData', 'function hasDownloadingItems'), 'renderSignatureForData'],
   ['Remote', slice(remote, 'const CACHE_VOLATILE_ITEM_KEYS', 'function playerStatusSignature'), 'renderSignatureForSnapshot'],
 ]) {
-  const context = vm.createContext({});
+  const context = vm.createContext({ localVideo: window.BilikaraLocalVideoPlayback });
   vm.runInContext(source, context);
   const sign = context[signature];
   const base = { state_epoch: 'session-a', revision: 10, state_revision: 10, updated_at: 10,
@@ -31,5 +33,13 @@ for (const [name, source, signature] of [
   const progress = { ...base, current_item: { ...base.current_item, cache_progress: 50 } };
   if (name === 'Remote') assert.equal(sign(progress), initial, 'Remote paints progress via its separate coalesced path');
   else assert.notEqual(sign(progress), initial, 'Host must still paint download progress');
+  for (const queued of [false, true]) {
+    const local = (cache_progress, cache_status = 'downloading') => {
+      const item = { ...base.current_item, media_source: { provider: 'local' }, cache_progress, cache_status };
+      return sign(queued ? { ...base, current_item: null, playlist: [item] } : { ...base, current_item: item });
+    };
+    assert.equal(local(42), local(63), `${name}: local progress updates in place`);
+    assert.notEqual(local(42), local(42, 'failed'), `${name}: a local status change must redraw`);
+  }
 }
 console.log('Render signatures preserve visual changes and ignore transport-only revisions.');

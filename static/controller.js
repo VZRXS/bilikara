@@ -795,7 +795,12 @@
     video.addEventListener("canplay", applyClock);
     video.addEventListener("playing", () => { if (state.video === video) setError(""); });
     video.addEventListener("seeked", () => finishClockSeek(video));
-    video.addEventListener("error", () => { if (state.video === video) setError(t("controller.outputVideoFailed"), "controller.outputVideoFailed"); });
+    // The Host has already said why this song shows no picture.
+    video.addEventListener("error", () => {
+      if (state.video === video && state.scene?.displayMetadata?.cacheStatus !== "failed") {
+        setError(t("controller.outputVideoFailed"), "controller.outputVideoFailed");
+      }
+    });
     state.video = video;
     preserveOverlayAndReplace(video);
     observeVideoGeometry(video);
@@ -855,6 +860,8 @@
     state.scene = nextScene;
     state.sceneKey = sceneKey;
     state.clock = nextClock;
+    if (sceneChanged && nextScene.displayMetadata.cacheStatus === "failed"
+      && elements.error.dataset.i18n === "controller.outputVideoFailed") setError("");
     const requestNoticeKey = JSON.stringify([language, candidate.payload?.incomingRequest]);
     if (requestNoticeKey !== state.requestNoticeKey) {
       state.requestNoticeKey = requestNoticeKey;

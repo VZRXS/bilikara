@@ -19,6 +19,7 @@ on:
       - static/ktv-remote.css
       - static/ktv-remote.js
       - static/ktv-scanner.js
+      - static/local-video-playback.js
       - static/qr-decoder.js
       - static/qr-decoder.LICENSE
       - static/qr-decoder.README.md
@@ -125,6 +126,7 @@ jobs:
           node --check static/qrcode-generator.js
           node --check static/ktv-remote.js
           node --check static/ktv-scanner.js
+          node --check static/local-video-playback.js
           node --check static/qr-decoder.js
           node --check static/remote.js
           node --check static/remote-queue.js

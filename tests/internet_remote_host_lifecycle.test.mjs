@@ -104,6 +104,32 @@ async function createOpened(f) {
   return peer;
 }
 
+test('a refused public control never replaces Host state or forwards its attached snapshots', async () => {
+  const f = fixture(), peer = await createOpened(f), epoch = 'A'.repeat(22);
+  await f.owner.handlePeerMessage(peer,'control',{type:'auth',password:'1234',epoch});
+  const host = {state_revision:3,playlist:[{display_title:'Host'}]};
+  f.sandbox.state = {data:host};
+  f.sandbox.acceptHostStateSnapshot = () => assert.fail('a public refusal is not a Host update');
+  const recovery = {id:4,phase:'recovering',remaining_ms:1200,retry_available:false};
+  let seq = 0;
+  for (const code of ['queue_changed','cast_recovering']) {
+    const snapshot = {state_revision:5,playlist:[{display_title:'private fixture'}]};
+    f.sandbox.fetch = async url => {
+      assert.equal(url,'/api/internet-remote/dispatch');
+      return {ok:false,status:409,json:async()=>({ok:false,error:'refused',code,snapshot,data:snapshot,recovery})};
+    };
+    await f.owner.handlePeerMessage(peer,'control',{type:'request',lane:'control',
+      envelope:{v:1,id:'next-'+seq,epoch,lane:'control',seq:++seq,kind:'playback.next',body:{playback_generation:1}}});
+    const frame = peer.control.frames.at(-1);
+    assert.equal(frame.code,code);
+    assert.equal(frame.accepted,false);
+    assert.deepEqual(frame.recovery,code === 'cast_recovering' ? recovery : undefined);
+    assert.ok(!('data' in frame) && !('snapshot' in frame));
+    assert.equal(f.sandbox.state.data,host);
+    assert.equal(host.state_revision,3);
+  }
+});
+
 test('a phone that has just joined takes nothing from the state the others are due', async () => {
   const f = fixture(), peers = [];
   for (const id of ['A', 'B']) {

@@ -1207,6 +1207,7 @@ async function assertFittedBrowsePage(grid, viewport, selector, minimumRows=1) {
 }
 
 async function installTopSlotFixtures(page) {
+  for(const name of ['folders','search'])await page.route(new RegExp('/api/local-videos/'+name+'(?:\\?|$)'),route=>route.fulfill({path:path.join(root,'tests/fixtures/local_videos',name+'.json')}));
   const items=Array.from({length:60},(_,i)=>({bvid:`BV${String(i+1).padStart(10,'0')}`,title:`Fixture song ${i+1}`,owner_name:'Fixture UP'}));
   const tags=Array.from({length:30},(_,i)=>({tag:`Artist ${i+1}`,count:60}));
   await page.route(/\/api\/(?:catalog\/search|gatcha\/search|d1\/(?:browse|category-browse)|gatcha\/(?:favlist\/)?browse)(?:\?|$)/,route=>{
@@ -1265,12 +1266,15 @@ for(const engine of [chromium,webkit]) for(const [client,width,height] of [
     for(const key of ['x','y','width','height'])if(measurements.length&&!(key==='y'&&separateAlphabet)&&!(key==='height'&&coverStrip))assert.ok(Math.abs(value[key]-measurements[0][key])<=1,JSON.stringify({name,key,value,reference:measurements[0]}));
     measurements.push({name,...value});
   };
+  // The real desktop Host offers local videos, whose page takes the place of the library search.
+  const localVideos=!remote&&await page.evaluate(()=>state.data?.capabilities?.local_videos===1);
+  assert.equal(localVideos,client==='desktop');
   for(const mode of ['shared','local']){
     await activate('search',mode);
     const form=mode==='shared'?'#shared-search-form':'#search-form',grid=mode==='shared'?'#shared-search-results':'#search-results';
     await page.locator(form+' input').fill('Fixture');
     await page.locator(form+' button[type="submit"]').click();
-    await sample(`search-${mode}`,form,grid+' .search-result-item');
+    await sample(`search-${mode}`,form,mode==='local'&&localVideos?'.local-video-frame:not([hidden]) .local-video-card':grid+' .search-result-item');
   }
   await activate('discover','categories');
   const category=remote?'#remote-discover-categories-panel':'#request-discover-categories';

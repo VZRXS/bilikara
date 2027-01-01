@@ -120,6 +120,8 @@
   function cacheMessage(message, status = "") {
     const raw = String(message || "").trim().split("\n")[0].trim();
     if (!raw) return "";
+    const local = globalThis.BilikaraLocalVideoPlayback;
+    if (local?.knownReason(raw)) return local.reasonText(raw, t);
     const extraction = extractionMessage(raw);
     if (extraction) return extraction;
     const login = raw.match(/(BBDown|DownKyi\/aria2c) 下载需要登录 Bilibili/);

@@ -89,7 +89,7 @@ test('update results from Rust are worded for the reader in every language', () 
   const rust = ['native_host/updates.rs', 'native_host/updates/desktop_install.rs'].map(file => readFileSync(path.join(ROOT, 'rust-runtime/src', file), 'utf8')).join('\n');
   const slice = name => { const start = source.indexOf(`\nfunction ${name}(`); return source.slice(start, source.indexOf('\n}', start) + 2); };
   const scope = vm.createContext({state:{translations:catalog.languages}});
-  vm.runInContext(['t', 'localizedUpdateMessage'].map(slice).join('\n'), scope);
+  vm.runInContext(['t', 'updateRefusal', 'localizedUpdateMessage'].map(slice).join('\n'), scope);
   // [what Rust reports, the page's own sentence]
   const told = [
     ['无法读取 Android 发布信息，请检查网络后重试', 'updateNetworkFailed'],
@@ -128,6 +128,7 @@ test('update results from Rust are worded for the reader in every language', () 
   assert.equal(scope.localizedUpdateMessage({state:'failed', error:'无法读取 Android 发布信息，请检查网络后重试'}), catalog.languages.zh['service.updateNetworkFailed'], 'no platform the reader may not use');
   assert.doesNotMatch(source, /setAppMessage\(update\.message/, 'the raw sentence is never shown');
   scope.state.language = 'zh';
+  for (const error of ['overlap', 'possible_original']) assert.equal(scope.localizedUpdateMessage({state:'failed', error}), catalog.languages.zh['localVideo.updateBlocked'], 'no bare code is shown');
   assert.equal(scope.localizedUpdateMessage({state:'failed', error:'具体原因'}), '具体原因', 'Chinese keeps the specific reason');
 });
 
@@ -295,10 +296,13 @@ test('dual-screen failures give a reason a person can act on', () => {
 });
 
 test('the playback engine row names what failed instead of its internal code', () => {
-  const source = readFileSync(path.join(STATIC, 'app.js'), 'utf8').replace(/\r\n/g, '\n'), start = source.indexOf('\nfunction mediaEngineReason(');
+  const source = readFileSync(path.join(STATIC, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
   const {languages} = JSON.parse(readFileSync(path.join(STATIC, 'i18n.json'), 'utf8'));
   const scope = vm.createContext({t: key => key});
-  vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), scope);
+  for (const name of ['mediaEngineFailureKind', 'mediaEngineReason']) {
+    const start = source.indexOf(`\nfunction ${name}(`);
+    vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), scope);
+  }
   for (const [kind, codes] of Object.entries({
     missing: ['', 'native-companion-unavailable', 'native-worker-unavailable', 'native-host-unavailable', 'native-unavailable', 'not-qualified-on-platform'],
     disabled: ['native-disabled'],
@@ -322,7 +326,7 @@ test('a link the desktop cannot open says so', async () => {
   scope.openExternalUrl('https://example.com/');
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(shown, [['qr.openFailed', true]]);
-  assert.match(source, /applyPrepared\?\.\(update\)\.catch\(\(\) => setAppMessage\(t\("service\.updateIncomplete"\), true\)\)/, 'nor does an update that cannot start');
+  assert.match(source, /applyPrepared\?\.\(update\)\.catch\(\(error\) => setAppMessage\(updateRefusal\(error\) \|\| t\("service\.updateIncomplete"\), true\)\)/, 'nor does an update that cannot start');
 });
 
 test('the Remote points to the Host for signing in', () => {

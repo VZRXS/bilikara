@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 
 const localReply = name => JSON.parse(readFileSync(new URL('./fixtures/local_videos/' + name + '.json', import.meta.url), 'utf8')).data;
-const enableVideos = `state.data.capabilities = {...state.data.capabilities, local_videos:1};
+const enableVideos = `state.data.capabilities = {...state.data.capabilities, local_videos:1, local_video_transfers:1};
   BilikaraLocalVideos.sync(state.data);`;
 
 const press = selector => `document.querySelector('${selector}').click();`;

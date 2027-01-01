@@ -379,21 +379,38 @@ function install({t, request, songDisplay, bindInfo, closeInfo, workspace, modal
     signIn = JSON.stringify([next.state_epoch, next.user_sync?.generation]);
     if (!panel.open) return;
     const old = previous?.session_played || [], rows = next.session_played || [];
+    // Compare complete lists as before. If either LAN snapshot contains
+    // only the rating window, it can hide a new play or shrink on its own.
+    const before = mark(previous?.played_stats_revision), after = mark(next.played_stats_revision);
+    const canCompare = before !== null && after !== null;
+    const wasLimited = Boolean(previous?.played_export_preview), limited = Boolean(next.played_export_preview);
+    const useMark = !v2 && canCompare && (wasLimited || limited);
     const changed = Boolean(previous) && (previous.state_epoch !== next.state_epoch ||
-      previous.session_generation !== next.session_generation || old.length !== rows.length ||
-      rows.some((row, i) => row.item_id !== old[i].item_id || row.threshold_reached !== old[i].threshold_reached ||
-        // A scoped performance counts once it has ended.
-        (v2 && scope !== "device" && (row.ended_at ?? null) !== (old[i].ended_at ?? null))));
+      previous.session_generation !== next.session_generation ||
+      (useMark ? before !== after : old.length !== rows.length ||
+        rows.some((row, i) => row.item_id !== old[i].item_id || row.threshold_reached !== old[i].threshold_reached ||
+          // A scoped performance counts once it has ended.
+          (v2 && scope !== "device" && (row.ended_at ?? null) !== (old[i].ended_at ?? null)))));
+    // Only restricted LAN snapshots have a preview. Cancel the old request
+    // before committing a changed grant, including a sheet already leaving.
+    const visibilityChanged = wasLimited !== limited && canCompare && before !== after && (!v2 || scope === "session");
+    if (visibilityChanged) {
+      if (exitTimer !== null) { finishClose(restoring); return; }
+      cancelPendingLoad();
+      data = null;
+      allHasPlays = failed = false;
+      if (v2) { status = "changing"; paint(); }
+    }
     // Cards and replies of another Host or an earlier session are gone at once.
     const replaced = Boolean(previous) && previous.state_epoch !== next.state_epoch;
-    const ended = v2 && changed && (replaced ||
-      (scope === "session" && previous.session_generation !== next.session_generation));
+    const ended = v2 && (visibilityChanged || (changed && (replaced ||
+      (scope === "session" && previous.session_generation !== next.session_generation))));
     // The caller commits the snapshot after this returns.
     if (v2) queueMicrotask(() => followSnapshot(ended, changed, replaced));
     else {
       queueMicrotask(accessChanged);
       if (!changed || exitTimer !== null) return;
-      if (pending) dirty = true; else load(range, true);
+      if (pending) dirty = true; else load(range, !visibilityChanged);
     }
   };
   function followSnapshot(ended, changed, replaced) {

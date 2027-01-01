@@ -66,6 +66,7 @@ const messages = [];
 const requests = [];
 const responses = [];
 const networkOutputOwnsPlayback = () => false;
+const localVideo = null;
 let reconciliations = 0;
 let renders = 0;
 let retryBusyObservations = 0;
@@ -352,6 +353,7 @@ function selectedAudioUrlForItem(item) {
 function hostCacheDetailTextForItem(item) { return String(item?.cache_message || ""); }
 function t(key) { return key; }
 function setTextContent(element, value) { element.textContent = String(value); }
+function setClassToggle(element, className, force) { element?.classList?.toggle(className, Boolean(force)); }
 function playerDelayOverlay() { return null; }
 function clearWebKitAudioStarvationTimer() {}
 function clearLocalPlayerSyncTimer() {}

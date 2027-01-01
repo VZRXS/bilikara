@@ -7,7 +7,8 @@ import { root, runNative } from './desktop_construction_support.mjs';
 const ROOT = root;
 // These transport-only fixtures extract functions without the resident UI block.
 // Keep the ear-monitor boundary inert here; rendered coverage belongs to R2/W1.
-const earMonitorUiStubs = `
+const earMonitorUiStubs = `var localVideo;
+
 function syncRemoteEarMonitor() {}
 function setRemoteEarMonitorConnected() {}
 `;
@@ -41,7 +42,7 @@ epoch_start = sourceIndex(source, "function stateEpochTransition");
 epoch_end = sourceIndex(source, "const CACHE_VOLATILE_ITEM_KEYS", epoch_start);
 this.apply_snapshot_source = earMonitorUiStubs + concatenate(source.slice(epoch_start, epoch_end), source.slice(start, end));
 start = sourceIndex(source, "async function fetchState");
-end = sourceIndex(source, "async function searchGatchaCache", start);
+end = sourceIndex(source, "const localVideo = window.BilikaraLocalVideo", start);
 this.state_transport_source = earMonitorUiStubs + source.slice(start, end);
 start = sourceIndex(source, "function renderCurrentItem");
 end = sourceIndex(source, "function renderCurrentRatingButton", start);
@@ -870,6 +871,7 @@ assert.deepEqual(result["finalGeneration"], 2);
 async run_player_control_sync_node(body) {
 let completed, script;
 script = (`
+var localVideo;
 const playerControlStatusRefreshDelaysMs = [180, 520, 1100, 1800];
 const playerControlStatusSyncTimeoutMs = 3200;
 let nowMs = 1000;

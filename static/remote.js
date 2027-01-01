@@ -853,6 +853,7 @@ function setLanguage(language) {
   if (state.data) {
     render();
   }
+  // A pending request owns its button; the cards follow once it settles.
   syncBilikaraSearchView();
   localizeLocalSearchResults();
   renderCategoryBrowseView();
@@ -2333,6 +2334,7 @@ function safeHttpUrl(value) {
 }
 
 function normalizedPlaybackCoverUrl(item) {
+  if (window.BilikaraLocalVideoPlayback?.isLocal(item)) return window.BilikaraLocalVideos?.current?.coverUrl(item.local_video?.cover) || "";
   const rawCoverUrl = String(item?.cover_url || "").trim();
   const normalizedCoverUrl = window.BilikaraSongDetail?.normalizeBilibiliImageUrl?.(rawCoverUrl)
     || rawCoverUrl;
@@ -2707,10 +2709,12 @@ function renderRatingPromptContent() {
   songTitle.className = "song-detail-title rating-song-title";
   songTitle.textContent = String(activeItem.display_title || activeItem.title || "");
   copy.appendChild(songTitle);
-  const owner = document.createElement("p");
-  owner.className = "rating-owner";
-  window.BilikaraSongDetail.renderOwnerLabel(owner, activeItem, ownerName, state.followBrowseData?.owners, t);
-  copy.append(owner);
+  if (!localVideo?.isLocal(activeItem)) {
+    const owner = document.createElement("p");
+    owner.className = "rating-owner";
+    window.BilikaraSongDetail.renderOwnerLabel(owner, activeItem, ownerName, state.followBrowseData?.owners, t);
+    copy.append(owner);
+  }
   if (url) {
     const link = document.createElement("a");
     link.className = "rating-link song-detail-bilibili-link";
@@ -3624,6 +3628,7 @@ function stableSnapshotForRenderSignature(snapshot) {
     cache_policy: _cachePolicy,
     ffmpeg: _ffmpeg,
     player_status: _playerStatus,
+    played_stats_revision: _playedStatsRevision,
     state_revision: _stateRevision,
     revision: _revision,
     updated_at: _updatedAt,
@@ -3680,16 +3685,22 @@ function renderCacheStatusOnly(previousSnapshot = null) {
     state.cacheProgressPaintTimer = null;
     state.cacheProgressPaintIdentity = identity;
     state.cacheProgressPaintAt = now;
+    state.localPreparation?.sync();
     if (currentItem) {
       renderCurrentPlaybackState(currentItem);
       playbackPainted = true;
     }
     renderQueueCacheStatus(Array.isArray(state.data?.playlist) ? state.data.playlist : []);
-  } else if (!state.cacheProgressPaintTimer) {
-    state.cacheProgressPaintTimer = window.setTimeout(() => {
-      state.cacheProgressPaintTimer = null;
-      renderCacheStatusOnly(state.data);
-    }, Math.max(1, 1000 - elapsed));
+  } else {
+    // A restarted split clears its old percentage immediately. Its own timer
+    // still limits increasing samples across both cache and full renders.
+    state.localPreparation?.refresh();
+    if (!state.cacheProgressPaintTimer) {
+      state.cacheProgressPaintTimer = window.setTimeout(() => {
+        state.cacheProgressPaintTimer = null;
+        renderCacheStatusOnly(state.data);
+      }, Math.max(1, 1000 - elapsed));
+    }
   }
   if (playerStatusSignature(previousSnapshot) !== playerStatusSignature(state.data)) {
     // Seek/pause/duration acknowledgements must not wait for the cache display.
@@ -3734,6 +3745,19 @@ function applyStateSnapshot(snapshot, { forceRender = false } = {}) {
   globalThis.BilikaraPlayStats?.sync(state.data, snapshot);
   state.data = snapshot;
   globalThis.BilikaraLocalVideos?.sync(snapshot);
+  // The Host names the sessions of an export by what this Remote may see. The
+  // report mark includes archived plays, so a library without local videos keeps
+  // its selection.
+  const offersLocal = ({capabilities}) => capabilities?.local_videos === 1;
+  if (previousSnapshot
+      && (offersLocal(previousSnapshot) !== offersLocal(snapshot)
+        || (epochTransition === "restart" && offersLocal(previousSnapshot))
+        || Boolean(previousSnapshot.played_export_preview) !== Boolean(snapshot.played_export_preview))
+      && (!snapshot.played_stats_revision || previousSnapshot.played_stats_revision !== snapshot.played_stats_revision)) {
+    historyExportSessionsRequest++;
+    elements.historyExportSource?.querySelectorAll("optgroup").forEach(group => group.remove());
+    if (elements.historyExportDialog?.open) void loadHistoryExportSessions();
+  }
   syncRemoteEarMonitor(snapshot);
   const volumeControl = globalThis.BilikaraVolumeControl;
   volumeControl?.refreshAutomatic(elements.remoteVolumeSlider);
@@ -4018,6 +4042,14 @@ function connectStateStream() {
   }
   source.addEventListener("error", streamLost);
 }
+
+// Songs from a video of the Host on their way through the queue. Their lists and
+// requests are in local-videos.js.
+const localVideo = window.BilikaraLocalVideoPlayback;
+state.localPreparation = localVideo?.preparationDisplay(() => state.data, item => {
+  if (item === state.data.current_item) syncCurrentCacheState(item);
+  else renderQueueCacheStatus(state.data.playlist);
+});
 
 async function searchGatchaCache(query, {offset = 0, limit = 18} = {}) {
   const normalizedQuery = String(query || "").trim();
@@ -6426,6 +6458,7 @@ function render() {
   window.BilikaraMediaList?.setMembers(data.session_user_entries);
   const playbackMode = frontendPlaybackMode(data.playback_mode);
 
+  state.localPreparation?.sync();
   renderRemoteEarMonitor();
   window.BilikaraMediaOutput?.sync(data,{host:false,t,request:apiPost,bindHelp:bindRemoteContextualInfo,onError:message=>setFormMessage(message,true),accept:snapshot=>{if(applyStateSnapshot(snapshot))render();}});
   window.BilikaraCastRecovery?.sync();
@@ -7170,7 +7203,7 @@ function handlePlaybackSheetViewportChange() {
 function renderCurrentItem(current, playbackMode) {
   if (current) {
     const requesterText = requesterBadgeText(current.requester_name);
-    const ownerText = ownerLineText(current.owner_name);
+    const ownerText = ownerLineText(localVideo?.isLocal(current) ? current.artist : current.owner_name);
     const title = String(current.display_title || "").trim();
     const playbackIdentity = [
       state.data?.playback_generation || 0,
@@ -7334,7 +7367,7 @@ function availablePartEntriesForItem(item) {
 }
 
 function partOptionsForItem(item) {
-  if (item?.local_video) return audioVariantsForItem(item).map((track, index) => ({
+  if (localVideo?.isLocal(item)) return audioVariantsForItem(item).map((track, index) => ({
     ...track, bound: true, label: track.label || t("localVideo.track", {count:index + 1}),
   }));
   const availableParts = availablePartEntriesForItem(item);
@@ -8718,6 +8751,7 @@ function durationSecondsForItem(item) {
   if (!item) {
     return 0;
   }
+  if (localVideo?.isLocal(item)) return Math.round(Number(item.duration_ms || 0) / 1000);
   const selectedDurations = Array.isArray(item.selected_durations) ? item.selected_durations : [];
   const selectedPages = Array.isArray(item.selected_pages) ? item.selected_pages : [];
   const currentPage = Number(item.page || item.video_page || selectedPages[0] || 0);
@@ -9087,10 +9121,13 @@ function syncQueueItemCacheStatus(node, item) {
   node.querySelector(".queue-main")?.classList.toggle("is-compact", !noteText);
 
   const stateNode = node.querySelector(".queue-state");
-  const stateText = queueStateLabel(item);
+  const shown = state.localPreparation?.item(item) || item;
+  const stateText = queueStateLabel(shown);
   if (stateNode && stateNode.textContent !== stateText) {
     stateNode.textContent = stateText;
   }
+  stateNode?.classList.toggle("is-preparing", localVideo?.isLocal(shown)
+    && shown.cache_status === "downloading" && !shown.cache_progress);
   node.classList.toggle("ready", item.cache_status === "ready");
   // The mark and the reason of the Host. Other states show their words only.
   const failed = item.cache_status === "failed", order = node.querySelector(".queue-order");
@@ -9110,6 +9147,8 @@ function queueNoteText(item) {
   if (item.cache_status === "ready") {
     return "";
   }
+  // The state stands beside the title; only a reason needs a line of its own.
+  if (localVideo?.isLocal(item)) return item.cache_status === "failed" || localVideo.behind(item, state.data) ? localVideo.cacheText(item, t, state.data) : "";
   if (item.cache_status === "downloading") {
     return cacheDownloadTotalSizeLabel(item);
   }
@@ -9133,7 +9172,7 @@ function queueStateLabel(item) {
     if (progressPercent !== null) {
       return `${progressPercent}%`;
     }
-    return t("status.rowCaching");
+    return t(localVideo?.isLocal(item) ? "localVideo.cache.rowPreparing" : "status.rowCaching");
   }
   if (item.cache_status === "failed") {
     return t("status.failed");
@@ -9141,7 +9180,7 @@ function queueStateLabel(item) {
   if (item.cache_status === "queued") {
     return t("status.queued");
   }
-  return t("status.pendingCache");
+  return t(localVideo?.isLocal(item) ? "localVideo.cache.rowPending" : "status.pendingCache");
 }
 
 function shouldShowRetryButton(item) {
@@ -9211,6 +9250,7 @@ function syncQueueItemRetryButton(node, item) {
   if (retryBtn) {
     const visible = shouldShowRetryButton(item);
     retryBtn.classList.toggle("hidden", !visible);
+    localVideo?.retryLabel(retryBtn, item, t);
   }
 }
 
@@ -9227,14 +9267,17 @@ function syncCurrentCacheState(current) {
       delete retryBtn.dataset.itemIncarnationId;
     }
     elements.currentCacheState.classList.add("hidden");
-    elements.currentCacheState.classList.remove("ready", "failed");
+    elements.currentCacheState.classList.remove("ready", "failed", "is-preparing");
     return;
   }
 
   elements.currentCacheState.classList.toggle("ready", current.cache_status === "ready");
   elements.currentCacheState.classList.toggle("failed", current.cache_status === "failed");
 
-  const label = currentCacheStateLabel(current);
+  const shown = state.localPreparation?.item(current) || current;
+  const label = currentCacheStateLabel(shown);
+  elements.currentCacheState.classList.toggle("is-preparing", localVideo?.isLocal(shown)
+    && shown.cache_status === "downloading" && !shown.cache_progress);
   const textNode = elements.currentCacheState.querySelector(".cache-state-text");
   if (textNode) {
     if (textNode.textContent !== label) {
@@ -9250,6 +9293,7 @@ function syncCurrentCacheState(current) {
   if (retryBtn) {
     showRetry = shouldShowRetryButton(current);
     retryBtn.classList.toggle("hidden", !showRetry);
+    localVideo?.retryLabel(retryBtn, current, t);
     if (showRetry) {
       retryBtn.dataset.id = current.id;
       retryBtn.dataset.itemIncarnationId = current.item_incarnation_id;
@@ -9278,6 +9322,7 @@ function currentCacheStateLabel(item) {
   if (item.cache_status === "ready") {
     return "";
   }
+  if (localVideo?.isLocal(item)) return localVideo.cacheText(item, t, state.data);
   if (item.cache_status === "downloading") {
     const progressLabel = cacheDownloadTotalProgressLabel(item);
     if (progressLabel) {
@@ -9554,6 +9599,7 @@ function renderHistory(history) {
   const signature = JSON.stringify({
     language: state.language,
     history: history || [],
+    localVideos: Boolean(globalThis.BilikaraLocalVideos?.current),
   });
   if (signature === state.historyRenderSignature) {
     return;
@@ -9593,7 +9639,9 @@ function renderHistory(history) {
       button.localVideo = local;
       button.dataset.url = local ? entry.key : entry.resolved_url || entry.original_url || "";
     });
-    if (state.openHistoryMenuId === (local ? entry.key : entry.resolved_url || entry.original_url || "")) {
+    // A video that cannot be asked for here stays in the records only.
+    if (!local && localVideo?.isLocal(entry)) node.querySelector(".history-actions-wrap").remove();
+    else if (state.openHistoryMenuId === (local ? entry.key : entry.resolved_url || entry.original_url || "")) {
       const menu = node.querySelector(".menu-content");
       if (menu) {
         menu.classList.remove("hidden");
@@ -11634,10 +11682,11 @@ elements.currentCacheState?.addEventListener("click", async (event) => {
   if (retryBtn.getAttribute("aria-busy") === "true") {
     return;
   }
+  const song = state.data?.current_item, local = Boolean(localVideo?.isLocal(song));
   if (!await confirmRemoteAction({
-    title: "service.retryCache",
-    message: t("cache.retryConfirm", { title: state.data?.current_item?.display_title || t("request.thisSong") }),
-    action: "service.retryCache",
+    title: local ? "localVideo.cache.retry" : "service.retryCache",
+    message: t(local ? "localVideo.cache.retryConfirm" : "cache.retryConfirm", { title: song?.display_title || t("request.thisSong") }),
+    action: local ? "localVideo.cache.retry" : "service.retryCache",
   })) {
     return;
   }
@@ -11652,10 +11701,10 @@ elements.currentCacheState?.addEventListener("click", async (event) => {
     });
     render();
     if (outcome.commandApplied) {
-      setFormMessage(t("cache.retryStarted"));
+      setFormMessage(t(local ? "localVideo.cache.retryStarted" : "cache.retryStarted"));
     }
   } catch (error) {
-    setFormMessage(error.message, true);
+    setFormMessage(local ? localVideo.retryError(song, error.message, t) : error.message, true);
   } finally {
     retryBtn.disabled = originallyDisabled;
     retryBtn.removeAttribute("aria-busy");

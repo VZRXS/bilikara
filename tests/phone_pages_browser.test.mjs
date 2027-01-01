@@ -610,6 +610,8 @@ test('the Remote\'s lost-connection notice keeps its sentence whole above the ac
   }
 });
 
+// The songs of this fixture have no available_cids, so the Host cannot prepare them and marks the current one as failed. Its
+// retry button would then lie on the handle that these two cases drag, and what they look at is only the scrolling.
 test('dragging the current song scrolls the list that a short phone window scrolls', {skip, timeout: 60000}, async t => {
   const {page} = await open(t, chromium, 'android', {history: true});
   await page.setViewportSize({width: 320, height: 380});
@@ -617,7 +619,7 @@ test('dragging the current song scrolls the list that a short phone window scrol
   await page.evaluate(() => {
     state.eventSource?.close(); fetchState = async () => {}; pollHostState = async () => {};
     const [song] = state.data.playlist;
-    state.data = {...state.data, playlist: Array.from({length: 12}, (_, n) => ({...song, id: `song-${n}`, item_incarnation_id: `incarnation-${n}`, display_title: `Song ${n}`}))};
+    state.data = {...state.data, current_item: {...state.data.current_item, cache_status: 'pending', cache_message: ''}, playlist: Array.from({length: 12}, (_, n) => ({...song, id: `song-${n}`, item_incarnation_id: `incarnation-${n}`, display_title: `Song ${n}`}))};
     document.documentElement.style.fontSize = '24px'; render();
   });
   await page.waitForFunction(() => document.getElementById('list-stage').classList.contains('is-whole-list-scrollable'));
@@ -640,7 +642,7 @@ test('dragging the current song scrolls the queue from the edge above a native d
     const root = document.documentElement;
     root.dataset.iosNativeDock = 'true'; root.style.setProperty('--ios-native-dock-height', '83px');
     const [first] = state.data.playlist;
-    state.data = {...state.data, playlist: Array.from({length: 30}, (_, index) => ({...first, id: `q${index}`, item_incarnation_id: `q${index}-1`, display_title: `Song ${index}`}))};
+    state.data = {...state.data, current_item: {...state.data.current_item, cache_status: 'pending', cache_message: ''}, playlist: Array.from({length: 30}, (_, index) => ({...first, id: `q${index}`, item_incarnation_id: `q${index}-1`, display_title: `Song ${index}`}))};
     render();
   });
   const handle = await page.locator('#queue-current-progress-badge').boundingBox();

@@ -1522,6 +1522,33 @@ test('native Host media CSP admits blob unlocks and Remote scripts never use inl
   await assert.rejects(audio.play(), /media-src 'self' blob:/, 'inline media is not a usable unlock source under the Host policy');
 });
 
+test('a closed library drops old track names immediately without changing the selected ear audio', async t => {
+  const initial = snapshot();
+  initial.current_item.media_source = {provider:'local'};
+  const f = fixture({initial}); t.after(() => f.controller.destroy());
+  const item = f.tracksFor(initial.current_item);
+  item.tracks.forEach((track, i) => { track.page = i + 1; });
+  f.setCatalog({items:[item]});
+  await f.start();
+  f.controller.selectTrack('p2');
+  await f.settle();
+  assert.equal(f.controller.getState().tracks[1].label, 'Instrumental');
+  const url = f.audio.src;
+  const limited = snapshot();
+  limited.state_revision = 2;
+  limited.played_export_preview = {count:0, titles:[]};
+  f.setCatalog({items:[{...item, tracks:item.tracks.map(track => ({...track, label:String(track.page)}))}]});
+  f.setSnapshot(limited);
+  assert.equal(f.controller.getState().tracks[1].label, '2');
+  await f.settle();
+  assert.equal(f.audio.src, url);
+  assert.equal(f.controller.getState().selectedTrackId, 'p2');
+  f.setCatalog({items:[item]});
+  f.setSnapshot({...initial, state_revision:3});
+  await f.settle();
+  assert.equal(f.controller.getState().tracks[1].label, 'Instrumental');
+});
+
 test('unsupported and failed audio switches to another track without affecting Host state', async t => {
   const f = fixture(); t.after(() => f.controller.destroy());
   const item = f.tracksFor(f.snapshot().current_item); item.tracks[0].codec = 'ec-3';

@@ -34,6 +34,7 @@ $files = @(
     "ktv-remote.css",
     "ktv-remote.js",
     "ktv-scanner.js",
+    "local-video-playback.js",
     "qr-decoder.js",
     "qr-decoder.LICENSE",
     "qr-decoder.README.md",

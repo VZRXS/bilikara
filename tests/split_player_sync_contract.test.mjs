@@ -5576,6 +5576,7 @@ async function mountedStart(withControls = false) {
   const constant = name => Number(fixture.source.match(new RegExp(`const ${name} = (\\d+);`))[1]);
   const support = `
 const splitPlaybackAutomaticRetryLimit = ${constant('splitPlaybackAutomaticRetryLimit')};
+const localPlaybackFailureCheckMs = ${constant('localPlaybackFailureCheckMs')};
 const foregroundAudioResumePatienceMs = ${constant('foregroundAudioResumePatienceMs')};
 const pageListeners = new Map();
 const document = {
@@ -5884,6 +5885,192 @@ console.log(JSON.stringify({failed, later: view(pair)}));
   }
 });
 
+// Mounts a song and lets the Host answer the question whether its files are there.
+// The fixture has no reports to the Host of its own; these are the real ones.
+const realReports = await (async () => {
+  const fixture = Object.create(SplitPlayerSyncTest); await fixture.setUpClass();
+  return fixture._slice('function observedHostPlayerStatus(', 'function appliedPlayerControlSeq(');
+})();
+const rejectedSong = (provider, readyState, answer) => `
+globalThis.maybeShowRatingPromptForProgress = () => {};
+reportPlayerStatus = (() => { ${realReports}
+  return reportPlayerStatus; })();
+const messages = [], shown = [], classes = {}, asked = [];
+let countdowns = 0;
+globalThis.setAppMessage = (text, error, key) => messages.push(key);
+globalThis.clearLocalAdvanceDelay = () => { countdowns += 1; };
+globalThis.localVideo = {isLocal: item => item?.media_source?.provider === 'local', explainRejection: (panel, key) => shown.push(key)};
+globalThis.fetch = async (url, options) => {
+  asked.push([url, options.method]);
+  const status = (${answer})(url);
+  if (!status) throw new TypeError('no answer');
+  return {status, ok: status < 300};
+};
+state.data.current_item = {id: 'item', item_incarnation_id: 'i', media_source: {provider: '${provider}'}};
+const pair = mount(${readyState}, {statusSequence: 0, playbackGeneration: 1});
+// Another local song waits; the Host prepares it once this one has settled.
+Object.assign(state.data, {playback_generation: 1, capabilities: {local_videos: 1},
+  playlist: [{id: 'later', media_source: {provider: 'local'}}]});
+pair.video.src = '/media/video'; pair.audio.src = '/media/audio';
+mountedOverlay.querySelector = name => ({removeAttribute() {}, classList: {toggle(_, hidden) { classes[name] = hidden; }}});
+const reports = () => diagnosticPosts.filter(post => post.url === '/api/player/status').map(post => post.payload);
+const fail = (kind, code) => { pair[kind].error = {code}; pair[kind].dispatchMediaEvent('error'); };
+`;
+
+test('a prepared local song this device cannot decode says so for picture and sound, and only then', async () => {
+  const run = await mountedStart(true);
+  for (const kind of ['video', 'audio']) for (const [provider, code, during] of [
+    ['local', 4, false], ['local', 4, true], ['local', 2, false], ['bilibili', 4, false],
+  ]) {
+    const result = await run(`${rejectedSong(provider, during ? 4 : 0, '() => 200')}
+if (${during}) { pair.session.synchronizeStartup(); await settled(); }
+const before = view(pair), told = reports().length;
+countdowns = 0;
+fail('${kind}', ${code});
+const stopped = [countdowns, reports().slice(told)];
+fail('${kind}', ${code});
+await settled(); await settled();
+const failed = view(pair);
+for (let tick = 0; tick < 5; tick += 1) syncSplitPlayer(pair.video, pair.audio, 0);
+arrive(pair.video, pair.audio);
+await settled();
+console.log(JSON.stringify({before, stopped, failed, later: view(pair), messages, shown, classes, asked,
+  paused: [pair.video.paused, pair.audio.paused], rejected: Boolean(pair.session.localRejected)}));
+`);
+    const local = provider === 'local' && code !== 2, label = `${kind} ${provider} ${code}`;
+    assert.equal(result.rejected, local, label);
+    assert.deepEqual(result.messages, local ? ['localVideo.reason.unsupported_codec'] : [], label);
+    assert.deepEqual(result.shown, result.messages, label);
+    assert.deepEqual(result.classes, local
+      ? {'.split-playback-start-button': true, '.local-playback-rejected': false} : {}, label);
+    assert.equal(result.failed.phase, 'failed', label);
+    assert.equal(result.failed.button, true, 'the veil shows');
+    assert.deepEqual(result.later.plays, result.before.plays, 'nothing is tried again');
+    assert.deepEqual(result.paused, [true, true], 'neither track goes on alone');
+    if (local) {
+      assert.deepEqual(result.asked, [['/media/video', 'HEAD'], ['/media/audio', 'HEAD']], 'one question, without the media');
+      const [countdowns, reports] = result.stopped;
+      assert.equal(countdowns, 1, 'no countdown to a song that does not start');
+      // Without this report the Host waits for the song to settle and prepares no other.
+      assert.equal(reports.length, 1, `${label}: the Host hears of it at once`);
+      assert.deepEqual([reports[0].item_id, reports[0].observed_phase, reports[0].is_paused, reports[0].local_cache_hold],
+        ['item', 'failed', true, false], label);
+    } else {
+      assert.deepEqual(result.stopped, [0, []], label);
+      if (provider !== 'local') assert.deepEqual(result.asked, [], 'a network song asks nothing');
+    }
+  }
+});
+
+test('a rejection keeps its hands off the request that is about to leave the song', async () => {
+  const run = await mountedStart(true);
+  const result = await run(`${rejectedSong('local', 0, '() => 200')}
+const request = state.localAdvanceRequest = {held: true};
+fail('video', 4);
+await settled(); await settled();
+console.log(JSON.stringify({countdowns, kept: state.localAdvanceRequest === request, rejected: pair.session.localRejected, shown}));
+`);
+  assert.deepEqual(result, {countdowns: 0, kept: true, rejected: true, shown: ['localVideo.reason.unsupported_codec']});
+});
+
+test('only a file that is there and not supported is laid to this device', async () => {
+  const run = await mountedStart(true);
+  const gone = 'localVideo.cache.stageFailed', unclear = 'localVideo.cache.notPlayed';
+  for (const [label, code, answer, expected] of [
+    ['both files are gone', 4, '() => 404', gone],
+    ['removed for good', 4, '() => 410', gone],
+    ['only the other file is gone', 4, "url => url.endsWith('audio') ? 404 : 200", gone],
+    ['gone while it played', 2, '() => 404', gone],
+    ['a decoder that broke off', 3, '() => 200', unclear],
+    ['a Host in trouble', 4, '() => 500', unclear],
+    ['a refusal', 4, '() => 403', unclear],
+    ['no answer', 4, '() => 0', unclear],
+    ['supported or not', 4, '() => 200', 'localVideo.reason.unsupported_codec'],
+  ]) {
+    const result = await run(`${rejectedSong('local', 4, answer)}
+pair.session.synchronizeStartup(); await settled();
+const plays = view(pair).plays;
+fail('video', ${code});
+const atOnce = [messages.length, shown.length, classes['.local-playback-rejected'] ?? true];
+await settled(); await settled();
+console.log(JSON.stringify({atOnce, messages, shown, classes, plays, later: view(pair), countdowns, reported: reports().at(-1)?.observed_phase}));
+`);
+    assert.deepEqual(result.atOnce, [0, 0, true], `${label}: no reason and no empty panel before it is known`);
+    assert.deepEqual([result.messages, result.shown], [[expected], [expected]], label);
+    assert.deepEqual(result.classes, {'.split-playback-start-button': true, '.local-playback-rejected': false}, label);
+    assert.deepEqual([result.later.phase, result.later.button, result.later.plays], ['failed', true, result.plays], label);
+    assert.equal(result.reported, 'failed', label);
+  }
+});
+
+test('the answer about a song that was left says nothing about the next one', async () => {
+  const run = await mountedStart(true);
+  const result = await run(`${rejectedSong('local', 0, '() => 200')}
+fail('video', 4);
+const session = state.hostPlaybackSession;
+state.hostPlaybackSession = {...session, video: new FakeMedia(0), audio: new FakeMedia(0), localRejected: false, localFailure: undefined};
+await settled(); await settled();
+console.log(JSON.stringify({messages, shown, failure: session.localFailure, next: state.hostPlaybackSession.localFailure ?? null}));
+`);
+  assert.deepEqual(result, {messages: [], shown: [], failure: '', next: null});
+});
+
+test('a rejected local song keeps its veil and starts from no press on the page', async () => {
+  const run = await mountedStart(true);
+  const result = await run(`${rejectedSong('local', 4, '() => 200')}
+pair.session.synchronizeStartup(); await settled();
+// The output of the page waits for a press, which any place of it may give.
+state.audioContext = {state: 'suspended', resume: async () => {}};
+pair.audio.bilikaraPitchSource = {};
+Object.assign(pair.session, {foregroundRecovery: true, foregroundRecoveryOverdue: true, logicalPlayIntent: true});
+updateSplitPlaybackStartOverlay(pair.video, pair.audio);
+const listening = pageListeners.has('click');
+fail('video', 4);
+await settled(); await settled();
+const plays = view(pair).plays;
+pair.session.logicalPlayIntent = true;
+updateSplitPlaybackStartOverlay(pair.video, pair.audio);
+const still = [...pageListeners.keys()].filter(name => ['click', 'keydown'].includes(name));
+press('click'); press('keydown', {key: 'a'});
+await settled();
+// Whatever the start is called meanwhile, the way on stays on the stage.
+pair.session.foregroundRecovery = false;
+const veils = ['pending', 'established', 'startup-failed'].map(name => {
+  state.localPlaybackStartState = name;
+  updateSplitPlaybackStartOverlay(pair.video, pair.audio);
+  return !mountedOverlay.hidden;
+});
+console.log(JSON.stringify({listening, still, plays, later: view(pair).plays, veils}));
+`);
+  assert.equal(result.listening, true, 'without the rejection a press starts the song');
+  assert.deepEqual(result.still, []);
+  assert.deepEqual(result.later, result.plays);
+  assert.deepEqual(result.veils, [true, true, true]);
+});
+
+test('the scene of a rejected local song is a failed one with the same reason, but not on a receiver', async () => {
+  const fixture = Object.create(SplitPlayerSyncTest); await fixture.setUpClass();
+  const body = await fixture._slice('function currentPresentationScene(', 'function renderCurrentPresentationScene()');
+  const scene = new Function('rejected', 'failure', 'network', `
+const state = {data: {current_item: {id: 'item', cache_status: 'ready'}}, presentationSession: {generation: 1},
+  hostPlaybackSession: {localFailure: failure}};
+const NATIVE_AUDIENCE_ENGINES = [], localVideo = {isLocal: () => true}, t = key => key;
+const mountedSongWaitsForMedia = () => false, networkOutputOwnsPlayback = () => network;
+const localSongRejectedByRenderer = () => rejected, activePrimaryVideoElement = () => null;
+const selectedVideoUrlForItem = () => '/media/video', formatDurationSeconds = () => '', durationSecondsForItem = () => 0;
+const hostCacheDetailTextForItem = () => 'own', cacheProgressPercentForItem = () => null;
+const presentationOverlayModel = () => null, presentationSceneApi = () => null;
+${body}
+const {cacheStatus, cacheDetail} = currentPresentationScene().displayMetadata;
+return [cacheStatus, cacheDetail];`);
+  for (const failure of ['localVideo.reason.unsupported_codec', 'localVideo.cache.stageFailed', 'localVideo.cache.notPlayed']) {
+    assert.deepEqual(scene(true, failure, false), ['failed', failure]);
+    assert.deepEqual(scene(true, failure, true), ['ready', 'own']);
+  }
+  assert.deepEqual(scene(true, '', false), ['ready', 'own'], 'the reason is still being asked for');
+  assert.deepEqual(scene(false, undefined, false), ['ready', 'own']);
+});
+
 test('a start that keeps failing without a policy refusal is repeated a bounded number of times', async () => {
   const run = await mountedStart();
   const result = await run(`
@@ -5975,7 +6162,7 @@ console.log(JSON.stringify({held: [held.phase, held.commits, held.plays], starte
 
 test('the loading panel ends with the failed start, also when a network output takes over', async () => {
   const fixture = Object.create(SplitPlayerSyncTest); await fixture.setUpClass();
-  const scene = await fixture._slice('function mountedSongWaitsForMedia()', 'function currentPresentationScene()')
+  const scene = await fixture._slice('function mountedSongWaitsForMedia()', 'function currentPresentationScene(')
     + await fixture._slice('function renderCurrentPresentationScene()', 'function presentationSyncApi()');
   const support = `
 const drawn = [];
