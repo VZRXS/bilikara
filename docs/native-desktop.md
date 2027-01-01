@@ -412,8 +412,14 @@ changes only when the user selects the audio.
 **Downloaders.** Rust Native may download as a guest, DownKyi needs a login. A saved `bbdown` source
 stays visible as unavailable until the user chooses another one; `bbdown` and `yt-dlp` answer 501. A
 saved DownKyi selection prepares its tool before cache scheduling; a merely probed aria2c installs
-nothing. Rust Native and aria2 send Bilibili login cookies only over HTTPS, including on redirects,
-so the HTTP mirror is tried anonymously before the original URL.
+nothing. Login cookies stay with the Bilibili API. Native media requests, samples and aria2 omit them.
+Native Bilibili cache downloads use bounded HTTP/1.1 ranges. An eligible CDN can precede the mirror
+at 1.5 times its sampled speed. The comparison ends 1.5 seconds after the first answer, or after six
+seconds without any. Samples and refusals are remembered by host in memory for 30 minutes, silence for two.
+A refusal blocks the host until the next URL resolution. During the 30 minutes it cannot be sampled
+or promoted. Spare workers can take unclaimed tails of slow ranges, even a single silent byte.
+The first byte gets five seconds, later gaps get 2.5 seconds, with three handoffs per original range.
+Receiver pacing suspends sampling and splitting. Every request still passes the pacing gate.
 
 **Source refresh.** Only a complete manual refresh starts the 60-second cooldown; after a partial
 one the next refresh tries the failed UIDs first and still covers everything. Refresh and import

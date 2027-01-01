@@ -181,6 +181,11 @@ the queue title and controls for local songs. Use the LAN `played_stats_revision
 statistics and the restricted `played_export_preview` for exports, keeping `session_played` limited
 to the actual rating window when access is restricted.
 
+Bilibili media is loaded from the quickest address that answers (`rust/src/cache_download.rs`): the mirror stays
+first unless another one is at least 1.5 times as quick. The given addresses refuse a request without a bounded range. The
+servers behind one address send different validators for equal bytes, so only range and length are compared. No media
+address ever gets the login cookie. Measure a change here on the real servers too; a loopback hides all of this.
+
 **Source Host.** `deprecated/bilikara/` adapts HTTP/SSE, FFI values, tool facts and persistence
 derived from Rust snapshots, and keeps its yt-dlp/media-CLI orchestration, BBDown preparation and
 login transport. Cache admission, execution and publication are Rust's; do not move them back.
@@ -1225,6 +1230,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
 
 **Console and up-next screen**
 
+- While the current song downloads, the waiting picture shows the speed behind the total, in brackets: the average of
+  the last five seconds, drawn with the sizes. Rows and the Remote show no speed, and nothing shows a remaining time.
 - The cache state of a song belongs to its number badge: gray, green, a red X. No card or canvas is outlined
   for it.
 - The console shows one heading, “Following request list”, and as many songs as fit, numbered from 1. It has

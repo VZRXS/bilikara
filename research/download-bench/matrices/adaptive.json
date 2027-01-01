@@ -1,0 +1,16 @@
+{
+  "timeout_s": 75,
+  "networks": {"200k": {"delay_ms": 20, "rate_mbit": 1.6}, "100m40": {"delay_ms": 20, "rate_mbit": 100}, "20m100": {"delay_ms": 50, "rate_mbit": 20}},
+  "clients": {"cache":{"client":"product"}},
+  "parts": [
+    {"name":"even","sizes":[[9437184],[18874368],[57671680]],"networks":["100m40"],"servers":[{}],"clients":["cache"],"repeats":3},
+    {"name":"line","sizes":[[9437184]],"networks":["20m100"],"servers":[{}],"clients":["cache"],"repeats":3},
+    {"name":"trickle18","sizes":[[18874368]],"networks":["100m40"],"servers":[{"slow_pieces":1,"slow_bps":60000,"slow_after_bytes":2097152},{"slow_pieces":2,"slow_bps":60000,"slow_after_bytes":2097152}],"clients":["cache"]},
+    {"name":"trickle55","sizes":[[57671680]],"networks":["100m40"],"servers":[{"slow_pieces":1,"slow_bps":60000,"slow_after_bytes":2097152},{"slow_pieces":2,"slow_bps":60000,"slow_after_bytes":2097152}],"clients":["cache"]},
+    {"name":"silent","sizes":[[18874368]],"networks":["100m40"],"servers":[{"slow_pieces":1,"stall_after":4928307,"stall_ms":12000}],"clients":["cache"]},
+    {"name":"reset","sizes":[[18874368]],"networks":["100m40"],"servers":[{"slow_pieces":1,"reset_after":4928307}],"clients":["cache"]},
+    {"name":"shared","sizes":[[9437184]],"networks":["200k"],"servers":[{}],"clients":["cache"]},
+    {"name":"small","sizes":[[5452595]],"networks":["100m40"],"servers":[{"rate_bps":500000}],"clients":["cache"],"repeats":3},
+    {"name":"stall","sizes":[[18874368]],"networks":["100m40"],"servers":[{"slow_pieces":1,"stall_after":3145728,"stall_ms":12000}],"clients":["cache"]}
+  ]
+}

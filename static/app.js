@@ -525,6 +525,8 @@ const state = {
   presentationSelectionInitialized: false,
   presentationControlBusy: false,
   presentationDisplayBusy: false,
+  cacheSpeed: null,
+  cacheSpeedTimer: 0,
   presentationOutputRenderSignature: "",
   presentationSceneKey: "",
   presentationSceneRevision: 0,
@@ -14002,6 +14004,41 @@ function cacheTrackDetailTextForItem(item) {
   return lines.join("\n");
 }
 
+// Average download speed over the last five seconds, from the bytes that the
+// page has anyway. It is drawn together with them, once a second.
+function cacheSpeedLabelForItem(item, now = performance.now()) {
+  const bytes = normalizedCacheDownloadTracks(item)
+    .reduce((sum, track) => sum + Math.max(0, Number(track.current_bytes || 0)), 0);
+  let speed = state.cacheSpeed;
+  if (speed?.id !== item.id || bytes < speed.samples.at(-1).bytes) {
+    speed = state.cacheSpeed = { id: item.id, since: now, samples: [{ at: now, bytes }] };
+  } else if (bytes > speed.samples.at(-1).bytes) {
+    speed.samples.push({ at: now, bytes });
+  }
+  while (speed.samples.length > 1 && now - speed.samples[1].at >= 5000) speed.samples.shift();
+  // No snapshot comes while nothing arrives, and the speed must still fall.
+  window.clearTimeout(state.cacheSpeedTimer);
+  state.cacheSpeedTimer = window.setTimeout(refreshCacheSpeed, 1200);
+  if (now - speed.since < 2000) return "";
+  const first = speed.samples[0];
+  const rate = (speed.samples.at(-1).bytes - first.bytes) * 1000 / (now - first.at);
+  const size = rate > 0 ? formatBytes(rate).replace(" ", "\u00a0") : "0\u00a0KB";
+  return t("cache.speed", { speed: size });
+}
+
+function refreshCacheSpeed() {
+  const item = state.data?.current_item;
+  if (item?.cache_status !== "downloading") {
+    state.cacheSpeed = null;
+    return;
+  }
+  const hint = elements.playerFrame?.querySelector(".empty-hint");
+  if (hint) hint.textContent = hostCacheDetailTextForItem(item);
+  renderCurrentPresentationScene();
+  publishPresentationOutputState();
+  publishCastOverlay();
+}
+
 function hostCacheDetailTextForItem(item) {
   const local = globalThis.BilikaraLocalVideos?.status(item, t);
   if (local) return local;
@@ -14013,7 +14050,7 @@ function hostCacheDetailTextForItem(item) {
   }
   if (localVideo?.isLocal(item)) return localVideo.cacheText(item, t, state.data);
   if (item.cache_status === "downloading") {
-    return cacheTrackDetailTextForItem(item)
+    return cacheTrackDetailTextForItem(item).replace(/^.+/, (total) => total + cacheSpeedLabelForItem(item))
       || localizedCacheMessageLines(item.cache_message, item.cache_status)
       || t("status.caching");
   }

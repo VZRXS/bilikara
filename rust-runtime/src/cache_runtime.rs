@@ -8,8 +8,8 @@ use crate::app_state::{
 };
 use crate::bilibili_service::{BilibiliDashRequest, BilibiliStream, fetch_dash_playurl};
 use crate::http_downloader::{
-    DownloadCandidate, DownloadError, DownloadErrorKind, DownloadRequest, HttpHeader,
-    download_to_path, download_to_path_cancellable,
+    DownloadCandidate, DownloadError, DownloadErrorKind, DownloadRequest, HttpHeader, TrackFacts,
+    download_cache, download_to_path,
 };
 use crate::media_backend::{
     ExpectedMediaKind, MediaNormalizeRequest, MediaProbe, cached_audio_requires_refresh,
@@ -2246,7 +2246,26 @@ fn run_download_track(
     job: &QueuedJob,
     track: &TrackSpec,
     cancel: &Arc<AtomicBool>,
+    initial: Option<ResolvedTrack>,
+) -> Result<TrackResult, CacheRuntimeError> {
+    let facts = TrackFacts::default();
+    let result = download_attempts(shared, job, track, cancel, initial, &facts);
+    if !facts.0.lock().unwrap().address.is_empty() {
+        append_log(
+            &job.spec.log_file,
+            &format!("{}: {}", track.label, facts.summary()),
+        );
+    }
+    result
+}
+
+fn download_attempts(
+    shared: &Arc<SharedRuntime>,
+    job: &QueuedJob,
+    track: &TrackSpec,
+    cancel: &Arc<AtomicBool>,
     mut initial: Option<ResolvedTrack>,
+    facts: &TrackFacts,
 ) -> Result<TrackResult, CacheRuntimeError> {
     let mut last_error = CacheRuntimeError::new("download", "track download failed");
     for attempt in 1..=TRACK_ATTEMPTS {
@@ -2325,7 +2344,7 @@ fn run_download_track(
             // Only forward transfer activity or an explicit retry to AppState.
             let mut last_bytes = (0, 0);
             let mut phase = "downloading";
-            download_to_path_cancellable(&request, cancel, shared.transfer(job), |progress, retry| {
+            download_cache(&request, cancel, shared.transfer(job), facts.clone(), job.spec.media_source.is_bilibili(), |progress, retry| {
                 let bytes = (progress.downloaded_bytes, progress.total_bytes.unwrap_or(0));
                 if let Some(reason) = retry {
                     append_log(&job.spec.log_file, &format!("{}: {reason}", track.label));
@@ -2855,7 +2874,7 @@ fn download_request(
             "selected media stream has no URL",
         ));
     }
-    let mut headers = vec![
+    let headers = vec![
         HttpHeader {
             name: "Origin".to_owned(),
             value: match &job.media_source {
@@ -2874,12 +2893,6 @@ fn download_request(
             value: job.user_agent.clone(),
         },
     ];
-    if matches!(job.media_source, MediaSource::Bilibili) && !job.cookie.trim().is_empty() {
-        headers.push(HttpHeader {
-            name: "Cookie".to_owned(),
-            value: job.cookie.clone(),
-        });
-    }
     Ok(DownloadRequest {
         schema_version: 1,
         candidates: urls
@@ -6018,6 +6031,36 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
     fn variant_ids_match_the_python_compatibility_format() {
         assert_eq!(variant_id(2, "Off Vocal", 0), "p2_off_vocal");
         assert_eq!(variant_id(1, "伴奏", 1), "p1_track_2");
+    }
+
+    #[test]
+    fn signed_in_media_candidates_never_receive_the_api_cookie() {
+        let root = std::env::temp_dir().join("bilikara-cache-authenticated-media");
+        let mut signed_in = job(&root);
+        signed_in.cookie = "SESSDATA=synthetic".into();
+        let stream = BilibiliStream {
+            url: "https://upos-edge.bilivideo.com/video.m4s".into(),
+            backup_urls: vec!["https://edge.akamaized.net/video.m4s".into()],
+            codec_id: None,
+            codec_name: None,
+            codecs: None,
+            mime_type: None,
+            width: None,
+            height: None,
+            quality_id: None,
+            bandwidth: None,
+            order: None,
+        };
+        let request = download_request(&signed_in, &stream, root.join("signed-in.m4s")).unwrap();
+        assert_eq!(request.candidates.len(), 2);
+        for item in request.candidates {
+            assert!(
+                item.headers
+                    .iter()
+                    .all(|h| !h.name.eq_ignore_ascii_case("cookie"))
+            );
+        }
+        assert_eq!(signed_in.cookie, "SESSDATA=synthetic");
     }
 
     #[test]

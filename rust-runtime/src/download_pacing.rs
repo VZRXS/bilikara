@@ -298,6 +298,10 @@ impl Drop for Slot {
 }
 
 impl Track {
+    pub fn limited(&self) -> bool {
+        self.gate.pacing_enabled() && !self.gate.lock().admission(None, Instant::now()).0
+    }
+
     fn waits(&self) -> std::sync::MutexGuard<'_, WaitClock> {
         self.waits.lock().unwrap_or_else(|e| e.into_inner())
     }

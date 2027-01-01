@@ -11,6 +11,7 @@ mod audio_binding;
 mod audio_stream_ranking;
 pub mod automatic_volume;
 mod av_delay;
+pub mod cache_download;
 mod cache_planning;
 pub mod cast_capability;
 pub mod codec_selection;
