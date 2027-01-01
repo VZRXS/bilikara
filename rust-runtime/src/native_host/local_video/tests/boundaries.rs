@@ -250,14 +250,22 @@ fn redirected_directories_are_never_enumerated_or_reopened() {
 
 #[cfg(unix)]
 #[test]
-fn unix_symlink_file_and_non_utf8_names() {
-    use std::os::unix::{ffi::OsStringExt, fs::symlink};
+fn a_symlinked_file_is_not_granted() {
+    use std::os::unix::fs::symlink;
     let f = Fixture::new();
     let external = f.base.join("outside.mp4");
     fs::write(&external, b"external").unwrap();
     let inside = f.source.join("link.mp4");
     symlink(&external, &inside).unwrap();
     assert!(Grant::trial(Kind::Files, NativePath(inside)).is_err());
+}
+
+// The file systems of Apple refuse such a name.
+#[cfg(all(unix, not(target_vendor = "apple")))]
+#[test]
+fn a_name_that_is_not_utf8_is_listed() {
+    use std::os::unix::ffi::OsStringExt;
+    let f = Fixture::new();
     let raw = std::ffi::OsString::from_vec(b"raw-\xFE.mp4".to_vec());
     fs::write(f.source.join(raw), b"plain").unwrap();
     let mut lib = f.library(&[&f.source]);
