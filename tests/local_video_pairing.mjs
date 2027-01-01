@@ -479,9 +479,12 @@ export async function checkPairing(t, engine, pairing) {
     assert.equal(await room.page.evaluate(() => state.data.current_item.id), current.current_item.id);
   };
   if (local) {
+    // The start of a song moves the state on: pause after it, not before.
+    await waitFor(async () => (await fixture.state()).current_item_started, 'playback started', 20000);
     await room.page.evaluate(() => sendPlayerControl('pause'));
     assert.ok(room.operations.includes('playback.pause'));
     await waitFor(async () => !(await fixture.state()).player_control_command, 'Host acknowledged pause');
+    await waitFor(async () => (await fixture.state()).player_status?.is_paused, 'playback paused');
     const choose = async (page, number) => {
       const button = page.locator(`#audio-variant-bar [data-page="${number}"]`);
       await button.evaluate(node => node.click());
@@ -497,9 +500,21 @@ export async function checkPairing(t, engine, pairing) {
     // Unlike the real channel, the in-memory room gets state only when
     // published here. A Host update after pause must reach the versioned
     // track selector before the click, even on an older page.
-    await host.api('/api/player/key-shift', {key_shift:3});
-    await publish();
-    await choose(room.page, 3);
+    // The network song cannot be downloaded here. Each of its attempts moves
+    // the state on too, so one of them is held until the track is chosen,
+    // unless the last one has failed already.
+    const attempt = fixture.gate('playurl');
+    try {
+      await waitFor(async () => {
+        const song = (await fixture.state()).playlist.find(item => item.id === network.id);
+        const tracks = song.cache_download_tracks;
+        return song.cache_status === 'failed'
+          || attempt.entered && tracks.length && tracks.every(track => track.phase === 'resolving');
+      }, 'no more news of the network song');
+      await host.api('/api/player/key-shift', {key_shift:3});
+      await publish();
+      await choose(room.page, 3);
+    } finally { attempt.release(); }
     assert.equal(room.trackReplies.length, 1);
     await promote();
     assert.equal(await room.page.evaluate(() => state.data.current_item.selected_audio_variant_id), 'p3_track_3');

@@ -57,6 +57,7 @@ export class TransportFixture {
         }
         return transportVideos.map(bvid => ({bvid, title: bvid, url: `https://www.bilibili.com/video/${bvid}`}));
       }
+      if (url.pathname.endsWith('/playurl')) await fixture.hold('playurl');
       return {fixtureResponse: {status: 503, data: {error: 'restricted local test provider'}}};
     }, certs, async (request, body) => {
       if (request.url === '/__fixture/hold-search') { fixture.gate('search'); return {data: {ok: true}}; }
