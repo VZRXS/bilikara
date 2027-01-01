@@ -53,6 +53,26 @@ struct Observed {
     requests: Mutex<Vec<Instant>>,
 }
 
+/// The pauses of a slow server. A system may end a short sleep much too late, the macOS runners of CI
+/// by about 100 ms. The next pauses leave out what one took too long, so that the speed stays as planned.
+#[derive(Default)]
+struct Pace {
+    late: Duration,
+}
+
+impl Pace {
+    fn pause(&mut self, millis: u64) {
+        let planned = Duration::from_millis(millis);
+        let rest = planned.saturating_sub(self.late);
+        self.late = self.late.saturating_sub(planned);
+        if !rest.is_zero() {
+            let started = Instant::now();
+            thread::sleep(rest);
+            self.late = started.elapsed().saturating_sub(rest);
+        }
+    }
+}
+
 fn serve_one(
     mut socket: TcpStream,
     state: &Observed,
@@ -60,6 +80,7 @@ fn serve_one(
     data: &[u8],
 ) -> std::io::Result<()> {
     socket.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let mut pace = Pace::default();
     let mut reader = BufReader::new(&socket);
     let mut line = String::new();
     if reader.read_line(&mut line)? == 0 {
@@ -171,7 +192,7 @@ fn serve_one(
             let (opening, tail) = body.split_at(2 * 1024 * 1024);
             for chunk in opening.chunks(32768) {
                 write_bytes(&mut socket, chunk)?;
-                thread::sleep(Duration::from_millis(32));
+                pace.pause(32);
             }
             if case == Case::TwoStalled {
                 let _ = socket.read(&mut [0]);
@@ -181,7 +202,7 @@ fn serve_one(
             for (i, block) in tail.chunks(chunk).enumerate() {
                 write_bytes(&mut socket, block)?;
                 if matches!(case, Case::TwoLate | Case::Crawling) || i < 112 {
-                    thread::sleep(Duration::from_millis(64));
+                    pace.pause(64);
                 }
             }
             return Ok(());
@@ -192,14 +213,14 @@ fn serve_one(
             let chunk = if route == "/triple" { 3 * 8192 } else { 4096 };
             for block in body.chunks(chunk) {
                 write_bytes(&mut socket, block)?;
-                thread::sleep(Duration::from_millis(64));
+                pace.pause(64);
             }
             return Ok(());
         }
         if body.len() == PART / 4 {
             for chunk in body.chunks(32768) {
                 write_bytes(&mut socket, chunk)?;
-                thread::sleep(Duration::from_millis(32));
+                pace.pause(32);
             }
             return Ok(());
         }
@@ -210,11 +231,11 @@ fn serve_one(
             if start == PART && i == 112 {
                 for block in chunk.chunks(512) {
                     write_bytes(&mut socket, block)?;
-                    thread::sleep(Duration::from_millis(60));
+                    pace.pause(60);
                 }
             } else {
                 write_bytes(&mut socket, chunk)?;
-                thread::sleep(Duration::from_millis(32));
+                pace.pause(32);
             }
         }
         return Ok(());
@@ -274,7 +295,7 @@ fn serve_one(
         {
             write_bytes(&mut socket, &body[offset..offset + 8192])?;
             offset += 8192;
-            thread::sleep(Duration::from_millis(32));
+            pace.pause(32);
         }
         return write_bytes(&mut socket, &body[offset..]);
     }
@@ -290,7 +311,7 @@ fn serve_one(
             },
         ) {
             write_bytes(&mut socket, chunk)?;
-            thread::sleep(Duration::from_millis(32));
+            pace.pause(32);
         }
         return Ok(());
     }
