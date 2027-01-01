@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 
 mod network_profile;
 pub(super) mod runner;
-pub(super) mod samples;
+pub(in crate::native_host) mod samples;
 
 #[derive(Default)]
 pub(crate) struct State {

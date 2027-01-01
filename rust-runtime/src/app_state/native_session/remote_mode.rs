@@ -15,6 +15,10 @@ pub(super) struct Lease {
 }
 
 impl AppState {
+    pub(crate) fn remote_mode_active(&self) -> bool {
+        self.native_session.remote_mode.is_some()
+    }
+
     pub(crate) fn native_remote_mode_guard(&self) -> Result<(), ApiError> {
         if self.native_session.remote_mode.is_some() {
             Err(ApiError::new(

@@ -54,3 +54,9 @@ fn busy() -> ApiError {
 fn network_error() -> ApiError {
     failure(503, "output_pipeline", "本机管线无法启动")
 }
+
+/// The tracks that a run for the current song would open.
+#[cfg(test)]
+pub(super) fn test_prepare(context: &HostContext) -> Result<Vec<String>, ApiError> {
+    output::test_prepare(context)
+}

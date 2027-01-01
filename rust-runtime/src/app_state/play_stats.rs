@@ -405,6 +405,41 @@ mod tests {
         assert_eq!(none["top_tags"], json!([]));
     }
     #[test]
+    fn local_plays_count_in_all_shares_but_not_in_those_of_a_tag() {
+        let mut events = vec![play("BV1z84y1p7oS", "Alice", 1.)];
+        for (i, file) in ["1", "1", "2"].iter().enumerate() {
+            let mut event = play("", "Alice", 2. + i as f64);
+            event.song_key = format!("local:host:{}", file.repeat(32));
+            event.title = "Same title".into();
+            events.push(event);
+        }
+        let tags = vec![Arc::from("Rock")];
+        let report = |rows: &[Event]| {
+            json!(summarize(
+                rows,
+                MONTH * 2.,
+                false,
+                |_| 0,
+                true,
+                |bv| { (bv == "BV1z84y1p7oS").then_some(&tags) }
+            ))
+        };
+        let mixed = report(&events[..]);
+        assert_eq!(mixed["totals"]["plays"], 4);
+        assert_eq!(mixed["totals"]["distinct_songs"], 3);
+        assert_eq!(mixed["top_songs"][0]["count"], 2);
+        assert_eq!(mixed["karaoke_king"][0]["count"], 4);
+        assert_eq!(mixed["tag_plays"], 1);
+        assert_eq!(mixed["tag_coverage"], 1.);
+        assert_eq!(mixed["top_tags"][0]["share"], 1.);
+        let only = report(&events[1..]);
+        assert_eq!(only["totals"]["plays"], 3);
+        assert_eq!(only["tag_plays"], 0);
+        assert_eq!(only["tag_coverage"], 0.);
+        assert_eq!(only["tag_unavailable"], true);
+        assert_eq!(only["top_songs"].as_array().unwrap().len(), 2);
+    }
+    #[test]
     fn unnamed_plays_contribute_to_song_and_tag_rankings() {
         let s = report(
             &[

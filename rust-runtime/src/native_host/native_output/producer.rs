@@ -16,6 +16,8 @@ pub(super) struct Running {
     capability: String,
     pub preview: Option<Arc<preview::Preview>>,
     pub trace: Arc<trace::OutputTrace>,
+    /// Ids of the tracks that this run opened.
+    pub tracks: std::sync::OnceLock<Vec<String>>,
 }
 impl Running {
     pub fn new(generation: u64, trace: Arc<trace::OutputTrace>) -> Result<Arc<Self>, ApiError> {
@@ -30,6 +32,7 @@ impl Running {
             capability: token()?,
             preview: None,
             trace,
+            tracks: std::sync::OnceLock::new(),
         }))
     }
     pub fn cancel(&self) {

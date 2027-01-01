@@ -277,6 +277,7 @@ mod tests {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             local_media: std::sync::Mutex::default(),
             desktop_installation: None,
+            cleanup: Default::default(),
             workers: std::sync::Mutex::new(Vec::new()),
         };
         crate::app_state::with_cache_application(|app| {

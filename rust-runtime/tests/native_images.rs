@@ -40,6 +40,24 @@ fn decode_export(bytes: &[u8], rows: usize) -> Pixels {
 }
 
 #[test]
+#[ignore = "decode a real native Host response provided by the image harness"]
+fn isolated_local_video_cover() {
+    let path = std::env::var_os("BILIKARA_TEST_COVER_FILE").unwrap();
+    let data = std::fs::read(path).unwrap();
+    assert!(data.len() <= 24 * 1024);
+    assert!(!data.windows(4).any(|tag| tag == b"Exif"));
+    let decoded = image::load_from_memory_with_format(&data, image::ImageFormat::Jpeg)
+        .unwrap()
+        .into_rgb8();
+    assert_eq!(decoded.dimensions(), (320, 180));
+    assert!(
+        decoded
+            .pixels()
+            .any(|pixel| pixel != decoded.get_pixel(0, 0))
+    );
+}
+
+#[test]
 fn actual_qr_abi_preserves_exact_utf8_and_m_level_for_both_quiet_borders() {
     let values = [
         "https://example.test/".into(),

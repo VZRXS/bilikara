@@ -4,6 +4,7 @@
 
 //! One desktop update operation, owned by the existing Host and AppState.
 use super::*;
+use crate::native_host::local_video::protection::{self, Operation};
 use crate::update_installer::native::{Installation, Prepared};
 use std::sync::atomic::AtomicU8;
 
@@ -140,12 +141,26 @@ pub(crate) fn take_last_result(
         .take(512)
         .read_to_string(&mut text)
         .ok()?;
-    let _ = std::fs::remove_file(&marker);
     let field = |key: &str| {
         text.lines()
             .find_map(|line| line.trim_end_matches('\r').strip_prefix(key))
             .map(str::to_owned)
     };
+    let cleanup = field("operation=")
+        .filter(|name| {
+            name.starts_with("update-")
+                && name.len() <= 96
+                && name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+        })
+        .and_then(|operation| workspaces.map(|parent| parent.join(operation)));
+    let mut targets = vec![reports.as_path(), marker.as_path()];
+    targets.extend(cleanup.as_deref());
+    if let Err(error) = protection::check_paths(data, &targets, Operation::Replace) {
+        return Some(json!({"operation":"","result":"failed","error":error.code(),"log":null}));
+    }
+    let _ = std::fs::remove_file(&marker);
     let (operation, result) = (field("operation=")?, field("result=")?);
     if operation.is_empty()
         || operation.len() > 96
@@ -163,11 +178,15 @@ pub(crate) fn take_last_result(
             .is_file()
     {
         let cleanup_reports = reports.clone();
+        let data = data.to_owned();
         let _ = std::thread::Builder::new()
             .name("update-cleanup".into())
             .spawn(move || {
                 let deadline = std::time::Instant::now() + Duration::from_secs(10);
                 loop {
+                    if protection::check_path(&data, &workspace, Operation::Replace).is_err() {
+                        break;
+                    }
                     match crate::update_installer::apply::cleanup_workspace(
                         &workspace,
                         &cleanup_reports,
@@ -231,6 +250,7 @@ pub(super) fn start(context: &Arc<HostContext>, body: &Value) -> Result<Value, A
     if body.as_object().is_none_or(|m| m.len() != 1) || !body["include_preview"].is_boolean() {
         return Err(ApiError::invalid("安装只接受已检查的更新频道"));
     }
+    protection::update(&context.directory, &installation.root, None)?;
     let phase = Arc::new(AtomicU8::new(WORKING));
     let (operation, package, status) = with_app(|app| {
         let session_generation = app.native_core_snapshot()?.session_generation;
@@ -300,6 +320,7 @@ fn run(
         ));
     let mut created = false;
     let result = (|| {
+        protection::update(&context.directory, &installation.root, Some(&workspace))?;
         std::fs::create_dir(&workspace).map_err(|_| failure("无法创建更新暂存目录"))?;
         created = true;
         #[cfg(unix)]
@@ -364,6 +385,7 @@ fn run(
             session.revision += 1;
             Ok(())
         })?;
+        protection::update(&context.directory, &installation.root, Some(&workspace))?;
         let prepared = crate::update_installer::native::prepare(
             &installation,
             &archive,
@@ -426,7 +448,10 @@ fn run(
         });
     }
     // Cleanup and archive I/O are never performed while holding AppState.
-    if created && phase.load(Ordering::Acquire) != COMMITTED {
+    if created
+        && phase.load(Ordering::Acquire) != COMMITTED
+        && protection::check_path(&context.directory, &workspace, Operation::Replace).is_ok()
+    {
         let _ = std::fs::remove_dir_all(workspace);
     }
     #[cfg(test)]
@@ -482,6 +507,24 @@ fn launch(command: Vec<String>) -> Result<(), crate::UpdateInstallerError> {
     crate::update_installer::launch_update_helper(&crate::LaunchUpdateHelperRequest { command })
 }
 pub(super) fn activate(context: &HostContext, operation: u64) -> Result<(), ApiError> {
+    // Read the immutable prepared command first. Do filesystem work outside
+    // the application lock, then revalidate the operation and generation.
+    let workspace = with_app(|app| {
+        let update = &app.native().updates;
+        Ok(update
+            .install
+            .as_ref()
+            .filter(|job| {
+                update.operation == operation && job.phase.load(Ordering::Acquire) == PREPARED
+            })
+            .and_then(|job| job.prepared.as_ref()?.command.first())
+            .and_then(|cmd| std::path::Path::new(cmd).parent())
+            .map(std::path::Path::to_owned))
+    })?;
+    if let (Some(installation), Some(work)) = (&context.desktop_installation, workspace.as_deref())
+    {
+        protection::update(&context.directory, &installation.root, Some(work))?;
+    }
     let prepared = with_app(|app| {
         if context.stop.load(Ordering::Acquire) {
             return Err(failure("Host 已停止"));
@@ -506,6 +549,17 @@ pub(super) fn activate(context: &HostContext, operation: u64) -> Result<(), ApiE
             return Err(ApiError::new(409, "update_busy", "更新未准备或已提交"));
         }
         let prepared = job.prepared.clone().ok_or_else(|| failure("更新未准备"))?;
+        if workspace.is_none()
+            || workspace.as_deref()
+                != prepared
+                    .command
+                    .first()
+                    .and_then(|cmd| std::path::Path::new(cmd).parent())
+        {
+            // Preparing can finish between the two state reads. Never launch
+            // a command for a workspace the preflight did not cover.
+            return Err(ApiError::new(409, "update_busy", "更新未准备或已提交"));
+        }
         job.phase.store(ACTIVATING, Ordering::Release);
         update.status["state"] = json!("restarting");
         update.status["cancellable"] = json!(false);

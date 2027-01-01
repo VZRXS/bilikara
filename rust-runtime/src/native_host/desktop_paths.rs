@@ -298,6 +298,19 @@ mod tests {
         assert_eq!(open().unwrap(), base.join("data"));
         std::fs::remove_file(base.join("data/host-state.upgrade")).unwrap();
         assert!(open().unwrap_err().contains("Legacy desktop records"));
+        let backups = base.join("data/upgrade-backups");
+        std::fs::create_dir_all(backups.join("manual")).unwrap();
+        std::fs::rename(root.join("native"), base.join("native")).unwrap();
+        assert_eq!(compatible_data_root(&base), base.join("native"));
+        for prefix in ["pre-local-v4", "pre-stats-v7"] {
+            let name = format!("{prefix}-{}-{}", "a".repeat(64), "b".repeat(64));
+            let owner = backups.join(format!(".{name}.owner"));
+            std::fs::write(&owner, b"unfinished").unwrap();
+            assert_eq!(open().unwrap(), base.join("data"));
+            std::fs::rename(&owner, backups.join(&name)).unwrap();
+            assert_eq!(open().unwrap(), base.join("data"));
+            std::fs::remove_file(backups.join(name)).unwrap();
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 

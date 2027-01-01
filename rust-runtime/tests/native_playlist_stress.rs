@@ -300,6 +300,73 @@ impl Random {
 }
 
 #[test]
+fn mixed_sources_preserve_registered_files_through_reorders_and_duplicate_checks() {
+    let session = Session::new(&["A", "B", "C"]);
+    session.add("net", "A", "tail");
+    let local = |n| {
+        bilikara_runtime::PlaylistItem::registered_local(
+            &format!("{n:032x}"),
+            "same title",
+            "PRIVATE-ARTIST",
+            Some(120000),
+        )
+        .unwrap()
+    };
+    for i in 1..=12 {
+        let row = local(i);
+        let owner = if i % 2 == 0 { "A" } else { "B" };
+        session.call(
+            "add_item",
+            json!({"item":row,"requester_name":owner,"position":"tail"}),
+        );
+        rejects_unchanged(
+            &session,
+            "add_item",
+            json!({"item":local(i),"requester_name":"C","position":"next"}),
+            "duplicate_session_request",
+        );
+        session.add(&format!("online-{i}"), "C", "tail");
+        assert_cycle(&session.snapshot());
+    }
+    let admitted = active(&session.snapshot())
+        .into_iter()
+        .map(|item| (item["id"].as_str().unwrap().to_owned(), item))
+        .collect::<BTreeMap<_, _>>();
+    for i in 0usize..48 {
+        let before = session.snapshot();
+        let command = if i % 2 == 0 {
+            "move_item_to_index"
+        } else {
+            "move_to_next"
+        };
+        let mut fields = json!({"item_id":before["playlist"][(7*i+1)%24]["id"],
+            "expected_queue_version":before["queue_version"]});
+        if command == "move_item_to_index" {
+            fields["target_index"] = json!((5 * i + 3) % 24);
+        }
+        session.call(command, fields.clone());
+        let after = session.snapshot();
+        assert_order_delta(&before, &after, command, &fields);
+        assert_conserved(&after, &admitted);
+    }
+    let remote = session.wire(json!({"schema_version":1,"command":"internet_remote_state"}));
+    let payload = &remote["result"]["remote_state"];
+    assert_eq!(
+        ids(&payload["playlist"]),
+        ids(&session.snapshot()["playlist"])
+    );
+    assert_eq!(
+        rows(&payload["playlist"])
+            .iter()
+            .filter(|s| s["display_title"] == "same title")
+            .count(),
+        12
+    );
+    assert!(!payload.to_string().contains("PRIVATE-ARTIST"));
+    assert!(!payload.to_string().contains("file_id"));
+}
+
+#[test]
 fn single_fixed_markers_latest_top_and_per_singer_order_have_literal_results() {
     for manual in [false, true] {
         let session = Session::new(&["A", "B", "C", "D"]);

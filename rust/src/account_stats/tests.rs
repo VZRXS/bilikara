@@ -1065,6 +1065,53 @@ fn empty_member_id_is_anonymous_even_with_a_display_name() {
 }
 
 #[test]
+fn session_local_plays_count_in_song_and_singer_ranks_without_hiding_tags() {
+    let data = fixture!("batches");
+    let template = sample(&data).rows[0].1.play;
+    let local = "local:host:11111111111111111111111111111111";
+    let other = "local:host:22222222222222222222222222222222";
+    let row = |event_id, bvid, fallback_key| SessionRow {
+        play: Play {
+            event_id,
+            bvid,
+            ..template
+        },
+        member: Some(Singer {
+            id: "member",
+            label: "Alice",
+        }),
+        fallback_key,
+    };
+    let rows = [
+        row("a", "BV1z84y1p7oS", ""),
+        row("b", "", local),
+        row("c", "", local),
+        row("d", "", other),
+        row("e", "", "youtube:YE7VzlLtp-4"),
+    ];
+    let tags = Catalog::from([("BV1z84y1p7oS", vec!["Rock"]), (local, vec!["ignore"])]);
+    let stats = |rows| {
+        summarize(session(template.session_id, rows), NOW, Some(&tags))
+            .unwrap()
+            .stats
+    };
+    let mixed = stats(&rows[..4]);
+    assert_eq!(mixed.plays, 4);
+    assert_eq!(mixed.distinct_songs, 3);
+    assert_eq!(mixed.top_songs[0].song, local);
+    assert_eq!(mixed.karaoke_king[0].count, 4);
+    assert_eq!(mixed.tag_coverage, 1.);
+    assert_eq!(mixed.top_tags.len(), 1);
+    assert_eq!(mixed.top_tags[0].share, 0.25);
+    let only = stats(&rows[1..4]);
+    assert_eq!(only.plays, 3);
+    assert_eq!(only.top_songs.len(), 2);
+    assert_eq!(only.tag_coverage, 0.);
+    assert_eq!(only.tag_unavailable, Some(TagUnavailable::LowCoverage));
+    assert_eq!(stats(&rows).tag_coverage, 0.5);
+}
+
+#[test]
 fn session_local_fallback_anonymous_and_partial_coverage() {
     let data = fixture!("batches");
     let a = sample(&data);

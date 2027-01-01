@@ -1664,6 +1664,65 @@ mod tests {
         );
         let ready = wait("prepared");
         *desktop_install::LAUNCH_INTENTS.lock().unwrap() = Some(Vec::new());
+        // Simulate a filesystem change between preparation and activation.
+        // Never launch a helper over an original, even a renamed grant.
+        let grant = directory.with_file_name(format!("PRIVATE_UPDATE_ROOT-{}", token().unwrap()));
+        std::fs::create_dir(&grant).unwrap();
+        let offer = client
+            .post(format!("{base}/api/app/local-video"))
+            .header("x-bilikara-shutdown-token", "private-shell-fixture")
+            .json(&json!({"op":"offer","kind":"folder",
+                "path":crate::native_host::local_video::test_path(&grant)}))
+            .send()
+            .unwrap();
+        assert_eq!(offer.status(), 200);
+        let offer = offer.json::<Value>().unwrap();
+        let folder = json!({"expected_revision":0,"grant":offer["data"]["grant"]});
+        assert_eq!(post("/api/local-videos/add", folder).0, 200);
+        let workspace = std::fs::read_dir(&directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.join("plan.json").is_file())
+            .unwrap();
+        let previous = directory.join(format!(
+            "installed.previous-{}",
+            workspace.file_name().unwrap().to_string_lossy()
+        ));
+        std::fs::write(grant.join("original.mp4"), b"keep").unwrap();
+        std::fs::rename(&grant, &previous).unwrap();
+        let rejected = client
+            .post(format!("{base}/api/app/update/activate"))
+            .header("x-bilikara-shutdown-token", "private-shell-fixture")
+            .json(&json!({"operation":ready["operation"]}))
+            .send()
+            .unwrap();
+        assert_eq!(rejected.status(), 422);
+        let rejected = rejected.json::<Value>().unwrap();
+        assert_eq!(rejected["code"], "overlap");
+        assert!(!rejected.to_string().contains("PRIVATE_UPDATE_ROOT"));
+        assert_eq!(state()["state"], "prepared");
+        assert!(
+            desktop_install::LAUNCH_INTENTS
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            std::fs::read(previous.join("original.mp4")).unwrap(),
+            b"keep"
+        );
+        assert_eq!(
+            std::fs::read(installed.join("old-record")).unwrap(),
+            b"preserved"
+        );
+        std::fs::rename(&previous, &grant).unwrap();
+        assert!(
+            !std::fs::read_to_string(workspace.join("plan.json"))
+                .unwrap()
+                .contains("PRIVATE_UPDATE_ROOT")
+        );
         for body in [
             json!({"operation":ready["operation"],"command":["untrusted"],"install_root":"/other","plan_path":"/other/plan.json"}),
             json!({"operation":ready["operation"]}),
@@ -1682,6 +1741,7 @@ mod tests {
             .take()
             .unwrap();
         assert_eq!(intents.len(), 1);
+        assert!(!intents[0].join(" ").contains("PRIVATE_UPDATE_ROOT"));
         let workspace = Path::new(&intents[0][2]).parent().unwrap();
         assert_eq!(
             intents[0],
@@ -1745,6 +1805,8 @@ mod tests {
         *desktop_install::DOWNLOAD_OVERRIDE.lock().unwrap() = None;
         *desktop::INSTALLATION_OVERRIDE.lock().unwrap() = None;
         crate::execute_app_state(crate::AppStateRequest::Shutdown { schema_version: 1 });
+        assert_eq!(std::fs::read(grant.join("original.mp4")).unwrap(), b"keep");
+        std::fs::remove_dir_all(grant).unwrap();
         std::fs::remove_dir_all(directory).unwrap();
     }
 

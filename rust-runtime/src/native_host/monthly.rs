@@ -7,7 +7,7 @@
 use super::*;
 use crate::bilibili_service::BilibiliHttpClient;
 use crate::cloudflare_service::{
-    CloudflareOperation, CloudflareServiceRequest, execute_cloudflare,
+    CloudflareOperation, CloudflareServiceRequest, catalog_source, execute_cloudflare,
 };
 use crate::gatcha_refresh::RefreshControl;
 use crate::shared_catalog::{CatalogOperation, CatalogRequest, execute_catalog};
@@ -47,6 +47,9 @@ fn uid(value: &Value) -> Option<String> {
 }
 
 fn bvid(entry: &Value) -> Option<&str> {
+    if !catalog_source(entry.as_object()?) {
+        return None;
+    }
     entry["bvid"].as_str().filter(|b| {
         b.len() == 12 && b.starts_with("BV") && b[2..].bytes().all(|c| c.is_ascii_alphanumeric())
     })
@@ -76,6 +79,7 @@ fn run(source: &impl Source, local_uids: Vec<String>) -> Result<Summary, ApiErro
         .collect();
     let mut exported: Vec<_> = records
         .iter()
+        .filter(|r| r.as_object().is_some_and(catalog_source))
         .filter_map(|r| uid(&r["mid"]))
         .collect::<BTreeSet<_>>()
         .into_iter()
@@ -359,6 +363,7 @@ mod tests {
     struct Fixture {
         pages: RefCell<Vec<(String, usize)>>,
         uploads: RefCell<Vec<Vec<Value>>>,
+        extra: Vec<Value>,
         cancelled: bool,
         upload_fails: bool,
         bulk: bool,
@@ -386,7 +391,11 @@ mod tests {
             }
             let (entries, visible_total, raw_count) = match (uid, number) {
                 ("1", _) => (vec![entry(1, "1")], 1, 1),
-                ("2", 1) => (vec![entry(3, "2"), entry(2, "2")], 51, 50),
+                ("2", 1) => {
+                    let mut rows = self.extra.clone();
+                    rows.extend([entry(3, "2"), entry(2, "2")]);
+                    (rows, 51, 50)
+                }
                 ("2", 2) => (vec![entry(3, "2"), entry(4, "2")], 51, 1),
                 ("3", _) => (vec![entry(5, "3")], 8001, 50),
                 _ => panic!("unexpected page {uid}/{number}"),
@@ -412,6 +421,25 @@ mod tests {
             }
         }
         fn report(&self, _: &Summary) {}
+    }
+
+    #[test]
+    fn monthly_upload_excludes_marked_local_entries_even_if_they_claim_a_bv() {
+        use crate::app_state::local_source::fixture as local;
+        let song = local::item(local::FILE);
+        let mut forged = json!(song);
+        forged["bvid"] = entry(3, "2")["bvid"].clone();
+        let fixture = Fixture {
+            extra: vec![json!(song), forged],
+            ..Fixture::default()
+        };
+        assert_eq!(run(&fixture, vec!["2".into()]).unwrap().uploaded, 2);
+        let sent = fixture.uploads.borrow();
+        assert_eq!(sent.as_slice(), &[vec![entry(3, "2"), entry(4, "2")]]);
+        let payload = json!({"records":sent[0]}).to_string();
+        for marker in ["PRIVATE-", local::FILE, "local:host:", &song.id] {
+            assert!(!payload.contains(marker));
+        }
     }
 
     #[test]

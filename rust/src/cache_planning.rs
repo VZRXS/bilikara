@@ -52,10 +52,32 @@ pub enum CachePlanError {
 }
 
 pub fn plan_cache_window(request: CachePlanRequest) -> Result<CachePlan, CachePlanError> {
+    plan_mixed_cache_window(request, &HashSet::new())
+}
+
+/// Local splitting is limited to the original first N songs. A local song
+/// without playable files must not cost the network worker a prefetch slot.
+/// A ready local song still counts towards capacity. Neither selection moves
+/// the actual waiting head or changes which transfer gets output priority.
+pub fn plan_mixed_cache_window(
+    request: CachePlanRequest,
+    local_ids: &HashSet<&str>,
+) -> Result<CachePlan, CachePlanError> {
     validate_request(&request)?;
 
     let window_size = request.max_items.min(request.items.len());
-    let window = &request.items[..window_size];
+    let mut window: Vec<_> = request.items[..window_size].iter().collect();
+    if !local_ids.is_empty() {
+        let unready_local =
+            |item: &CacheItem| !item.cache_ready && local_ids.contains(item.item_id.as_str());
+        let extra = window.iter().filter(|item| unready_local(item)).count();
+        window.extend(
+            request.items[window_size..]
+                .iter()
+                .filter(|item| !unready_local(item))
+                .take(extra),
+        );
+    }
     let desired_ids: Vec<String> = window.iter().map(|item| item.item_id.clone()).collect();
     let pending_order: Vec<String> = window
         .iter()
@@ -275,6 +297,37 @@ mod tests {
             primary_active_item_id: None,
             urgent_item_ids: Vec::new(),
         }
+    }
+
+    #[test]
+    fn unready_local_songs_only_extend_the_network_window() {
+        let mut broken = item(2, "local-b", false);
+        broken.cache_blocked = true;
+        let songs = vec![
+            item(0, "local-a", false),
+            item(1, "one", false),
+            broken,
+            item(3, "local-c", false),
+            item(4, "two", false),
+            item(5, "three", false),
+            item(6, "four", true),
+            item(7, "five", true),
+        ];
+        let local = HashSet::from(["local-a", "local-b", "local-c"]);
+        let plan = |n| plan_mixed_cache_window(request(songs.clone(), n, 1), &local).unwrap();
+        assert!(plan(0).retained_ids.is_empty());
+        assert_eq!(plan(1).desired_ids, ["local-a", "one"]);
+        assert_eq!(plan(3).pending_order, ["local-a", "one", "two", "three"]);
+        assert_eq!(
+            plan(3).retained_ids,
+            ["local-a", "one", "local-b", "two", "three", "four"]
+        );
+        assert_eq!(plan(5).desired_ids.len(), 8);
+        let mut ready = songs;
+        ready[0].cache_ready = true;
+        let plan = plan_mixed_cache_window(request(ready, 1, 1), &local).unwrap();
+        assert_eq!(plan.desired_ids, ["local-a"]);
+        assert!(plan.pending_order.is_empty());
     }
 
     #[test]

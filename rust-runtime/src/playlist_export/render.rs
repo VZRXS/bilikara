@@ -430,7 +430,13 @@ pub(super) fn render_page(
     image.rect(72, 294, 1456, table_height - 4, 32, 0xFFFCF7);
     image.rect(88, 310, 1424, 54, 24, 0xF5E7DA);
     let mut x = CELL_X;
+    let with_source = entries.iter().any(|entry| entry.is_local());
     for (label, width) in COLUMNS {
+        let label = if with_source && label == "BV 号" {
+            "BV 号 / 来源"
+        } else {
+            label
+        };
         fonts.text(
             &mut image,
             x,
@@ -458,13 +464,21 @@ pub(super) fn render_page(
         let values = [
             (start + index + 1).to_string(),
             entry.image_title(),
-            entry.video_id(),
+            if entry.is_local() {
+                bilikara_rust::playlist_export::ExportSource::Local
+                    .label()
+                    .into()
+            } else {
+                entry.video_id()
+            },
             if entry.requester_name.is_empty() {
                 "-".into()
             } else {
                 entry.requester_name.clone()
             },
-            if entry.owner_name.is_empty() {
+            if entry.is_local() {
+                String::new()
+            } else if entry.owner_name.is_empty() {
                 "-".into()
             } else {
                 entry.owner_name.clone()

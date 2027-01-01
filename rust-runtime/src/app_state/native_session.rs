@@ -16,6 +16,245 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 const MAX_REMOTE_DEVICES: usize = 256;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RecordScope {
+    Host,
+    Lan { allow_local: bool },
+    Public,
+}
+
+impl RecordScope {
+    pub(crate) fn includes_local(self) -> bool {
+        matches!(self, Self::Host | Self::Lan { allow_local: true })
+    }
+}
+
+/// Remote skips the current play and offers the next one it sees. A hidden
+/// previous play must stop that search, never promote an older song.
+fn restrict_rating_window(played: &mut Vec<SessionPlayedEntry>, current_id: Option<&str>) {
+    played.drain(..played.len().saturating_sub(2));
+    for index in (0..played.len()).rev() {
+        let play = &played[index];
+        if !play.source().is_local() {
+            continue;
+        }
+        if Some(play.item_id.as_str()) == current_id {
+            played.remove(index);
+        } else {
+            played.drain(..=index);
+            break;
+        }
+    }
+}
+
+impl AppState {
+    // Read the grant under the same lock as each projection. A desktop
+    // library that did not reach Ready grants nothing. Other Hosts have
+    // no library or switch and keep their existing network-only view.
+    pub(crate) fn record_scope(&self, host: bool) -> RecordScope {
+        if host {
+            RecordScope::Host
+        } else {
+            RecordScope::Lan {
+                allow_local: self
+                    .local_video
+                    .as_ref()
+                    .map_or(!self.native_session.desktop, |library| {
+                        library.lan_enabled()
+                    }),
+            }
+        }
+    }
+}
+
+// LAN pages, including older bundled ones, check for split media before
+// enabling playback. Use the same inert addresses as the public adapter
+// and only the actual numbered tracks. Never expose a cache address.
+fn projected_local_controls(item: &PlaylistItem, scope: RecordScope, ear_monitor: bool) -> Value {
+    let controls = crate::internet_remote::local_controls(item);
+    let mut row = json!(controls);
+    if scope != RecordScope::Public && item.cache_status == "ready" {
+        // The independently granted ear-monitor catalog binds a track to
+        // the current/next artifact group, including after a cache retry.
+        if ear_monitor {
+            row["artifact_set_id"] = json!(item.artifact_set_id);
+        }
+        row["video_media_url"] = json!("internet-remote://video");
+        row["selected_pages"] = json!(
+            controls
+                .audio_variants
+                .iter()
+                .map(|track| track.page)
+                .collect::<Vec<_>>()
+        );
+        for (i, track) in controls.audio_variants.iter().enumerate() {
+            row["audio_variants"][i]["audio_url"] =
+                json!(format!("internet-remote://audio/{}", track.id));
+        }
+    }
+    row
+}
+
+fn local_status(item: &PlaylistItem) -> Value {
+    let mut local = json!({"transferring":false});
+    if item.cache_status == "failed" {
+        let detail = local_source::failure_code(&item.cache_message);
+        local["detail"] = json!(detail);
+        let reason = match detail {
+            "unsupported_format" | "unsupported_codec" | "unsupported_layout" | "no_audio"
+            | "unseekable" => Some("unsupported"),
+            "local_missing" | "source_changed" | "permission_lost" => Some("file_gone"),
+            "offline" | "not_downloaded" | "read_timeout" => Some("offline"),
+            "no_space" | "space_unknown" => Some("storage"),
+            // damaged and decoder remain retryable.
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            local["reason"] = json!(reason);
+        }
+    }
+    local
+}
+
+impl AppState {
+    pub(crate) fn local_session_generation(&self) -> Option<u64> {
+        self.data.as_ref().map(|data| data.session_generation)
+    }
+
+    pub(crate) fn queued_local_files(&self) -> std::collections::HashSet<String> {
+        self.data
+            .iter()
+            .flat_map(|data| data.playlist.iter().chain(&data.current_item))
+            .filter_map(|item| match &item.media_source {
+                MediaSource::Local { file_id, .. } => Some(file_id.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_local_backup(&mut self, item: PlaylistItem) {
+        let mut previous = self.data.as_ref().unwrap().clone();
+        previous.backup = Some(super::BackupSeed {
+            current_item: Some(item),
+            playlist: Vec::new(),
+            stable_cycle_cursor: None,
+            played_session: None,
+            updated_at: 10.,
+        });
+        assert!(self.persist_native(&previous).is_ok());
+    }
+
+    // Retention is broader than request authority: a backup awaiting a
+    // decision may be the only record of the previous queue. Discarding it
+    // or starting a new session removes that reference atomically.
+    pub(crate) fn retain_backup_files(&self, files: &mut std::collections::HashSet<String>) {
+        if let Some(backup) = self.data.as_ref().and_then(|data| data.backup.as_ref()) {
+            for item in backup.current_item.iter().chain(&backup.playlist) {
+                if let MediaSource::Local { file_id, .. } = &item.media_source {
+                    files.insert(file_id.clone());
+                }
+            }
+        }
+    }
+
+    fn local_queue_row(
+        &self,
+        item: &PlaylistItem,
+        host: bool,
+        playback: Option<bool>,
+        ear: bool,
+    ) -> Value {
+        let mut row = if host {
+            let mut row = json!(item);
+            row.as_object_mut().unwrap().remove("local_size");
+            row
+        } else {
+            let mut row = json!({"id":item.id,"item_incarnation_id":item.item_incarnation_id,
+                "display_title":item.display_title,"requester_name":item.requester_name,
+                "requester_user_id":item.requester_user_id,"cache_status":item.cache_status,
+                "cache_progress":item.cache_progress,"cache_activity_at":item.cache_activity_at,"queue_slot_type":item.queue_slot_type});
+            if let Some(current) = playback
+                && item.cache_status == "ready"
+            {
+                if current && let Some(duration) = item.duration_ms {
+                    row["duration_ms"] = json!(duration);
+                }
+                let mut controls =
+                    projected_local_controls(item, RecordScope::Lan { allow_local: true }, ear);
+                for key in [
+                    "artifact_set_id",
+                    "video_media_url",
+                    "selected_pages",
+                    "audio_variants",
+                    "selected_audio_variant_id",
+                ] {
+                    if let Some(value) = controls.get_mut(key) {
+                        row[key] = value.take();
+                    }
+                }
+            }
+            row
+        };
+        row["cache_message"] = json!("");
+        row["local_video"] = local_status(item);
+        if let Some(size) = item.local_size {
+            row["local_video"]["size"] = json!(size);
+        }
+        row
+    }
+
+    fn local_history_row(&self, entry: &HistoryEntry, host: bool) -> Value {
+        let MediaSource::Local { file_id, .. } = entry.source() else {
+            return json!(entry);
+        };
+        let mut row = if host {
+            let mut row = json!(entry);
+            row.as_object_mut().unwrap().remove("local_size");
+            row
+        } else {
+            json!({"key":entry.key,"display_title":entry.display_title,"request_count":entry.request_count,
+                "requester_name":entry.requester_name,"requested_at":entry.requested_at})
+        };
+        row["local_video"] = json!({"device":crate::native_host::local_video::device(host,self.native_session.desktop),"file_id":file_id});
+        if let Some(size) = entry.local_size {
+            row["local_video"]["size"] = json!(size);
+        }
+        row
+    }
+
+    // The core's local duplicate check deliberately returns only booleans.
+    // Resolve its matching rows here, under the same lock, for this recipient.
+    pub(crate) fn native_local_duplicate(
+        &self,
+        item: &PlaylistItem,
+        host: bool,
+    ) -> Result<Option<Value>, ApiError> {
+        let data = self
+            .data
+            .as_ref()
+            .ok_or_else(|| ApiError::invalid("invalid_request"))?;
+        let decision = duplicate_decision(data, item, true, &data.session_history)
+            .map_err(|_| ApiError::invalid("invalid_request"))?;
+        let active = decision
+            .active_duplicate_id
+            .as_deref()
+            .and_then(|id| data.find_item(id));
+        let history = decision
+            .history_duplicate_index
+            .and_then(|index| data.session_history.get(index));
+        if active.is_none() && history.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(json!({
+            "duplicate_item":self.local_queue_row(item,host,None,false),
+            "active_item":active.map(|item|self.local_queue_row(item,host,None,false)),
+            "session_entry":history.map(|entry|self.local_history_row(entry,host))
+        })))
+    }
+}
+
 fn device_digest(token: &str) -> String {
     format!("{:x}", Sha256::digest(token.as_bytes()))
 }
@@ -549,6 +788,7 @@ pub(crate) mod ear_monitor_tests {
 
 pub(crate) struct DiagnosticSnapshot {
     pub events: Value,
+    local_backup: Option<crate::native_host_storage::LocalBackupCheck>,
     cast: Option<crate::dlna::diagnostics::ReportSnapshot>,
     self_test: Option<crate::dlna::diagnostics::ReportSnapshot>,
 }
@@ -558,6 +798,12 @@ impl DiagnosticSnapshot {
         mut self,
         inline: bool,
     ) -> (Value, Option<crate::dlna::diagnostics::Report>) {
+        // Read the rollback files only while rendering explicit diagnostics,
+        // after the Host has released its state lock.
+        if let Some(check) = self.local_backup {
+            self.events["checkpoint_storage"]["local_video_backup_verified"] =
+                check.verified().into();
+        }
         let report = self.cast.map(|s| s.render());
         if inline && let Some(r) = &report {
             self.events["cast_report"] = r.diagnostics().clone();
@@ -581,7 +827,8 @@ pub(crate) struct NativeSession {
     remote_mode_return: Option<Value>,
     pub cast: crate::native_host::cast_session::State,
     pub desktop: bool,
-    sse_frames: [Option<(u64, std::sync::Arc<str>)>; 2],
+    pub local_split_ready: bool,
+    sse_frames: [Option<(u64, std::sync::Arc<str>)>; 4],
     pub bbdown_available: bool,
     pub aria2_available: bool,
     pub player_media: crate::native_host::preferences::PlayerMedia,
@@ -638,6 +885,8 @@ pub(crate) struct NativeSession {
     identity_revision: u64,
     claim: Option<Claim>,
     observation: Option<Value>,
+    // A scheduling hint only. Never part of playback authority or replay.
+    local_cache_hold: Option<u64>,
     // Timing metadata is not part of observation equality: retries keep their anchor.
     observation_anchor: Option<Value>,
     ear_timing: crate::native_host::ear_monitor::TimingDiagnostics,
@@ -685,6 +934,22 @@ impl std::fmt::Debug for NativeSession {
 }
 
 impl NativeSession {
+    fn web_claimed(&self, generation: u64) -> bool {
+        let claim = self.claim.as_ref();
+        claim.is_some_and(|claim| claim.generation == generation)
+    }
+
+    /// The page said that its player runs short.
+    pub(super) fn web_cache_hold(&self, generation: u64) -> bool {
+        self.web_claimed(generation) && self.local_cache_hold == Some(generation)
+    }
+
+    /// The page took this song and has not said yet what it does with it.
+    pub(super) fn web_unreported(&self, generation: u64) -> bool {
+        let known = self.observation.as_ref();
+        self.web_claimed(generation) && known.is_none_or(|o| o["playback_generation"] != generation)
+    }
+
     pub(super) fn stats_web_report(&self, item: &str, generation: u64) -> Option<&Value> {
         let claim = self.claim.as_ref()?;
         self.observation.as_ref().filter(|s| {
@@ -930,40 +1195,53 @@ impl AppState {
             .revision)
     }
 
+    #[cfg(test)]
     pub(crate) fn stats_events(&self) -> Vec<super::play_stats::Event> {
+        self.stats_events_for(RecordScope::Host).0
+    }
+
+    // Track local entries even when filtering them out. Only those revisions
+    // need to partition the device summary by local visibility.
+    pub(crate) fn stats_events_for(
+        &self,
+        scope: RecordScope,
+    ) -> (Vec<super::play_stats::Event>, bool) {
         let Some(data) = &self.data else {
-            return Vec::new();
+            return (Vec::new(), false);
         };
-        data.session_archives
+        let mut has_local = false;
+        let events = data
+            .session_archives
             .iter()
             .filter(|a| a.file_name != data.session_played_file)
             .map(|a| &a.items)
             .chain(std::iter::once(&data.session_played))
             .enumerate()
-            .flat_map(|(session, entries)| {
-                entries.iter().map(move |e| super::play_stats::Event {
-                    session,
-                    song_key: if e.bvid.is_empty() {
-                        e.key.clone()
-                    } else {
-                        e.bvid.clone()
-                    },
-                    page: e.page,
-                    bvid: e.bvid.clone(),
-                    title: if e.title.is_empty() {
-                        e.display_title.clone()
-                    } else {
-                        e.title.clone()
-                    },
-                    cover_url: e.cover_url.clone(),
-                    owner_name: e.owner_name.clone(),
-                    singer_key: String::new(),
-                    singer_name: e.requester_name.clone(),
-                    at: e.played_at,
-                    threshold: e.threshold_reached,
-                })
+            .flat_map(|(session, entries)| entries.iter().map(move |e| (session, e)))
+            .filter(|(_, e)| {
+                let local = e.media_source.as_ref().is_some_and(MediaSource::is_local);
+                has_local |= local;
+                !local || scope.includes_local()
             })
-            .collect()
+            .map(|(session, e)| super::play_stats::Event {
+                session,
+                song_key: bilikara_rust::media_source::stats_song_key(&e.key, &e.bvid).to_owned(),
+                page: e.page,
+                bvid: e.bvid.clone(),
+                title: if e.title.is_empty() {
+                    e.display_title.clone()
+                } else {
+                    e.title.clone()
+                },
+                cover_url: e.cover_url.clone(),
+                owner_name: e.owner_name.clone(),
+                singer_key: String::new(),
+                singer_name: e.requester_name.clone(),
+                at: e.played_at,
+                threshold: e.threshold_reached,
+            })
+            .collect();
+        (events, has_local)
     }
 
     pub(crate) fn native_session_archives(&self) -> Vec<SessionArchiveSeed> {
@@ -1453,10 +1731,16 @@ impl AppState {
     pub(crate) fn native_execute_from(
         &mut self,
         command: AppStateRequest,
-        actor: QueueActor,
+        host: bool,
+        identity: &Identity,
     ) -> Result<Value, ApiError> {
+        let actor = if host {
+            QueueActor::Host
+        } else {
+            QueueActor::LanRemote
+        };
         let previous = std::mem::replace(&mut self.queue_actor, actor);
-        let result = self.native_execute(command);
+        let result = self.native_execute_for(command, Some((host, identity)));
         self.queue_actor = previous;
         result
     }
@@ -1607,9 +1891,14 @@ impl AppState {
         })
     }
 
-    pub(crate) fn native_execute(
+    pub(crate) fn native_execute(&mut self, command: AppStateRequest) -> Result<Value, ApiError> {
+        self.native_execute_for(command, None)
+    }
+
+    fn native_execute_for(
         &mut self,
         mut command: AppStateRequest,
+        recipient: Option<(bool, &Identity)>,
     ) -> Result<Value, ApiError> {
         if matches!(
             &command,
@@ -1644,21 +1933,23 @@ impl AppState {
             }
         }
         let reset_runtime = matches!(&command, AppStateRequest::ResetRuntime { .. });
-        let response = self.execute(command);
-        if let Some(error) = response.error() {
-            let status = match error.kind.as_str() {
-                "player_busy" => 429,
-                "invalid_player_control"
-                | "invalid_session_user"
-                | "duplicate_session_user"
-                | "too_many_session_users" => 400,
-                _ => 409,
-            };
-            let mut failure = ApiError::new(status, &error.kind, &error.message);
-            failure.extra = error.details.clone().unwrap_or_else(|| json!({}));
-            return Err(failure);
-        }
-        if reset_runtime {
+        let mut reply = match self.execute(command) {
+            AppStateResponse::Success(success) => Ok(success.result),
+            AppStateResponse::Failure(AppStateFailure { error, .. }) => {
+                let status = match error.kind.as_str() {
+                    "player_busy" => 429,
+                    "invalid_player_control"
+                    | "invalid_session_user"
+                    | "duplicate_session_user"
+                    | "too_many_session_users" => 400,
+                    _ => 409,
+                };
+                let mut failure = ApiError::new(status, &error.kind, error.message);
+                failure.extra = error.details.unwrap_or_else(|| json!({}));
+                Err(failure)
+            }
+        };
+        if reset_runtime && reply.is_ok() {
             self.native_session.library_queue.clear();
             self.native_session.guest_pool_preferences.clear();
             // Python rotated the identity registry on data reset. Invalidating
@@ -1666,12 +1957,52 @@ impl AppState {
             self.native().devices.clear();
             self.native().device_order.clear();
         }
-        Ok(response.result().cloned().unwrap_or(Value::Null))
+        // Core details can carry an unfiltered AppSnapshot alongside the
+        // normal response. Keep the legacy slot, but only populate it for
+        // a known recipient, under the mutation lock that produced it.
+        let payload = match &mut reply {
+            Ok(value) => value,
+            Err(error) => &mut error.extra,
+        };
+        if let Some(snapshot) = payload.get_mut("snapshot") {
+            *snapshot = recipient
+                .and_then(|(host, identity)| self.native_snapshot_for_client(host, identity).ok())
+                .unwrap_or(Value::Null);
+        }
+        reply
     }
 
     pub(crate) fn native_sse_frame(
         &mut self,
         host: bool,
+    ) -> Result<(u64, std::sync::Arc<str>), ApiError> {
+        self.native_sse_frame_for(self.record_scope(host), host)
+    }
+
+    fn may_see_covers(&self, host: bool, identity: &Identity) -> bool {
+        !identity.client.starts_with("native-internet:")
+            && (host || self.native_ktv_identity(identity).is_some())
+    }
+
+    pub(crate) fn native_sse_frame_for_client(
+        &mut self,
+        host: bool,
+        identity: &Identity,
+    ) -> Result<(u64, std::sync::Arc<str>), ApiError> {
+        let covers = self.may_see_covers(host, identity);
+        if host && !covers {
+            return Err(ApiError::invalid("invalid_request"));
+        }
+        if !host && covers {
+            return self.native_sse_frame_for(self.record_scope(false), true);
+        }
+        self.native_sse_frame(host)
+    }
+
+    fn native_sse_frame_for(
+        &mut self,
+        scope: RecordScope,
+        covers: bool,
     ) -> Result<(u64, std::sync::Arc<str>), ApiError> {
         let revision = self
             .data
@@ -1680,19 +2011,42 @@ impl AppState {
             .revision
             .saturating_add(self.native_session.revision)
             .saturating_add(self.player_controls.revision);
-        let index = usize::from(host);
+        let index = match scope {
+            RecordScope::Host => 0,
+            RecordScope::Lan { allow_local: true } if covers => 3,
+            RecordScope::Lan { allow_local: true } => 1,
+            RecordScope::Lan { allow_local: false } => 2,
+            RecordScope::Public => return Err(ApiError::invalid("invalid_request")),
+        };
         if let Some((cached, frame)) = &self.native_session.sse_frames[index]
             && *cached == revision
         {
             return Ok((revision, frame.clone()));
         }
-        let value = self.native_snapshot(host)?;
+        let value = self.project_snapshot(scope, covers)?;
         let frame: std::sync::Arc<str> = format!("event: state\ndata: {value}\n\n").into();
         self.native_session.sse_frames[index] = Some((revision, frame.clone()));
         Ok((revision, frame))
     }
 
     pub(crate) fn native_snapshot(&self, host: bool) -> Result<Value, ApiError> {
+        self.native_snapshot_for(self.record_scope(host))
+    }
+
+    pub(crate) fn native_snapshot_for_client(
+        &self,
+        host: bool,
+        identity: &Identity,
+    ) -> Result<Value, ApiError> {
+        self.project_snapshot(self.record_scope(host), self.may_see_covers(host, identity))
+    }
+
+    pub(crate) fn native_snapshot_for(&self, scope: RecordScope) -> Result<Value, ApiError> {
+        self.project_snapshot(scope, scope == RecordScope::Host)
+    }
+
+    fn project_snapshot(&self, scope: RecordScope, covers: bool) -> Result<Value, ApiError> {
+        let host = scope == RecordScope::Host;
         let mut snapshot = self.native_core_snapshot()?;
         // Python's to_dict cleaned only the public projection. Preserve the raw
         // titles in authoritative records and apply the same Rust policy here.
@@ -1701,6 +2055,9 @@ impl AppState {
             .iter_mut()
             .chain(snapshot.playlist.iter_mut())
         {
+            if item.media_source.is_local() {
+                continue;
+            }
             item.display_title = bilikara_rust::clean_display_title(
                 &item.title,
                 &item.display_title,
@@ -1712,21 +2069,146 @@ impl AppState {
             .iter_mut()
             .chain(snapshot.session_history.iter_mut())
         {
+            if item.source().is_local() {
+                continue;
+            }
             item.display_title = bilikara_rust::clean_display_title(
                 &item.title,
                 &item.display_title,
                 &item.part_title,
+            );
+        }
+        let current = snapshot.current_item.as_ref();
+        let export_preview = matches!(scope, RecordScope::Lan { allow_local: false })
+            .then(|| crate::native_host::played_export_preview(&snapshot.session_played));
+        if !scope.includes_local() {
+            restrict_rating_window(
+                &mut snapshot.session_played,
+                current.map(|item| item.id.as_str()),
             );
         }
         for item in &mut snapshot.session_played {
+            if item.source().is_local() {
+                continue;
+            }
             item.display_title = bilikara_rust::clean_display_title(
                 &item.title,
                 &item.display_title,
                 &item.part_title,
             );
         }
+        let previous = snapshot
+            .session_played
+            .iter()
+            .rev()
+            .find(|play| current.is_none_or(|item| item.id != play.item_id));
+        let current_rating_play = current
+            .filter(|item| item.media_source.is_bilibili())
+            .map(|item| item.id.as_str());
+        let previous_rating_play = previous
+            .filter(|play| play.source().is_bilibili())
+            .map(|play| play.item_id.clone());
+        if !scope.includes_local() {
+            snapshot.history.retain(|entry| !entry.source().is_local());
+            snapshot
+                .session_history
+                .retain(|entry| !entry.source().is_local());
+            if let Some(data) = self.data.as_ref() {
+                snapshot.backup = data.backup_summary(false);
+                // A hidden restore candidate must look just like an absent
+                // one, including the backup time and playback mode.
+                if snapshot.backup.playlist_count == Some(0) {
+                    snapshot.backup.available = false;
+                    snapshot.backup.playlist_count = None;
+                    snapshot.backup.updated_at = None;
+                    snapshot.backup.playback_mode = None;
+                }
+                snapshot.previous_session.item_count = data
+                    .previous_session
+                    .as_ref()
+                    .map(|s| s.items.iter().filter(|i| !i.source().is_local()).count())
+                    .filter(|count| *count > 0);
+                snapshot.previous_session.available =
+                    snapshot.previous_session.item_count.is_some();
+            }
+            if current.is_some_and(|item| item.media_source.is_local()) {
+                snapshot.playback_program = None;
+            }
+        }
+        // The backup preview is a Host-only control. A Remote can observe
+        // the visible count, never the names of songs outside this queue.
+        if !host {
+            snapshot.backup.preview_titles.clear();
+        }
         let mut value = serde_json::to_value(&snapshot)
             .map_err(|_| ApiError::invalid("无法序列化 Host 状态"))?;
+        if let Some(preview) = export_preview {
+            value["played_export_preview"] = preview;
+        }
+        if let RecordScope::Lan { allow_local } = scope {
+            value["played_stats_revision"] = json!(self.played_stats_revision(allow_local));
+        }
+        if scope.includes_local() {
+            // Resolve from the current search binding, never the checkpoint.
+            let with_cover = |mut row: Value, source: &MediaSource| {
+                if covers
+                    && let MediaSource::Local { file_id, .. } = source
+                    && let Some(id) = self
+                        .local_video
+                        .as_ref()
+                        .and_then(|lib| lib.cover_id(file_id, host))
+                {
+                    row["local_video"]["cover"] = Value::String(id);
+                }
+                row
+            };
+            let ear = snapshot.player_settings.ear_monitor_enabled;
+            if let Some(item) = current.filter(|item| item.media_source.is_local()) {
+                value["current_item"] = with_cover(
+                    self.local_queue_row(item, host, Some(true), ear),
+                    &item.media_source,
+                );
+            }
+            for (i, item) in snapshot.playlist.iter().enumerate() {
+                if item.media_source.is_local() {
+                    value["playlist"][i] = with_cover(
+                        self.local_queue_row(item, host, Some(false), ear && i == 0),
+                        &item.media_source,
+                    );
+                }
+            }
+            if !host {
+                for (i, entry) in snapshot.session_played.iter().enumerate() {
+                    if entry.source().is_local() {
+                        value["session_played"][i] = json!({"item_id":entry.item_id,"key":entry.key,
+                            "display_title":entry.display_title,"played_at":entry.played_at,
+                            "threshold_reached":entry.threshold_reached,"requester_name":entry.requester_name});
+                    }
+                }
+            }
+            for (key, entries) in [
+                ("history", &snapshot.history),
+                ("session_history", &snapshot.session_history),
+            ] {
+                for (i, entry) in entries.iter().enumerate() {
+                    if entry.source().is_local() {
+                        value[key][i] =
+                            with_cover(self.local_history_row(entry, host), &entry.source());
+                    }
+                }
+            }
+        } else {
+            let ear_monitor = snapshot.player_settings.ear_monitor_enabled;
+            if let Some(item) = current.filter(|item| item.media_source.is_local()) {
+                value["current_item"] = projected_local_controls(item, scope, ear_monitor);
+            }
+            for (index, item) in snapshot.playlist.iter().enumerate() {
+                if item.media_source.is_local() {
+                    value["playlist"][index] =
+                        projected_local_controls(item, scope, ear_monitor && index == 0);
+                }
+            }
+        }
         value["automatic_volume"]["host_controls"] = json!(host);
         if !host && let Some(v) = value["automatic_volume"].as_object_mut() {
             v.remove("context");
@@ -1758,17 +2240,10 @@ impl AppState {
                 .saturating_add(session.revision)
                 .saturating_add(self.player_controls.revision)
         );
-        let current_rating_play = snapshot.current_item.as_ref().map(|item| item.id.as_str());
-        let previous_rating_play = snapshot
-            .session_played
-            .iter()
-            .rev()
-            .find(|item| Some(item.item_id.as_str()) != current_rating_play)
-            .map(|item| item.item_id.as_str());
         value["song_ratings"] = session.ratings.snapshot(
             snapshot.session_generation,
             current_rating_play,
-            previous_rating_play,
+            previous_rating_play.as_deref(),
         );
         value["remote_session_id"] = json!(session.identity_marker(snapshot.session_generation));
         value["player_status"] = session
@@ -1852,9 +2327,30 @@ impl AppState {
             }
             value["capabilities"]["past_names"] = json!(format!("{:016x}", marker.finish()));
         }
+        if (session.desktop || crate::native_host::local_source::installed())
+            && session.local_split_ready
+            && self.local_video.as_ref().is_some_and(|library| {
+                host || matches!(scope, RecordScope::Lan { allow_local: true })
+                    && library.lan_enabled()
+            })
+        {
+            value["capabilities"]["local_videos"] = json!(1);
+            if let Some(library) = &self.local_video {
+                value["local_videos"] = json!({"revision":library.revision});
+            }
+            // Only then does the Host page report what its player cannot show.
+            if host
+                && self
+                    .local_video
+                    .as_ref()
+                    .is_some_and(|library| library.has_sources())
+            {
+                value["capabilities"]["local_video_sources"] = json!(true);
+            }
+        }
         value["capabilities"]["stats"] = json!(true);
         if self.stats_enabled() {
-            value["capabilities"]["stats_v2"] = self.stats_capability(host)?;
+            value["capabilities"]["stats_v2"] = self.stats_capability_for(scope)?;
         } else if host {
             value["capabilities"]["account_history"] = self.account_history()?.capability();
         }
@@ -2418,6 +2914,8 @@ impl AppState {
         if drained {
             self.native_session.stats.background_return = None;
         }
+        self.native_session.local_cache_hold =
+            (body["local_cache_hold"] == true).then_some(generation);
         self.native_session.observation = Some(observation);
         self.native_session.revision += 1;
         Ok(json!({"accepted":true,"duplicate":false}))
@@ -2573,9 +3071,15 @@ impl AppState {
     }
 
     /// `cast_recovering` with the snapshot the recovery is published in.
-    pub(crate) fn native_cast_recovery_error(&self, host: bool) -> Option<ApiError> {
+    pub(crate) fn native_cast_recovery_error(
+        &self,
+        host: bool,
+        identity: &Identity,
+    ) -> Option<ApiError> {
         let mut error = self.native_session.cast.recovery_error()?;
-        error.extra["data"] = self.native_snapshot(host).unwrap_or(Value::Null);
+        error.extra["data"] = self
+            .native_snapshot_for_client(host, identity)
+            .unwrap_or(Value::Null);
         Some(error)
     }
 
@@ -2605,30 +3109,33 @@ impl AppState {
         // Active) keeps its handback paused: a command here would neither reach
         // the receiver nor play locally. Report the recovery with the current
         // snapshot, so a client can tell a late refusal from a live recovery.
-        if let Some(error) = self.native_cast_recovery_error(host) {
+        if let Some(error) = self.native_cast_recovery_error(host, identity) {
             return Err(error);
         }
         if self.native_session.cast.owns_playback {
             return crate::native_host::cast_session::enqueue(self, body);
         }
         let clear_return_hold = matches!(action.as_str(), "play" | "toggle-play" | "next-track");
-        self.native_execute(AppStateRequest::IssuePlayerControl {
-            schema_version: 1,
-            control: PlayerControlInput {
-                expected_queue_version: body
-                    .get("expected_queue_version")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                action,
-                playback_generation: generation,
-                item_id,
-                delta_seconds: delta,
-                target_seconds: target,
-                // Remote transport keeps separate seek and play/pause actions.
-                play_intent: None,
+        self.native_execute_for(
+            AppStateRequest::IssuePlayerControl {
+                schema_version: 1,
+                control: PlayerControlInput {
+                    expected_queue_version: body
+                        .get("expected_queue_version")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    action,
+                    playback_generation: generation,
+                    item_id,
+                    delta_seconds: delta,
+                    target_seconds: target,
+                    // Remote transport keeps separate seek and play/pause actions.
+                    play_intent: None,
+                },
+                now,
             },
-            now,
-        })?;
+            Some((host, identity)),
+        )?;
         if clear_return_hold {
             self.native_session.remote_mode_return = None;
         }
@@ -2822,6 +3329,17 @@ impl AppState {
         if let Some(failure) = crate::experimental_libav::load_cache::last_windows_failure() {
             events["last_companion_load_failure"] = failure;
         }
+        #[cfg(windows)]
+        if let Some(counts) = crate::native_host::local_video::readers::diagnostics() {
+            events["local_video_cancel"] = counts;
+        }
+        if let Some(reason) = self
+            .local_video
+            .as_ref()
+            .and_then(|library| library.last_cover_issue)
+        {
+            events["last_local_video_cover_issue"] = Value::from(reason);
+        }
         // Session ends saved across Host restarts (the trace above is per
         // process); absent when this AppState has no native data directory.
         if let Some(report) = self.cast_session_ends_report() {
@@ -2837,6 +3355,10 @@ impl AppState {
         }
         DiagnosticSnapshot {
             events,
+            local_backup: self
+                .native_storage
+                .as_ref()
+                .and_then(|s| s.local_backup_check()),
             cast: cast.trace.as_ref().map(|trace| trace.report_snapshot()),
             self_test: cast
                 .self_test
@@ -2931,7 +3453,11 @@ impl AppState {
                 clear_committed_artifact(item, true);
                 item.cache_status = default_cache_status();
                 item.cache_progress = 0.0;
-                item.cache_message = default_cache_message();
+                item.cache_message = if item.media_source.is_local() {
+                    String::new()
+                } else {
+                    default_cache_message()
+                };
             }
         }
         self.shutdown_artifact_lifetime();

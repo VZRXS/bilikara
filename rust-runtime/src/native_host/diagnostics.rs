@@ -502,7 +502,7 @@ pub(super) fn capture(
     if let Some(waiter) = with_app(|app| Ok(app.cast_session_ends_waiter()))? {
         waiter.wait();
     }
-    let (snapshot, native, diagnostics, cache_policy, installed_version, session_ends) =
+    let (mut snapshot, native, diagnostics, cache_policy, installed_version, session_ends) =
         with_app(|app| {
             app.native_authorize(identity, true)?;
             let mut diagnostics = app.native_diagnostic_snapshot();
@@ -522,7 +522,13 @@ pub(super) fn capture(
             // What tests found out: this receiver, and this machine's speed.
             diagnostics.events["cast_abilities"] = app.native().cast.abilities();
             let snapshot = app.native_core_snapshot()?;
-            let native = session::snapshot(app.native(), snapshot.current_item.as_ref());
+            let native = session::snapshot(
+                app.native(),
+                snapshot
+                    .current_item
+                    .as_ref()
+                    .filter(|item| !item.media_source.is_local()),
+            );
             Ok((
                 snapshot,
                 native,
@@ -545,11 +551,24 @@ pub(super) fn capture(
         json!(contributor_key::configured(&context.directory).unwrap_or(false));
     events["ear_monitor"] = ear_monitor(&events["ear_monitor"]);
     // Never include the login checkpoint, access URLs, tokens, or raw HTTP headers.
+    if snapshot
+        .current_item
+        .as_ref()
+        .is_some_and(|i| i.media_source.is_local())
+    {
+        snapshot.playback_program = None;
+        snapshot.automatic_volume.context = None;
+    }
     let items = snapshot
         .current_item
         .iter()
         .chain(snapshot.playlist.iter())
         .map(|item| {
+            if item.media_source.is_local() {
+                let reason = (item.cache_status == "failed")
+                    .then(|| crate::app_state::local_source::failure_code(&item.cache_message));
+                return json!({"cache_status":item.cache_status,"reason":reason});
+            }
             json!({"item_id":item.id,"bvid":item.bvid,"cache_status":item.cache_status,
             "cache_message":item.cache_message,"cache_progress":item.cache_progress,
             "artifact_set_id":item.artifact_set_id})

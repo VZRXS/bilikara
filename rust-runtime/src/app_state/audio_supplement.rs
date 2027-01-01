@@ -83,7 +83,7 @@ impl AppState {
                 .find_item(id)
                 .ok_or_else(|| rejected("item_not_found", "Song removed"))?;
             if item.cache_status != "ready"
-                || !item.media_source.is_bilibili()
+                || !matches!(item.media_source, MediaSource::Bilibili)
                 || !item.available_pages.contains(&i64::from(page))
                 || !active.refresh
             {

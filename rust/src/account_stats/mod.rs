@@ -224,11 +224,7 @@ impl<'a> Summary<'a> {
                 id,
                 session: Some(session),
                 end,
-                song: if r.play.bvid.is_empty() {
-                    r.fallback_key
-                } else {
-                    r.play.bvid
-                },
+                song: crate::media_source::stats_song_key(r.fallback_key, r.play.bvid),
                 offset: r.play.end_offset_min,
                 singer: r.member.filter(|s| !s.id.is_empty()),
                 partial: false,

@@ -6,8 +6,17 @@
 //! No recursive deletion of the cache root and no following directory symlinks.
 use super::*;
 
+#[cfg(test)]
 pub(super) fn collect(root: &Path, include_staging: bool) -> std::io::Result<usize> {
-    reclaim_derived(root, include_staging);
+    collect_checked(root, include_staging, &Default::default())
+}
+
+pub(super) fn collect_checked(
+    root: &Path,
+    include_staging: bool,
+    cleanup: &local_video::protection::Cleanup,
+) -> std::io::Result<usize> {
+    reclaim_derived(root, include_staging, cleanup);
     if include_staging {
         with_app(|app| {
             app.open_artifact_lifetime(root).map_err(storage_error)?;
@@ -16,7 +25,12 @@ pub(super) fn collect(root: &Path, include_staging: bool) -> std::io::Result<usi
         .map_err(|_| std::io::Error::other("native cache recovery failed"))?;
         let mut collected = 0;
         for area in [".retired", "artifacts", ".staging"] {
-            crate::app_state::artifact_lifetime::recover_native_artifacts(root, area)?;
+            if !cleanup.enter(&root.join(area)) {
+                continue;
+            }
+            crate::app_state::artifact_lifetime::recover_native_artifacts(root, area, |path| {
+                cleanup.permits(path)
+            })?;
             collected += crate::app_state::artifact_lifetime::collect_artifacts(None)?;
         }
         return Ok(collected);
@@ -26,11 +40,11 @@ pub(super) fn collect(root: &Path, include_staging: bool) -> std::io::Result<usi
 
 /// Audio for headphones and, when the Host starts, what a cast left behind that
 /// ended with the process. Files in use have a lease and stay.
-fn reclaim_derived(root: &Path, starting: bool) {
+fn reclaim_derived(root: &Path, starting: bool, cleanup: &local_video::protection::Cleanup) {
     use crate::experimental_libav::cast_mux::CastSession;
-    CastSession::recover_ear(root);
+    CastSession::recover_checked(root, true, |path| cleanup.permits(path));
     if starting {
-        CastSession::recover(root);
+        CastSession::recover_checked(root, false, |path| cleanup.permits(path));
     }
 }
 
@@ -50,12 +64,12 @@ mod tests {
             std::fs::create_dir_all(left(area)).unwrap();
             std::fs::write(left(area).join("song.part"), b"media").unwrap();
         }
-        reclaim_derived(&root, false);
+        reclaim_derived(&root, false, &Default::default());
         assert_eq!(
             (left(".ear").exists(), left(".cast").exists()),
             (false, true)
         );
-        reclaim_derived(&root, true);
+        reclaim_derived(&root, true, &Default::default());
         assert!(!left(".cast").exists());
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -27,7 +27,8 @@
       "av_offset_ms": 0
     },
     "capabilities": {
-      "local_videos": 1
+      "local_videos": 1,
+      "local_video_transfers": 1
     },
     "local_videos": {
       "revision": 7

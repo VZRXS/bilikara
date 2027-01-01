@@ -10,6 +10,8 @@ use sha2::{Digest, Sha256};
 #[derive(Default)]
 pub(crate) struct Revisions {
     session: u64,
+    network_session: u64,
+    archived_local: std::sync::OnceLock<bool>,
     account: u64,
     legacy: u64,
 }
@@ -17,6 +19,11 @@ pub(crate) struct Revisions {
 impl AppState {
     pub(in crate::app_state) fn observe_stats(&mut self, next: &AppStateData) {
         if let Some(current) = &self.data {
+            // Archives change only when the session changes. Do not scan
+            // the entire device history on every LAN snapshot.
+            if current.session_generation != next.session_generation {
+                self.native_session.stats_revisions.archived_local.take();
+            }
             let before = &current.user_sync;
             let after = &next.user_sync;
             if before.active != after.active
@@ -40,6 +47,44 @@ impl AppState {
     }
     pub(crate) fn stats_mirror_revision(&self) -> u64 {
         self.native_session.stats_revisions.legacy
+    }
+
+    // Match the device sheet's row comparison, before the snapshot is cut
+    // to the rating window. A grant also changes the report if only a past
+    // session contains local plays. No local record affects the closed mark.
+    pub(in crate::app_state) fn played_stats_revision(&self, include_local: bool) -> String {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut mark = DefaultHasher::new();
+        self.native_session.state_epoch.hash(&mut mark);
+        if let Some(data) = &self.data {
+            // A saved session with the current file name is excluded from
+            // device totals but still listed as a separate export choice.
+            let archived = include_local
+                && *self
+                    .native_session
+                    .stats_revisions
+                    .archived_local
+                    .get_or_init(|| {
+                        data.session_archives.iter().any(|a| {
+                            a.items
+                                .iter()
+                                .any(|p| p.media_source.as_ref().is_some_and(MediaSource::is_local))
+                        })
+                    });
+            archived.hash(&mut mark);
+            for play in &data.session_played {
+                if include_local
+                    || !play
+                        .media_source
+                        .as_ref()
+                        .is_some_and(MediaSource::is_local)
+                {
+                    play.item_id.hash(&mut mark);
+                    play.threshold_reached.hash(&mut mark);
+                }
+            }
+        }
+        format!("{:016x}", mark.finish())
     }
 }
 
@@ -83,8 +128,11 @@ impl Revisions {
         token(host, "account-history", generation, self.legacy)
     }
     fn observe(&mut self, old: &Store, new: &Store, uid: Option<&str>) {
-        if !Arc::ptr_eq(&old.room, &new.room) && !old.room.same_results(&new.room) {
+        if !Arc::ptr_eq(&old.room, &new.room) && !old.room.same_results(&new.room, true) {
             self.session += 1;
+            if !old.room.same_results(&new.room, false) {
+                self.network_session += 1;
+            }
         }
         let Some(uid) = uid else { return };
         match (old.accounts.get(uid), new.accounts.get(uid)) {
@@ -94,8 +142,13 @@ impl Revisions {
         }
     }
 
-    pub(super) fn session(&self, host: &str, generation: u64) -> String {
-        token(host, "session", generation, self.session)
+    pub(super) fn session(&self, host: &str, generation: u64, include_local: bool) -> String {
+        let revision = if include_local {
+            self.session
+        } else {
+            self.network_session
+        };
+        token(host, "session", generation, revision)
     }
     pub(super) fn account(&self, host: &str, generation: u64, local: bool) -> String {
         if local {
@@ -123,16 +176,17 @@ fn token(host: &str, scope: &str, generation: u64, revision: u64) -> String {
 }
 
 impl Room {
-    fn results(&self) -> impl Iterator<Item = (&str, bool, Option<u64>)> {
+    fn results(&self, include_local: bool) -> impl Iterator<Item = (&str, bool, Option<u64>)> {
         self.rows
             .values()
             .filter(|r| r.qualified || r.ended_ms.is_some())
+            .filter(move |r| include_local || !bilikara_rust::media_source::is_local_key(&r.key))
             .map(|r| (r.event_id.as_str(), r.qualified, r.ended_ms))
     }
-    fn same_results(&self, new: &Self) -> bool {
+    fn same_results(&self, new: &Self, include_local: bool) -> bool {
         self.session_id == new.session_id
             && self.partial_since_upgrade == new.partial_since_upgrade
-            && self.results().eq(new.results())
+            && self.results(include_local).eq(new.results(include_local))
     }
 }
 

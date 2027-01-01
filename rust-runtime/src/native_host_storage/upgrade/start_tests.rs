@@ -162,10 +162,15 @@ fn an_app_that_upgraded_at_its_start_goes_on_with_the_new_records() {
 
 /// `fault` decides which way the upgrade goes. Returns the steps of that way.
 fn cut_everywhere(version: u32, fault: Option<Fault>) -> Vec<String> {
+    let target = if version >= 6 { 8 } else { 5 };
     let mut stop = 0;
     loop {
         let dir = Fixture::new();
-        let seed = dir.seed(version);
+        let seed = if version >= 6 {
+            stored_format::with_queue(&dir, version)
+        } else {
+            dir.seed(version)
+        };
         let original = dir.bytes();
         let (opened, steps) = start(
             &dir,
@@ -191,15 +196,16 @@ fn cut_everywhere(version: u32, fault: Option<Fault>) -> Vec<String> {
         let (db, loaded) = plain(Mode::Stored, &dir);
         assert_eq!(older(loaded.clone()), seed, "{at}");
         assert_settled(&dir);
-        match dir.manifest().schema_version {
-            5 => assert!(loaded.stats_v2.is_some()),
-            _ => assert_eq!(dir.bytes(), original, "{at}"),
+        if dir.manifest().schema_version == target {
+            assert!(loaded.stats_v2.is_some());
+        } else {
+            assert_eq!(dir.bytes(), original, "{at}");
         }
         drop(db);
         let (db, loaded) = plain(Mode::Upgrade(None), &dir);
         assert_eq!(db.upgrade_failure(), None, "{at}");
         assert_eq!(older(loaded), seed, "{at}");
-        assert_eq!(dir.manifest().schema_version, 5, "{at}");
+        assert_eq!(dir.manifest().schema_version, target, "{at}");
         assert_eq!(copies(&dir), 1, "{at}");
         assert_settled(&dir);
         stop += 1;
@@ -208,7 +214,7 @@ fn cut_everywhere(version: u32, fault: Option<Fault>) -> Vec<String> {
 
 #[test]
 fn power_loss_at_any_step_leaves_one_complete_checkpoint() {
-    for version in [3, 4] {
+    for version in [3, 4, 6, 7] {
         let steps = cut_everywhere(version, None);
         for step in [
             "copy_marked",
@@ -222,6 +228,107 @@ fn power_loss_at_any_step_leaves_one_complete_checkpoint() {
             "accepted",
         ] {
             assert!(steps.iter().any(|s| s == step), "{step}: {steps:?}");
+        }
+    }
+}
+
+#[test]
+fn failed_statistics_upgrade_keeps_the_split_queue_on_every_subsequent_save() {
+    for version in [6, 7] {
+        let steps = cut_everywhere(version, Some(Fault::Unreadable));
+        assert!(steps.iter().any(|s| s == "older_replaced"));
+        for fault in [
+            Fault::Different,
+            Fault::Unreadable,
+            Fault::PartialRecord,
+            Fault::Publish,
+        ] {
+            let dir = Fixture::new();
+            let mut seed = stored_format::with_queue(&dir, version);
+            let before = dir.bytes();
+            let (opened, _) = start(
+                &dir,
+                Mode::Upgrade(None),
+                Injected {
+                    fault: Some(fault),
+                    ..Default::default()
+                },
+            );
+            let (mut db, loaded) = opened.unwrap().unwrap();
+            assert_eq!(loaded, Some(seed.clone()));
+            assert!(db.upgrade_failure().is_some());
+            assert_eq!(dir.bytes(), before);
+            assert_settled(&dir);
+            db.fault = None;
+            seed.playlist.swap(0, 1);
+            db.save(seed.clone()).unwrap();
+            assert_eq!(dir.manifest().schema_version, version);
+            drop(db);
+            let (_db, upgraded) = plain(Mode::Upgrade(None), &dir);
+            assert_eq!(older(upgraded), seed);
+            assert_eq!(dir.manifest().schema_version, 8);
+        }
+    }
+}
+
+#[test]
+fn a_newer_pre_statistics_queue_is_never_replaced_when_damaged() {
+    for version in [6, 7] {
+        let dir = Fixture::new();
+        let mut seed = stored_format::with_queue(&dir, version);
+        let (mut db, _) = plain(Mode::Stored, &dir);
+        let (old, bytes) = NativeHostStorage::read_checkpoint(&dir.dir())
+            .unwrap()
+            .unwrap();
+        let backup = db.backup_before_upgrade(&old, &bytes).unwrap();
+        assert!(backup.name.starts_with(&format!("pre-stats-v{version}-")));
+        seed.playlist.swap(0, 1);
+        db.save(seed).unwrap();
+        drop(db);
+        let path = dir
+            .dir()
+            .join("host-records")
+            .join(&dir.manifest().records["playlist"][0]);
+        fs::write(path, b"damaged").unwrap();
+        for journal in [&backup.name[..], "torn"] {
+            fs::write(dir.dir().join(JOURNAL), journal).unwrap();
+            assert_refused(&dir, "changed split queue");
+        }
+        let mut raw: serde_json::Value = serde_json::from_slice(&dir.bytes()).unwrap();
+        raw["state"]["current_item"] = json!({"broken":true});
+        fs::write(
+            dir.dir().join(CHECKPOINT_FILE),
+            serde_json::to_vec(&raw).unwrap(),
+        )
+        .unwrap();
+        assert_refused(&dir, "changed queue with unreadable state");
+    }
+}
+
+#[test]
+fn a_statistics_journal_must_not_roll_back_the_other_queue_format() {
+    for (source, wrong_target) in [(3, 8), (6, 5)] {
+        let dir = Fixture::new();
+        if source == 3 {
+            dir.seed(source);
+        } else {
+            stored_format::with_queue(&dir, source);
+        }
+        let (db, _) = plain(Mode::Stored, &dir);
+        let (mut c, bytes) = NativeHostStorage::read_checkpoint(&dir.dir())
+            .unwrap()
+            .unwrap();
+        let backup = db.backup_before_upgrade(&c, &bytes).unwrap();
+        drop(db);
+        c.schema_version = wrong_target;
+        fs::write(
+            dir.dir().join(CHECKPOINT_FILE),
+            serde_json::to_vec(&c).unwrap(),
+        )
+        .unwrap();
+        for journal in [&backup.name[..], "torn"] {
+            fs::write(dir.dir().join(JOURNAL), journal).unwrap();
+            assert_refused(&dir, "wrong queue format");
         }
     }
 }

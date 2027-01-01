@@ -434,9 +434,11 @@ pub(super) async fn run(
         s.numbers = numbers;
         s.silent = silent;
     });
-    let session = CastSession::new(&context.cache_root, media::MAX_BYTES)
-        .map(Arc::new)
-        .ok();
+    let session = CastSession::new_checked(&context.cache_root, media::MAX_BYTES, false, |p| {
+        context.cleanup.permits(p)
+    })
+    .map(Arc::new)
+    .ok();
     let a = if let Some(session) = &session {
         samples::prepare(context.clone(), session.clone(), None, &cancel).await
     } else {

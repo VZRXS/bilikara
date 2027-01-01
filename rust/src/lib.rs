@@ -63,7 +63,7 @@ pub use av_delay::{
 };
 pub use cache_planning::{
     CacheItem, CachePlan, CachePlanError, CachePlanRequest, CurrentDownload,
-    place_current_download, plan_cache_window,
+    place_current_download, plan_cache_window, plan_mixed_cache_window,
 };
 pub use download_candidate_planning::{
     PlannedUpdateCandidate, UpdateCandidateInput, UpdateCandidateRoute, UpdateCandidateSource,

@@ -14,6 +14,9 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 mod integrity;
+#[cfg(test)]
+mod local_records;
+mod originals;
 mod retention;
 pub(crate) mod stats_parts;
 #[cfg(test)]
@@ -65,6 +68,70 @@ const CHECKPOINT_VERSION: u32 = 3;
 // Hosts without account records keep the ordinary v3 checkpoint.
 const ACCOUNT_CHECKPOINT_VERSION: u32 = 4;
 const STATS_VERSION: u32 = 5;
+// v6/v7/v8 have exactly the account format of v3/v4/v5 respectively.
+// Their only additional records are the current song and the waiting queue.
+const LOCAL_OFFSET: u32 = 3;
+const FIRST_LOCAL_VERSION: u32 = CHECKPOINT_VERSION + LOCAL_OFFSET;
+const LATEST_VERSION: u32 = STATS_VERSION + LOCAL_OFFSET;
+
+fn base_version(version: u32) -> u32 {
+    match version {
+        FIRST_LOCAL_VERSION..=LATEST_VERSION => version - LOCAL_OFFSET,
+        _ => version,
+    }
+}
+
+fn has_local_records(version: u32) -> bool {
+    (FIRST_LOCAL_VERSION..=LATEST_VERSION).contains(&version)
+}
+
+// A version conflict must not enter the interrupted statistics upgrade's
+// damaged-file recovery path, which is allowed to replace a torn manifest.
+fn local_version_error() -> NativeStorageError {
+    NativeStorageError::new(
+        "native_storage_version",
+        "Local records require checkpoint version 6 or later; original files preserved",
+    )
+}
+
+fn check_local_format(version: u32, state: &AppStateSeed) -> Result<(), NativeStorageError> {
+    if !has_local_records(version) && state.contains_local_records() {
+        return Err(local_version_error());
+    }
+    Ok(())
+}
+
+// An invalid local ID can fail strict deserialization before the typed check.
+// Recognize only source/key fields on records, never arbitrary text (a song
+// may be called "local") or user-defined preference maps.
+fn local_record_marker(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Array(entries) => entries.iter().any(local_record_marker),
+        serde_json::Value::Object(fields) => {
+            value["media_source"]["provider"] == "local"
+                || value["key"]
+                    .as_str()
+                    .is_some_and(|key| key.starts_with("local:"))
+                || fields.iter().any(|(field, part)| {
+                    matches!(
+                        field.as_str(),
+                        "current_item"
+                            | "playlist"
+                            | "backup"
+                            | "history"
+                            | "session_history"
+                            | "session_played"
+                            | "session_archives"
+                            | "previous_session"
+                            | "played_session"
+                            | "items"
+                    ) && local_record_marker(part)
+                })
+        }
+        _ => false,
+    }
+}
+
 const RECOVERY: &str = "restore_verified_pre_upgrade_copy";
 #[cfg(any(test, feature = "native-host"))]
 pub(crate) mod tree;
@@ -72,12 +139,12 @@ pub(crate) mod tree;
 pub(crate) mod upgrade;
 
 /// What a caller wants to do with the format on disk. The file alone decides
-/// which one is read and written: v5 stays v5, everything older stays v3/v4.
+/// which one is read and written. Statistics never change the queue format.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Mode<'a> {
     #[default]
     Stored,
-    /// Turns an older checkpoint into v5 before anybody uses it, or opens it
+    /// Turns an older checkpoint into v5 or v8 before anybody uses it, or opens it
     /// as it is. A Host names its login: only a library that syncs this
     /// account is upgraded.
     #[cfg_attr(not(any(test, feature = "native-host")), allow(dead_code))]
@@ -96,17 +163,48 @@ impl Mode<'_> {
     }
 }
 
-const CHECKPOINT_FILE: &str = "host-state.json";
+#[cfg_attr(not(feature = "native-host"), allow(dead_code))]
+mod upgrade_files;
+use originals::{MANIFEST_PENDING, RECORD_PENDING};
+#[cfg(any(test, feature = "native-host"))]
+use upgrade_files::COPIES;
+use upgrade_files::{CHECKPOINT_FILE, has_upgrade_files};
 #[cfg(test)]
 const V1_BACKUP_FILE: &str = "host-state.v1.backup.json";
 const MAX_CHECKPOINT_BYTES: u64 = 32 * 1024 * 1024;
 const RECORD_CHUNK_BYTES: usize = 1024 * 1024;
+
+/// A read-only diagnostic task. Its path never enters serialized state.
+#[cfg(feature = "native-host")]
+pub(crate) struct LocalBackupCheck(PathBuf);
 
 #[derive(Debug)]
 pub(crate) struct NativeStorageError {
     pub(crate) kind: &'static str,
     pub(crate) message: String,
     pub(crate) details: serde_json::Value,
+    space_failure: bool,
+}
+
+/// Outcome of the local-format switch, independent of the underlying I/O
+/// error. Only UnchangedRetryable allows another attempt on this writer.
+#[cfg(any(test, feature = "native-host"))]
+#[derive(Debug)]
+#[cfg_attr(not(test), allow(dead_code))] // Used by the source registration caller.
+pub(crate) enum LocalVideoEnableError {
+    UnchangedRetryable(NativeStorageError),
+    UnchangedBlocked(NativeStorageError),
+    CommittedUnverified {
+        version: u32,
+        source: NativeStorageError,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(any(test, feature = "native-host")), allow(dead_code))]
+enum WriteBlock {
+    DamagedSource,
+    CommittedUnverified(u32),
 }
 
 impl NativeStorageError {
@@ -115,7 +213,40 @@ impl NativeStorageError {
             kind,
             message: message.into(),
             details: serde_json::json!({}),
+            space_failure: false,
         }
+    }
+
+    /// True only for a failed space budget or a confirmed full disk/quota.
+    /// Independent of the public failure kind, wording and JSON details.
+    #[cfg(any(test, feature = "native-host"))]
+    pub(crate) fn is_space_failure(&self) -> bool {
+        self.space_failure
+    }
+
+    #[cfg(any(test, feature = "native-host"))]
+    fn space_query(operation: &str, error: io::Error) -> Self {
+        let mut failure = Self::io(operation, error);
+        // A failed query establishes no limit on the available capacity.
+        failure.space_failure = false;
+        failure
+    }
+
+    fn checkpoint_write(error: serde_json::Error, remaining: u64) -> Self {
+        if remaining == 0 {
+            return Self::new(
+                "native_storage_full",
+                "Checkpoint exceeds the 32 MiB storage limit",
+            );
+        }
+        let mut failure = Self::new(
+            "native_storage_write",
+            format!("Write checkpoint failed ({:?})", error.classify()),
+        );
+        if error.is_io() {
+            failure.space_failure = out_of_space(&error.into());
+        }
+        failure
     }
 
     pub(crate) fn io(operation: &str, error: io::Error) -> Self {
@@ -124,10 +255,30 @@ impl NativeStorageError {
             "native_storage_io",
             format!("{operation}: {:?}", error.kind()),
         );
+        failure.space_failure = out_of_space(&error);
         failure.details["io_kind"] = serde_json::json!(format!("{:?}", error.kind()));
         failure.details["os_error"] = serde_json::json!(error.raw_os_error());
         failure
     }
+}
+
+fn out_of_space(error: &io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{
+            ERROR_DISK_FULL, ERROR_DISK_QUOTA_EXCEEDED, ERROR_HANDLE_DISK_FULL,
+        };
+        if matches!(
+            error.raw_os_error().map(|code| code as u32),
+            Some(ERROR_HANDLE_DISK_FULL | ERROR_DISK_FULL | ERROR_DISK_QUOTA_EXCEEDED)
+        ) {
+            return true;
+        }
+    }
+    matches!(
+        error.kind(),
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+    )
 }
 
 /// Describe malformed persisted JSON without echoing saved values or secrets.
@@ -168,8 +319,106 @@ pub(crate) fn json_error_detail(error: &serde_json::Error) -> String {
 struct Checkpoint {
     schema_version: u32,
     state: AppStateSeed,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "unique_records"
+    )]
     records: BTreeMap<String, Vec<String>>,
+}
+
+// BTreeMap's ordinary deserializer silently replaces a duplicate record.
+fn unique_records<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, Vec<String>>, D::Error> {
+    struct Records;
+    impl<'de> serde::de::Visitor<'de> for Records {
+        type Value = BTreeMap<String, Vec<String>>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a checkpoint record map")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut entries: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut records = BTreeMap::new();
+            while let Some((name, files)) = entries.next_entry()? {
+                if records.insert(name, files).is_some() {
+                    return Err(serde::de::Error::custom("duplicate checkpoint record"));
+                }
+            }
+            Ok(records)
+        }
+    }
+    deserializer.deserialize_map(Records)
+}
+
+impl Checkpoint {
+    // The same whitelist applies to a live manifest and a rollback manifest
+    // whose references the collector must protect.
+    fn valid_manifest(&self, bytes: &[u8]) -> bool {
+        const FIELDS: [&str; 9] = [
+            "history",
+            "session_history",
+            "session_played",
+            "session_archives",
+            "previous_session",
+            "backup",
+            "gatcha_pool_preferences",
+            "user_sync",
+            "stats_v2",
+        ];
+        let count = match base_version(self.schema_version) {
+            1 => 0,
+            2 => 6,
+            3 => 7,
+            4 => 8,
+            5 => 9,
+            _ => return false,
+        };
+        let local = has_local_records(self.schema_version);
+        let queue = if local {
+            &["current_item", "playlist"][..]
+        } else {
+            &[]
+        };
+        self.records.len() == count + queue.len()
+            && FIELDS[..count].iter().chain(queue).all(|name| {
+                self.records.get(*name).is_some_and(|files| {
+                    !files.is_empty() && files.iter().all(|s| retention::piece(s))
+                })
+            })
+            && self.state.user_sync.is_empty()
+            && (!local || self.empty_inline_records(bytes))
+    }
+
+    // AppStateSeed defaults both fields when absent in legacy files. The new
+    // formats require explicit null and [] so old readers reach the version check.
+    fn empty_inline_records(&self, bytes: &[u8]) -> bool {
+        #[derive(Deserialize)]
+        struct Manifest {
+            #[serde(rename = "state")]
+            _state: Slots,
+        }
+        #[derive(Deserialize)]
+        struct Slots {
+            #[serde(rename = "current_item")]
+            _current: (),
+            #[serde(rename = "playlist")]
+            _waiting: [(); 0],
+        }
+        let s = &self.state;
+        s.history.is_empty()
+            && s.session_history.is_empty()
+            && s.session_played.is_empty()
+            && s.session_archives.is_empty()
+            && s.previous_session.is_none()
+            && s.backup.is_none()
+            && s.gatcha_pool_preferences.is_empty()
+            && serde_json::from_slice::<Manifest>(bytes).is_ok()
+    }
 }
 
 #[derive(Debug)]
@@ -184,8 +433,15 @@ pub(crate) struct NativeHostStorage {
     retention: retention::Retention,
     integrity: integrity::Integrity,
     last_state: Option<AppStateSeed>,
+    // Set from the committed manifest only, never from an authority sidecar.
+    stored_version: Option<u32>,
+    // An unreadable source or unconfirmed local upgrade must be reopened
+    // before changes (including integrity repairs) may touch this library.
+    write_blocked: Option<WriteBlock>,
+    // Fixed scratch names that hold, or may hold, a registered original.
+    held_pending: Vec<&'static str>,
     pub(crate) parts: stats_parts::Index,
-    // This checkpoint is v5, or its next save makes it v5.
+    // This checkpoint uses scoped statistics, or its next save enables them.
     stats_format: bool,
     // Why this start kept the older format, for the user and the diagnostics.
     #[cfg(any(test, feature = "native-host"))]
@@ -382,6 +638,9 @@ impl NativeHostStorage {
             lock,
             _import_lock: import_lock,
             last_state: None,
+            stored_version: None,
+            write_blocked: None,
+            held_pending: Vec::new(),
             parts: Default::default(),
             stats_format: mode.isolated(),
             #[cfg(any(test, feature = "native-host"))]
@@ -393,20 +652,30 @@ impl NativeHostStorage {
             #[cfg(test)]
             bytes_written: Default::default(),
         };
-        // The import tool only looks at a copy. It must not change it.
-        #[cfg(any(test, feature = "native-host"))]
         if !offline_import {
-            storage.clear_staging();
+            storage.hold_occupied_pending();
         }
         if mode.isolated() {
             storage.clear_pending();
         }
         let mut layouts = stats_parts::Layouts::default();
-        let loaded = storage.load_with_layouts(&mut layouts);
+        let loaded = storage.load_with_layouts(&mut layouts).map(|saved| {
+            saved.map(|checkpoint| {
+                storage.stored_version = Some(checkpoint.schema_version);
+                checkpoint.state
+            })
+        });
         #[cfg(any(test, feature = "native-host"))]
         let loaded = if offline_import {
             loaded
         } else {
+            // A partial copy or even its marker can be the only evidence
+            // of a lost checkpoint. Never clean up before reading the live
+            // library, or during offline import verification.
+            if matches!(loaded, Ok(Some(_))) {
+                storage.clear_staging();
+                storage.clear_local_staging();
+            }
             storage.upgrade_at_start(loaded, mode, &mut layouts)
         };
         let state = loaded.map_err(|mut error| {
@@ -416,11 +685,14 @@ impl NativeHostStorage {
             }
             error
         })?;
+        if !offline_import
+            && (storage.stored_version.is_some_and(has_local_records)
+                || state.as_ref().is_some_and(|s| s.stats_v2.is_some()))
+        {
+            storage.clear_pending();
+        }
         if let Some(saved) = state.as_ref().filter(|s| s.stats_v2.is_some()) {
             storage.stats_format = true;
-            if !offline_import {
-                storage.clear_pending();
-            }
             let raw = Self::read_backup(&storage.directory.join(CHECKPOINT_FILE))
                 .map_err(|e| NativeStorageError::io("Read verified manifest", e))?;
             let c: Checkpoint = serde_json::from_slice(&raw).map_err(|_| {
@@ -454,24 +726,26 @@ impl NativeHostStorage {
 
     #[cfg(test)]
     pub(crate) fn load(&self) -> Result<Option<AppStateSeed>, NativeStorageError> {
-        self.load_with_layouts(&mut Default::default())
+        Ok(self
+            .load_with_layouts(&mut Default::default())?
+            .map(|c| c.state))
     }
 
     fn load_with_layouts(
         &self,
         layouts: &mut stats_parts::Layouts,
-    ) -> Result<Option<AppStateSeed>, NativeStorageError> {
+    ) -> Result<Option<Checkpoint>, NativeStorageError> {
         let Some((checkpoint, bytes)) = Self::read_with_layouts(&self.directory, layouts)? else {
             return Ok(None);
         };
         #[cfg(test)]
-        if self.stats_format && checkpoint.schema_version < STATS_VERSION {
+        if self.stats_format && base_version(checkpoint.schema_version) < STATS_VERSION {
             self.backup_before_upgrade(&checkpoint, &bytes)?;
         }
         if !self.stats_format && checkpoint.schema_version < CHECKPOINT_VERSION {
             self.preserve_checkpoint(checkpoint.schema_version, &bytes)?;
         }
-        Ok(Some(checkpoint.state))
+        Ok(Some(checkpoint))
     }
 
     /// Same checkpoint/chunk validation as startup, without creating directories,
@@ -491,11 +765,30 @@ impl NativeHostStorage {
         directory: &Path,
         layouts: &mut stats_parts::Layouts,
     ) -> Result<Option<(Checkpoint, Vec<u8>)>, NativeStorageError> {
-        check_regular_or_missing(&directory.join(CHECKPOINT_FILE))?;
-        let file = match private_options()
-            .read(true)
-            .open(directory.join(CHECKPOINT_FILE))
+        let saved = Self::read_manifest(directory, &directory.join(CHECKPOINT_FILE), layouts)?;
+        // Both kinds of upgrade require an existing checkpoint. Losing the
+        // live manifest must never turn such a directory into a fresh library.
+        if saved.is_none()
+            && has_upgrade_files(directory)
+                .map_err(|e| NativeStorageError::io("Inspect upgrade directory", e))?
         {
+            let mut error = NativeStorageError::new(
+                "native_storage_invalid",
+                "Missing checkpoint beside upgrade backups; remaining files preserved",
+            );
+            error.details["recovery"] = serde_json::json!(RECOVERY);
+            return Err(error);
+        }
+        Ok(saved)
+    }
+
+    fn read_manifest(
+        directory: &Path,
+        path: &Path,
+        layouts: &mut stats_parts::Layouts,
+    ) -> Result<Option<(Checkpoint, Vec<u8>)>, NativeStorageError> {
+        check_regular_or_missing(path)?;
+        let file = match private_options().read(true).open(path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(NativeStorageError::io("Open checkpoint", error)),
@@ -520,33 +813,38 @@ impl NativeHostStorage {
             ));
         }
         let mut checkpoint: Checkpoint = serde_json::from_slice(&bytes).map_err(|error| {
+            if let Ok(raw) = serde_json::from_slice::<serde_json::Value>(&bytes)
+                && matches!(raw["schema_version"].as_u64(), Some(1..=5))
+                && local_record_marker(&raw["state"])
+            {
+                return local_version_error();
+            }
             NativeStorageError::new(
                 "native_storage_invalid",
                 format!("Checkpoint is incomplete or incompatible: host-state.json: {}; the original file has been preserved", json_error_detail(&error)),
             )
         })?;
         let version = checkpoint.schema_version;
-        if !(1..=STATS_VERSION).contains(&version) {
+        if !(1..=LATEST_VERSION).contains(&version) {
             return Err(NativeStorageError::new(
                 "native_storage_version",
                 format!(
-                    "Unsupported host-state.json checkpoint version {version}; supported versions: 1 through {STATS_VERSION}; the original file has been preserved"
+                    "Unsupported host-state.json checkpoint version {version}; supported versions: 1 through {LATEST_VERSION}; the original file has been preserved"
                 ),
             ));
         }
-        if checkpoint.records.len() != [0, 0, 6, 7, 8, 9][version as usize]
-            || checkpoint.records.contains_key("gatcha_pool_preferences") != (version >= 3)
-            || checkpoint.records.contains_key("user_sync") != (version >= 4)
-            || checkpoint.records.contains_key("stats_v2") != (version >= 5)
-            || !checkpoint.state.user_sync.is_empty()
-        {
+        check_local_format(version, &checkpoint.state)?;
+        if !checkpoint.valid_manifest(&bytes) {
             return Err(NativeStorageError::new(
                 "native_storage_invalid",
                 "host-state.json: record manifest is incomplete; original files preserved",
             ));
         }
-        let restored = Self::restore_records(directory, &mut checkpoint, layouts);
-        if version == STATS_VERSION {
+        // Check inline fields before pieces can replace them, then the full
+        // library. Live reads, copy verification and offline import share this.
+        let restored = Self::restore_records(directory, &mut checkpoint, layouts)
+            .and_then(|()| check_local_format(version, &checkpoint.state));
+        if has_local_records(version) || version == STATS_VERSION {
             // Startup, inspection and import all refuse the same damage here.
             restored
                 .and_then(|()| {
@@ -570,17 +868,19 @@ impl NativeHostStorage {
     /// Only published names are authoritative. A busy temporary file can be
     /// cleaned at the next open. Actual saves still require writable files.
     fn clear_pending(&self) {
-        let clean = |pending: PathBuf| {
-            if fs::symlink_metadata(&pending).is_ok_and(|m| m.is_file())
+        let clean = |directory: &Path, name| {
+            let pending = directory.join(name);
+            if !self.held_pending.contains(&name)
+                && fs::symlink_metadata(&pending).is_ok_and(|m| m.is_file())
                 && fs::remove_file(pending).is_err()
             {
                 eprintln!("[native-storage] pending cleanup deferred");
             }
         };
-        clean(self.directory.join("host-state.pending"));
+        clean(&self.directory, MANIFEST_PENDING);
         let records = self.directory.join("host-records");
         if fs::symlink_metadata(&records).is_ok_and(|m| m.is_dir()) {
-            clean(records.join("record.pending"));
+            clean(&records, RECORD_PENDING);
         }
     }
 
@@ -661,6 +961,30 @@ impl NativeHostStorage {
         Ok(directory)
     }
 
+    /// Also used when switching formats. Only these two fields move on that
+    /// write, so even non-canonical older records keep their original pieces.
+    fn split_queue(
+        &self,
+        directory: &Path,
+        checkpoint: &mut Checkpoint,
+    ) -> Result<(), NativeStorageError> {
+        macro_rules! record {
+            ($field:ident) => {{
+                let value = std::mem::take(&mut checkpoint.state.$field);
+                let bytes = serde_json::to_vec(&value).map_err(|_| {
+                    NativeStorageError::new("native_storage_write", "Cannot serialize queue")
+                })?;
+                checkpoint.records.insert(
+                    stringify!($field).into(),
+                    self.write_pieces(directory, &bytes)?,
+                );
+            }};
+        }
+        record!(current_item);
+        record!(playlist);
+        Ok(())
+    }
+
     fn split_records(
         &self,
         checkpoint: &mut Checkpoint,
@@ -698,7 +1022,10 @@ impl NativeHostStorage {
         }
         let mut index = stats_parts::Index::default();
         let mut reused = Vec::new();
-        if checkpoint.schema_version >= ACCOUNT_CHECKPOINT_VERSION {
+        if has_local_records(checkpoint.schema_version) {
+            self.split_queue(&directory, checkpoint)?;
+        }
+        if base_version(checkpoint.schema_version) >= ACCOUNT_CHECKPOINT_VERSION {
             let sync = std::mem::take(&mut checkpoint.state.user_sync);
             let files = if self.stats_format {
                 self.write_legacy(&directory, sync, &mut index, &mut reused)?
@@ -758,7 +1085,7 @@ impl NativeHostStorage {
                 Err(error) => return Err(NativeStorageError::io("Verify record", error)),
             };
             if needs_write {
-                let pending = directory.join("record.pending");
+                let pending = self.pending_file(directory, RECORD_PENDING)?;
                 check_regular_or_missing(&pending)?;
                 let mut options = private_options();
                 if self.stats_format {
@@ -848,6 +1175,8 @@ impl NativeHostStorage {
                 } else {
                     fs::rename(&pending, &path)
                         .map_err(|e| NativeStorageError::io("Publish record", e))?;
+                    #[cfg(test)]
+                    self.crash_point("replaced")?;
                 }
             }
             files.push(name);
@@ -863,13 +1192,7 @@ impl NativeHostStorage {
                 "Saved records are incomplete or corrupt; original files preserved",
             )
         };
-        if name.len() != 69
-            || !name.ends_with(".part")
-            || !name.as_bytes()[..64]
-                .iter()
-                .copied()
-                .all(|b| b.is_ascii_hexdigit())
-        {
+        if !retention::piece(name) {
             return Err(invalid());
         }
         let path = directory.join(name);
@@ -882,7 +1205,9 @@ impl NativeHostStorage {
             .take(RECORD_CHUNK_BYTES as u64 + 1)
             .read_to_end(&mut chunk)
             .map_err(|e| NativeStorageError::io("Read record", e))?;
-        if chunk.len() > RECORD_CHUNK_BYTES || format!("{:x}.part", Sha256::digest(&chunk)) != name
+        if chunk.is_empty()
+            || chunk.len() > RECORD_CHUNK_BYTES
+            || format!("{:x}.part", Sha256::digest(&chunk)) != name
         {
             return Err(invalid());
         }
@@ -907,13 +1232,17 @@ impl NativeHostStorage {
             return Ok(());
         }
         let directory = root.join("host-records");
-        if !fs::symlink_metadata(&directory)
-            .is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink())
-        {
-            return Err(NativeStorageError::new(
-                "native_storage_invalid",
-                "host-records: missing or invalid record directory; original files preserved",
-            ));
+        match fs::symlink_metadata(&directory) {
+            Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => (),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                return Err(NativeStorageError::io("Inspect record directory", e));
+            }
+            _ => {
+                return Err(NativeStorageError::new(
+                    "native_storage_invalid",
+                    "host-records: missing or invalid record directory; original files preserved",
+                ));
+            }
         }
         let invalid = || {
             NativeStorageError::new(
@@ -924,38 +1253,32 @@ impl NativeHostStorage {
         let mut value = serde_json::to_value(&checkpoint.state).map_err(|_| invalid())?;
         let mut stats = None;
         let mut legacy = None;
+        // valid_manifest checked the exact field set before any file I/O.
         for (field, files) in &checkpoint.records {
-            if ![
-                "history",
-                "session_history",
-                "session_played",
-                "session_archives",
-                "previous_session",
-                "backup",
-                "gatcha_pool_preferences",
-                "user_sync",
-                "stats_v2",
-            ]
-            .contains(&field.as_str())
-                || files.is_empty()
-            {
-                return Err(invalid());
-            }
             let mut bytes = Vec::new();
             for name in files {
                 let chunk = Self::read_piece(&directory, name)?;
                 bytes.extend(chunk);
             }
-            if field == "user_sync" && checkpoint.schema_version == STATS_VERSION {
+            if field == "user_sync" && base_version(checkpoint.schema_version) == STATS_VERSION {
                 legacy = Some(stats_parts::decode_legacy(&bytes).ok_or_else(invalid)?);
             } else if field == "stats_v2" {
                 let store = stats_parts::decode_stats(&bytes, layouts).ok_or_else(invalid)?;
+                if !has_local_records(checkpoint.schema_version) && store.contains_local_records() {
+                    return Err(local_version_error());
+                }
                 if !store.valid() {
                     return Err(invalid());
                 }
                 stats = Some(store);
             } else {
                 value[field] = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+                if !has_local_records(checkpoint.schema_version)
+                    && !matches!(field.as_str(), "gatcha_pool_preferences" | "user_sync")
+                    && local_record_marker(&value[field])
+                {
+                    return Err(local_version_error());
+                }
             }
         }
         checkpoint.state = serde_json::from_value(value).map_err(|_| invalid())?;
@@ -973,8 +1296,33 @@ impl NativeHostStorage {
         Ok(())
     }
 
+    fn ensure_writable(&self) -> Result<(), NativeStorageError> {
+        if self.write_blocked.is_some() {
+            return Err(NativeStorageError::new(
+                "native_storage_invalid",
+                "Checkpoint verification failed; reopen storage before saving",
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "native-host")]
+    pub(crate) fn local_checkpoint_ready(&self) -> Result<bool, NativeStorageError> {
+        self.ensure_writable()?;
+        Ok(self.stored_version.is_some_and(has_local_records))
+    }
+
+    fn version_for(&self, base: u32) -> u32 {
+        if self.stored_version.is_some_and(has_local_records) {
+            base + LOCAL_OFFSET
+        } else {
+            base
+        }
+    }
+
     /// Publishes a checkpoint and leaves the records of the one before.
     fn write(&mut self, mut state: AppStateSeed) -> Result<Option<Checkpoint>, NativeStorageError> {
+        self.ensure_writable()?;
         if self.stats_format {
             #[cfg(test)]
             let start = std::time::Instant::now();
@@ -1000,20 +1348,19 @@ impl NativeHostStorage {
                 "Private record and checkpoint mode disagree",
             ));
         }
-        let version = if self.stats_format {
+        let version = self.version_for(if self.stats_format {
             STATS_VERSION
         } else if state.user_sync.is_empty() {
             CHECKPOINT_VERSION
         } else {
             ACCOUNT_CHECKPOINT_VERSION
-        };
-        if version == ACCOUNT_CHECKPOINT_VERSION
-            && self
-                .last_state
-                .as_ref()
-                .is_some_and(|s| s.user_sync.is_empty())
+        });
+        check_local_format(version, &state)?;
+        if version == self.version_for(ACCOUNT_CHECKPOINT_VERSION)
+            && self.stored_version == Some(self.version_for(CHECKPOINT_VERSION))
+            && (has_local_records(version) || self.last_state.is_some())
             && let Some((previous, bytes)) = Self::read_checkpoint(&self.directory)?
-            && previous.schema_version == CHECKPOINT_VERSION
+            && Some(previous.schema_version) == self.stored_version
         {
             self.preserve_checkpoint(previous.schema_version, &bytes)?;
         }
@@ -1035,9 +1382,29 @@ impl NativeHostStorage {
         } else {
             None
         };
+        self.publish_checkpoint(&checkpoint, |_| Ok(()))?;
+        // A normal save is committed. Do not leave the live authority older
+        // than the disk, even if directory sync was unavailable.
+        if self.sync_checkpoint().is_err() {
+            eprintln!("[native-storage] checkpoint committed; directory sync failed");
+        }
+        if let Some(g) = generation {
+            self.install_generation(g);
+        }
+        self.stored_version = Some(version);
+        self.last_state = Some(state);
+        self.parts = parts;
+        Ok(Some(checkpoint))
+    }
+
+    fn publish_checkpoint(
+        &self,
+        checkpoint: &Checkpoint,
+        before_replace: impl FnOnce(&Path) -> Result<(), NativeStorageError>,
+    ) -> Result<(), NativeStorageError> {
         // A fixed scratch name is safe under the lifetime lock. An abandoned
         // file is never read as a checkpoint, and is truncated on the next save.
-        let temp = self.directory.join("host-state.pending");
+        let temp = self.pending_file(&self.directory, MANIFEST_PENDING)?;
         check_regular_or_missing(&temp)?;
         let result = (|| {
             let file = private_options()
@@ -1050,19 +1417,8 @@ impl NativeHostStorage {
                 inner: io::BufWriter::new(file),
                 remaining: MAX_CHECKPOINT_BYTES,
             };
-            serde_json::to_writer(&mut writer, &checkpoint).map_err(|error| {
-                if writer.remaining == 0 {
-                    NativeStorageError::new(
-                        "native_storage_full",
-                        "Checkpoint exceeds the 32 MiB storage limit",
-                    )
-                } else {
-                    NativeStorageError::new(
-                        "native_storage_write",
-                        format!("Write checkpoint failed ({:?})", error.classify()),
-                    )
-                }
-            })?;
+            serde_json::to_writer(&mut writer, checkpoint)
+                .map_err(|e| NativeStorageError::checkpoint_write(e, writer.remaining))?;
             writer
                 .flush()
                 .map_err(|error| NativeStorageError::io("Flush checkpoint", error))?;
@@ -1081,6 +1437,7 @@ impl NativeHostStorage {
             drop(writer);
             #[cfg(test)]
             self.crash_point("manifest_synced")?;
+            before_replace(&temp)?;
             #[cfg(test)]
             if self.fault == Some(upgrade::Fault::ExitBeforeReplace) {
                 std::process::exit(91);
@@ -1092,29 +1449,23 @@ impl NativeHostStorage {
                     io::ErrorKind::StorageFull.into(),
                 ));
             }
-            // Same-directory rename is the commit point: do not report failure
-            // after it and leave the live authority older than the saved state.
+            // The only commit point. A failure returned here still leaves
+            // the previous manifest authoritative.
             fs::rename(&temp, self.directory.join(CHECKPOINT_FILE))
                 .map_err(|error| NativeStorageError::io("Replace checkpoint", error))?;
-            #[cfg(test)]
-            let _ = self.crash_point("manifest_replaced");
-            // The rename is already committed. Keep the in-memory authority
-            // current even if a filesystem cannot complete directory sync.
-            if sync_directory(&self.directory).is_err() {
-                eprintln!("[native-storage] checkpoint committed; directory sync failed");
-            }
             Ok(())
         })();
         if let Err(error) = result {
             let _ = fs::remove_file(&temp);
             return Err(error);
         }
-        if let Some(g) = generation {
-            self.install_generation(g);
-        }
-        self.last_state = Some(state);
-        self.parts = parts;
-        Ok(Some(checkpoint))
+        Ok(())
+    }
+
+    fn sync_checkpoint(&self) -> Result<(), NativeStorageError> {
+        #[cfg(test)]
+        self.crash_point("manifest_replaced")?;
+        sync_directory(&self.directory)
     }
 }
 

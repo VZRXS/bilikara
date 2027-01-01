@@ -356,7 +356,22 @@ fn normalize_entries(entries: &[Value]) -> Vec<Value> {
         .collect()
 }
 
+// Legacy catalog rows have no provider. Reject an explicitly different
+// source before extracting a BV or allowing it to shadow a genuine upload.
+pub(crate) fn catalog_source(entry: &Map<String, Value>) -> bool {
+    entry
+        .get("media_source")
+        .is_none_or(|source| source["provider"] == "bilibili")
+        && !entry
+            .get("key")
+            .and_then(Value::as_str)
+            .is_some_and(|key| key.starts_with("local:"))
+}
+
 pub(crate) fn normalize_entry(entry: &Map<String, Value>) -> Option<Value> {
+    if !catalog_source(entry) {
+        return None;
+    }
     let bvid = text(entry, &["bvid"]);
     let title = text(entry, &["title"]);
     if !valid_bvid(&bvid) || title.is_empty() || title == "已失效视频" {
@@ -480,6 +495,7 @@ fn default_timeout_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app_state::local_source::fixture as local;
 
     #[test]
     fn catalog_upload_revoked_before_send_never_contacts_the_receiver() {
@@ -542,7 +558,18 @@ mod tests {
                     .unwrap();
                 let mut body = vec![0; len];
                 reader.read_exact(&mut body).unwrap();
-                assert!(!String::from_utf8_lossy(&body).contains("fixture_private_key"));
+                let body = String::from_utf8(body).unwrap();
+                for marker in [
+                    "fixture_private_key",
+                    "PRIVATE-",
+                    local::FILE,
+                    "local:host:",
+                ] {
+                    assert!(!body.contains(marker));
+                }
+                let payload: Value = serde_json::from_str(&body).unwrap();
+                assert_eq!(payload["records"].as_array().unwrap().len(), 1);
+                assert_eq!(payload["records"][0]["title"], "Song");
                 let reply = r#"{"skipped_unqualified":1,"unqualified_bvids":["private-id"]}"#;
                 write!(
                     stream,
@@ -554,7 +581,11 @@ mod tests {
             }
         });
         for configured in [true, false] {
-            let mut request = json!({"base_url":url,"operation":"enqueue_append","entries":[{"bvid":"BV1xx411c7mD","title":"Song"}]});
+            let mut forged = json!(local::item(local::FILE));
+            forged["bvid"] = json!("BV1xx411c7mD");
+            let mut request = json!({"base_url":url,"operation":"enqueue_append","entries":[
+                forged, {"bvid":"BV1xx411c7mD","title":"Song"}
+            ]});
             if configured {
                 request["authorization"] = json!("Bearer fixture_private_key");
             }
@@ -568,6 +599,33 @@ mod tests {
             assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
         }
         server.join().unwrap();
+    }
+
+    #[test]
+    fn shared_catalog_payload_excludes_marked_local_rows_before_deduplication() {
+        let song = local::item(local::FILE);
+        let mut forged = json!(song);
+        forged["bvid"] = json!("BV1xx411c7mD");
+        let key_only = json!({"key":song.media_source.local_key(), "bvid":"BV1zz411c7mD", "title":local::TITLE});
+        let online = json!({"bvid":"BV1xx411c7mD", "title":"Song"});
+        for (operation, expected) in [
+            ("append", json!({"attempted":0, "added":0})),
+            ("enqueue_append", json!({"accepted":false, "count":0})),
+        ] {
+            let request = serde_json::from_value(json!({
+                "base_url":"http://127.0.0.1:1", "operation":operation,
+                "entries":[song, forged, key_only]
+            }))
+            .unwrap();
+            assert_eq!(execute_cloudflare(&request).unwrap(), expected);
+        }
+        let mixed = normalize_entries(&[json!(song), forged, key_only, online.clone()]);
+        assert_eq!(mixed, normalize_entries(&[online]));
+        assert_eq!(mixed.len(), 1);
+        let payload = json!({"records":mixed}).to_string();
+        for marker in ["PRIVATE-", local::FILE, "local:host:", &song.id] {
+            assert!(!payload.contains(marker));
+        }
     }
 
     #[test]

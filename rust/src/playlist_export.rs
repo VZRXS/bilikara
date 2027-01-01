@@ -10,8 +10,27 @@ use std::sync::OnceLock;
 pub const DEFAULT_PAGE_SIZE: usize = 80;
 pub const PROJECT_URL: &str = "https://github.com/VZRXS/bilikara";
 
+/// An export carries a provider label, never a local file identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportSource {
+    Bilibili,
+    YouTube,
+    Local,
+}
+
+impl ExportSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Bilibili => "哔哩哔哩",
+            Self::YouTube => "YouTube",
+            Self::Local => "本地视频",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ExportEntry {
+    pub source: Option<ExportSource>,
     pub title: String,
     pub display_title: String,
     pub requester_name: String,
@@ -26,7 +45,14 @@ pub struct ExportEntry {
 }
 
 impl ExportEntry {
+    pub fn is_local(&self) -> bool {
+        self.source == Some(ExportSource::Local)
+    }
+
     pub fn image_title(&self) -> String {
+        if self.is_local() {
+            return self.display_title.clone();
+        }
         let title = clean_display_title(&self.title, &self.display_title, &self.part_title);
         if title.is_empty() {
             "未命名歌曲".into()
@@ -36,6 +62,9 @@ impl ExportEntry {
     }
 
     pub fn video_id(&self) -> String {
+        if self.is_local() {
+            return String::new();
+        }
         static BV: OnceLock<Regex> = OnceLock::new();
         static AV: OnceLock<Regex> = OnceLock::new();
         let bv = BV.get_or_init(|| Regex::new(r"(?i)BV[0-9A-Za-z]+").unwrap());
@@ -50,7 +79,7 @@ impl ExportEntry {
     }
 
     pub fn csv_fields(&self, number: usize, time: String) -> [String; 11] {
-        [
+        let mut result = [
             number.to_string(),
             self.display_title.clone(),
             self.video_id(),
@@ -62,7 +91,13 @@ impl ExportEntry {
             self.resolved_url.clone(),
             self.original_url.clone(),
             self.part_title.clone(),
-        ]
+        ];
+        if self.is_local() {
+            for column in [4, 5, 8, 9, 10] {
+                result[column].clear();
+            }
+        }
+        result
     }
 }
 

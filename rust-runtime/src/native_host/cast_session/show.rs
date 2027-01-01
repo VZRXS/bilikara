@@ -392,9 +392,12 @@ pub(super) struct Shared {
     transcoder: std::sync::OnceLock<Encoder>,
     /// Components, continuity and bounded facts of this published output.
     pub session: Arc<Session>,
-    /// The last song was passed over because casting cannot send its codec.
+    /// The last song was passed over because casting cannot send this media.
     /// The show goes on; the Host says what pure media would say.
-    unsupported_song: AtomicBool,
+    unsupported_song: Mutex<Option<&'static str>>,
+    /// The program of a song that only the Host can play, and the session time
+    /// since which the stream holds nothing but black for it.
+    aside: Mutex<Option<(u64, i64)>>,
     /// The media length of an item (seconds), from its preflight.
     duration: Mutex<Option<(String, f64)>>,
 }
@@ -461,9 +464,10 @@ impl Shared {
             .map(|(_, seconds)| *seconds)
     }
     pub fn song_error(&self) -> Option<&'static str> {
-        self.unsupported_song
-            .load(Ordering::Acquire)
-            .then_some(media::UNSUPPORTED_CODEC)
+        *self
+            .unsupported_song
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
     pub fn encoder(&self) -> Option<String> {
         self.encoder
@@ -538,6 +542,25 @@ impl Shared {
             0
         };
         Some((record.origin_us + moved) as f64 / 1_000_000.0)
+    }
+    fn stand_aside(&self, program: u64, session_us: i64) {
+        let mut aside = self.aside.lock().unwrap_or_else(|e| e.into_inner());
+        if aside.is_none_or(|(known, _)| known != program) {
+            *aside = Some((program, session_us));
+        }
+    }
+    /// Whether the receiver has shown everything before the song of `program`,
+    /// which only the Host can play.
+    pub fn passed(&self, program: u64) -> bool {
+        let aside = *self.aside.lock().unwrap_or_else(|e| e.into_inner());
+        !self.awaited()
+            && aside.is_some_and(|(known, since)| {
+                known == program
+                    && self
+                        .elapsed()
+                        .and_then(|elapsed| elapsed.checked_sub(self.lag()))
+                        .is_some_and(|shown| shown.as_micros() as i64 >= since)
+            })
     }
     fn record(&self, record: Record) {
         let mut records = self.records.lock().unwrap_or_else(|e| e.into_inner());
@@ -1737,6 +1760,10 @@ fn song_title(item: &PlaylistItem) -> String {
 
 /// The length of the page an item plays; 0 when unknown.
 fn song_seconds(item: &PlaylistItem) -> u32 {
+    if item.media_source.is_local() {
+        let seconds = item.duration_ms.unwrap_or(0).div_ceil(1000);
+        return u32::try_from(seconds).unwrap_or_default();
+    }
     let page = [item.page, item.video_page]
         .into_iter()
         .chain(item.selected_pages.first().copied())
@@ -1902,7 +1929,11 @@ impl Generator {
                 && segment.item.is_some()
                 && error.code == media::UNSUPPORTED_CODEC
             {
-                self.shared.unsupported_song.store(true, Ordering::Release);
+                *self
+                    .shared
+                    .unsupported_song
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(media::UNSUPPORTED_CODEC);
             }
             let announced = match machine {
                 Some(Machine::Transition { behind, .. }) => {
@@ -1944,7 +1975,10 @@ impl Generator {
                         machine = Some(Machine::Promoting {
                             program,
                             announced: announced.is_some(),
-                            behind: announced.unwrap_or(Behind::Still),
+                            behind: announced.unwrap_or(match self.link.view().next_host_only {
+                                true => Behind::Black,
+                                false => Behind::Still,
+                            }),
                         });
                     }
                 }
@@ -2000,6 +2034,27 @@ impl Generator {
             && (program != host.program || self.link.advanced(program, Duration::ZERO))
         {
             *machine = None;
+        }
+        // It neither plays nor fails here. The worker ends the show once the
+        // receiver has shown what came before.
+        if host.host_only() {
+            *machine = None;
+            self.announce = false;
+            self.seen = Some(identity_of(host.current.as_ref()));
+            self.shared.stand_aside(host.program, self.offset_us);
+            return Segment {
+                source: CompositeSource::Blank,
+                item: None,
+                behind: None,
+                leads_to: None,
+                start_us: 0,
+                card: None,
+                upcoming: false,
+                until_us: None,
+                watch: watch_of(host, true),
+                version: host.version,
+                awaits: None,
+            };
         }
         let promoting = matches!(machine, Some(Machine::Promoting { .. }));
         let seek = {
@@ -2123,6 +2178,8 @@ impl Generator {
             if ready && *behind == Behind::Waiting {
                 *until_us = self.offset_us + delay_us + FADES_US;
                 *behind = match self.plan.video {
+                    // No picture of a song that only the Host can play.
+                    _ if *advance && host.next_host_only => Behind::Black,
                     // A platform stream does not fade screens.
                     Video::External(_) => Behind::Black,
                     Video::Transcode(_) => Behind::Still,
@@ -2618,7 +2675,10 @@ impl Generator {
                         if !started {
                             started = true;
                             if source == CompositeSource::Play {
-                                shared.unsupported_song.store(false, Ordering::Release);
+                                *shared
+                                    .unsupported_song
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner()) = None;
                             }
                             shared.record(Record {
                                 session_us,

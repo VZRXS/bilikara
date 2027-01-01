@@ -57,7 +57,11 @@ pub(super) fn enrich(
 
 pub(super) fn visit(value: &mut Value, mut f: impl FnMut(&mut Value, &str)) {
     let mut apply = |song: &mut Value| {
-        if let Some(id) = song["bvid"].as_str().map(str::to_owned) {
+        if let Some(id) = song["bvid"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+        {
             f(song, &id);
         }
     };
@@ -137,10 +141,11 @@ pub(super) fn render(
             let rows = room
                 .rows
                 .values()
+                .filter(|r| key.include_local || !bilikara_rust::media_source::is_local_key(&r.key))
                 .map(|r| {
-                    let song = if r.bvid.is_empty() { &r.key } else { &r.bvid };
+                    let song = bilikara_rust::media_source::stats_song_key(&r.key, &r.bvid);
                     if r.qualified && r.ended_ms.is_some_and(|t| t >= r.started_ms && t <= now) {
-                        let latest = metadata.entry(song.as_str()).or_insert(r);
+                        let latest = metadata.entry(song).or_insert(r);
                         if (r.ended_ms, &r.event_id) > (latest.ended_ms, &latest.event_id) {
                             *latest = r;
                         }
@@ -164,7 +169,13 @@ pub(super) fn render(
                     }
                 })
                 .collect::<Vec<_>>();
-            let tags = tags(catalog, metadata.keys().copied());
+            let tags = tags(
+                catalog,
+                metadata
+                    .keys()
+                    .copied()
+                    .filter(|key| !bilikara_rust::media_source::is_local_key(key)),
+            );
             (
                 "session",
                 None,

@@ -2,6 +2,7 @@
 // Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
 // Copied, translated or ported code keeps this notice and NOTICE.
 
+mod local_source;
 mod measurement;
 #[cfg(feature = "native-host")]
 mod sync;

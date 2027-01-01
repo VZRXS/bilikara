@@ -12,7 +12,11 @@ fn restart_item(item: &mut PlaylistItem) {
     item.cache_status = default_cache_status();
     item.cache_progress = 0.0;
     item.cache_activity_at = 0.0;
-    item.cache_message = default_cache_message();
+    item.cache_message = if item.media_source.is_local() {
+        String::new()
+    } else {
+        default_cache_message()
+    };
 }
 
 fn restart_seed(seed: &mut AppStateSeed) {

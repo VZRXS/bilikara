@@ -836,6 +836,7 @@ impl Store {
         };
         // While a legacy login awaits nav, only an existing request knows its owner.
         if self.root.is_empty()
+            || !entry.source().is_bilibili()
             || self.active.as_ref().is_some_and(|uid| uid != &who.uid)
             || !entry.threshold_reached
             || !bv(&entry.bvid)

@@ -5,7 +5,7 @@
 //! Native Host preferences live in AppState. Persist a validated replacement
 //! before publishing it; cache jobs capture a snapshot, never a mutable setting.
 use super::*;
-use bilikara_rust::{QualityPolicyRequest, decide_quality_policy};
+use bilikara_rust::{QualityPolicyRequest, decide_quality_policy, local_video::Picture};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -254,11 +254,34 @@ impl PlayerMedia {
                 "can_play_type":v["can_play_type"].as_str().unwrap_or_default().chars().take(20).collect::<String>(),
                 "max_avc_quality_index":v["max_avc_quality_index"].as_i64()
             })).collect::<Vec<_>>());
+        // Only for the cards of local videos; no choice of a download reads it.
+        let unplayable: Vec<_> = Picture::ALL
+            .into_iter()
+            .map(Picture::code)
+            .filter(|code| {
+                body["unplayable_pictures"]
+                    .as_array()
+                    .is_some_and(|codes| codes.iter().any(|v| v == code))
+            })
+            .collect();
+        if !unplayable.is_empty() {
+            details["unplayable_pictures"] = json!(unplayable);
+        }
         Ok(Self {
             avc_supported: Some(avc),
             avc_quality_cap: cap,
             details,
         })
+    }
+
+    /// The pictures that the player of the Host has ruled out.
+    pub(crate) fn unplayable_pictures(&self) -> Vec<Picture> {
+        self.details["unplayable_pictures"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|code| Picture::from_code(code.as_str()?))
+            .collect()
     }
 
     pub(crate) fn usable(&self) -> bool {
@@ -578,6 +601,31 @@ pub(super) fn language(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_that_the_player_rules_out_are_bounded_and_change_no_download() {
+        let report = |codes: Value| {
+            PlayerMedia::reported(
+                &json!({"hevc_supported":true,"avc_supported":true,"unplayable_pictures":codes}),
+            )
+            .unwrap()
+        };
+        let plain =
+            PlayerMedia::reported(&json!({"hevc_supported":true,"avc_supported":true})).unwrap();
+        for nothing in [json!(null), json!([]), json!("hevc"), json!(["vp9", 1, {}])] {
+            assert_eq!(report(nothing), plain);
+        }
+        assert!(plain.details.get("unplayable_pictures").is_none());
+        let some = report(json!(["av1_10", "hevc", "hevc", "<b>"]));
+        assert_eq!(some.unplayable_pictures(), [Picture::Hevc, Picture::Av110]);
+        let policy = CachePolicy::default();
+        assert_eq!(
+            MediaSelection::new(&policy, &some, true),
+            MediaSelection::new(&policy, &plain, true)
+        );
+        assert!(PlayerMedia::default().unplayable_pictures().is_empty());
+    }
+
     #[test]
     fn youtube_selection_is_avc_capped_and_independent_of_bilibili_tools() {
         let mut policy = CachePolicy::default();

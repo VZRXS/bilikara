@@ -63,6 +63,8 @@ pub(crate) struct ArtifactLifetime {
     // sole authority for accepting a publication into the playlist.
     attempts: HashMap<u64, CacheAttemptReservation>,
     known: HashSet<ArtifactKey>,
+    #[cfg(feature = "native-host")]
+    local: HashMap<ArtifactKey, crate::cache_runtime::local::LocalArtifact>,
     retired: HashMap<ArtifactKey, bool>, // true while deletion runs outside lock
     programs: HashMap<u64, ArtifactKey>,
     claims: HashSet<Claim>,
@@ -246,6 +248,200 @@ impl AppState {
         self.artifact_lifetime.root.is_none()
             || ArtifactKey::new(incarnation, artifact)
                 .is_some_and(|key| self.artifact_lifetime.known.contains(&key))
+    }
+
+    #[cfg(feature = "native-host")]
+    pub(crate) fn local_artifact(
+        &self,
+        item: &PlaylistItem,
+    ) -> Option<&crate::cache_runtime::local::LocalArtifact> {
+        if !item.media_source.is_local() || item.cache_status != "ready" {
+            return None;
+        }
+        let key = ArtifactKey::new(&item.item_incarnation_id, &item.artifact_set_id)?;
+        self.artifact_lifetime.local.get(&key)
+    }
+
+    /// Makes a cached song of a test Host a finished local one. Its files are
+    /// already named like those of a split.
+    #[cfg(all(test, feature = "native-host"))]
+    pub(crate) fn make_test_song_local(
+        &mut self,
+        id: &str,
+        pages: &[u32],
+        group: Option<crate::cache_runtime::local::LocalArtifact>,
+    ) {
+        let data = self.data.as_mut().expect("initialized");
+        let item = data.find_item_mut(id).expect("a song of the queue");
+        let mut local = PlaylistItem::registered_local(
+            &format!("{:032x}", id.bytes().fold(0u128, |n, b| n << 8 | b as u128)),
+            &item.display_title,
+            "",
+            (item.duration_ms)
+                .or_else(|| item.selected_durations.first().map(|&s| s as u64 * 1000)),
+        )
+        .unwrap();
+        local.id.clone_from(&item.id);
+        local.requester_name.clone_from(&item.requester_name);
+        local.queue_slot_type.clone_from(&item.queue_slot_type);
+        local
+            .item_incarnation_id
+            .clone_from(&item.item_incarnation_id);
+        local.artifact_set_id.clone_from(&item.artifact_set_id);
+        let folder = item.artifact_relative_directory.clone();
+        local.artifact_relative_directory.clone_from(&folder);
+        local.cache_status = "ready".into();
+        local.cache_progress = item.cache_progress;
+        local.video_relative_path = format!("{folder}/video-p1.mp4");
+        local.video_media_url = format!("/media/{folder}/video-p1.mp4");
+        local.audio_variants = pages
+            .iter()
+            .map(|&page| {
+                serde_json::from_value(json!({"id":local_source::track_id(page),"page":page,
+                    "label":format!("Voice {page}"),
+                    "audio_url":format!("/media/{folder}/audio-p{page}.m4a")}))
+                .unwrap()
+            })
+            .collect();
+        local.selected_audio_variant_id = local_source::track_id(pages[0]);
+        local.preferred_audio_page = Some(pages[0]);
+        local_source::validate_item_fields(&local).unwrap();
+        *item = local;
+        let key = ArtifactKey::new(&item.item_incarnation_id, &item.artifact_set_id).unwrap();
+        if let Some(group) = group {
+            assert!(group.valid());
+            self.artifact_lifetime.local.insert(key, group);
+        }
+    }
+
+    /// How far the files of this song are.
+    #[cfg(all(test, feature = "native-host"))]
+    pub(crate) fn set_test_cache_status(&mut self, id: &str, status: &str) {
+        let item = self.data.as_mut().and_then(|d| d.find_item_mut(id));
+        item.expect("a song of the queue").cache_status = status.into();
+        self.native().revision += 1;
+    }
+
+    /// Nobody knows how long this song is.
+    #[cfg(all(test, feature = "native-host"))]
+    pub(crate) fn forget_test_length(&mut self, id: &str) {
+        let item = self.data.as_mut().and_then(|d| d.find_item_mut(id));
+        let item = item.expect("a song of the queue");
+        item.duration_ms = None;
+        item.selected_durations.fill(0);
+    }
+
+    /// Same ownership boundary as publish_external_artifact. The worker has
+    /// closed the source and prepared every file before entering this lock.
+    /// Only the no-replace directory commit and registration remain.
+    #[cfg(feature = "native-host")]
+    pub(crate) fn publish_local_group(
+        &mut self,
+        reservation: &CacheAttemptReservation,
+        complete: &Path,
+        metadata: crate::cache_runtime::local::LocalArtifact,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<(), crate::native_host::local_video::Reason> {
+        use crate::native_host::local_video::Reason;
+        let key = ArtifactKey::new(
+            &reservation.item_incarnation_id,
+            &reservation.artifact_set_id,
+        )
+        .ok_or(Reason::InvalidRequest)?;
+        let lifetime = &mut self.artifact_lifetime;
+        if lifetime.closed
+            || lifetime.retired.contains_key(&key)
+            || lifetime.known.contains(&key)
+            || lifetime.attempts.get(&reservation.cache_attempt_token) != Some(reservation)
+            || !metadata.valid()
+        {
+            return Err(Reason::BackendFailure);
+        }
+        let root = lifetime.root.as_ref().ok_or(Reason::BackendFailure)?;
+        let source = checked_path(root, &key.relative(".staging").join("complete"), false)
+            .map_err(|_| Reason::WriteFailed)?;
+        if source != complete {
+            return Err(Reason::WriteFailed);
+        }
+        let relative = key.relative("artifacts");
+        checked_path(root, relative.parent().expect("identity parent"), true)
+            .map_err(Reason::write)?;
+        let destination = checked_path(root, &relative, false).map_err(Reason::write)?;
+        if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(Reason::Forbidden);
+        }
+        crate::file_publication::publish_directory_no_replace(&source, &destination)
+            .map_err(Reason::write)?;
+        lifetime.local.insert(key.clone(), metadata);
+        lifetime.known.insert(key);
+        Ok(())
+    }
+
+    #[cfg(feature = "native-host")]
+    pub(crate) fn validate_local_ready(
+        &mut self,
+        item: &PlaylistItem,
+        token: u64,
+        payload: &Value,
+    ) -> Result<(), crate::native_host::local_video::Reason> {
+        use crate::native_host::local_video::Reason;
+        let MediaSource::Local { file_id, .. } = &item.media_source else {
+            return Err(Reason::InvalidRequest);
+        };
+        let artifact = payload["artifact_set_id"].as_str().ok_or(Reason::Damaged)?;
+        let key =
+            ArtifactKey::new(&item.item_incarnation_id, artifact).ok_or(Reason::InvalidRequest)?;
+        let metadata = self
+            .artifact_lifetime
+            .local
+            .get(&key)
+            .ok_or(Reason::Damaged)?;
+        let variants = payload["audio_variants"]
+            .as_array()
+            .ok_or(Reason::Damaged)?;
+        let relative = format!("artifacts/{}/{}", item.item_incarnation_id, artifact);
+        if payload["item_incarnation_id"] != item.item_incarnation_id
+            || payload["artifact_relative_directory"] != relative
+            || payload["video_relative_path"] != format!("{relative}/video-p1.mp4")
+            || payload["video_media_url"] != format!("/media/{relative}/video-p1.mp4")
+            || variants.len() != metadata.audio.len()
+            || !variants
+                .iter()
+                .any(|v| v["id"] == payload["selected_audio_variant_id"])
+            || variants.iter().zip(&metadata.audio).any(|(v, t)| {
+                v["page"] != t.page
+                    || v["id"] != local_source::track_id(t.page)
+                    || v["audio_url"] != format!("/media/{relative}/audio-p{}.m4a", t.page)
+            })
+        {
+            return Err(Reason::Damaged);
+        }
+        let revision = metadata.revision;
+        // The song lasts as long as the longest of its tracks.
+        let longest_us = (metadata.audio.iter().map(|track| track.duration_us))
+            .fold(metadata.video.duration_us, |a, b| a.max(b));
+        let active = self
+            .data
+            .as_ref()
+            .and_then(|data| data.active_cache_attempts.get(&item.id))
+            .ok_or(Reason::Forbidden)?;
+        if active.token != token
+            || active.reservation.artifact_set_id != artifact
+            || !self.local_attempt_in_window(&active.reservation)
+        {
+            return Err(Reason::Forbidden);
+        }
+        self.local_library()?.verified_input(file_id, revision)?;
+        // The song may have been requested before its first inspection. Seek
+        // bars, the up-next screen and the history need the length then, and so
+        // does the end of the song on a receiver that reports no length.
+        let length = u64::try_from(longest_us / 1000).ok();
+        if let Some(length) = length.filter(|ms| (1..=MAX_SAFE_JSON_INTEGER).contains(ms))
+            && let Some(item) = self.data.as_mut().and_then(|d| d.find_item_mut(&item.id))
+        {
+            item.duration_ms.get_or_insert(length);
+        }
+        Ok(())
     }
 
     pub(crate) fn settle_artifact_attempt(&mut self, item: &str, token: u64) {
@@ -516,6 +712,8 @@ impl AppState {
             match self.retire_artifact_path(&root, &key, "artifacts") {
                 Ok(path) => {
                     self.artifact_lifetime.known.remove(&key);
+                    #[cfg(feature = "native-host")]
+                    self.artifact_lifetime.local.remove(&key);
                     self.artifact_lifetime.programs.retain(|_, k| k != &key);
                     if path.is_some() {
                         self.artifact_lifetime.retired.insert(key, false);
@@ -592,7 +790,11 @@ impl RetiredArtifact {
 /// candidate is rechecked with admission closed under the normal lifetime lock.
 /// The default Host never scans unknown artifacts or staging directories.
 #[cfg(feature = "native-host")]
-pub(crate) fn recover_native_artifacts(root: &Path, area: &str) -> io::Result<()> {
+pub(crate) fn recover_native_artifacts(
+    root: &Path,
+    area: &str,
+    permits: impl Fn(&Path) -> bool,
+) -> io::Result<()> {
     let root = root.canonicalize()?;
     let parent = checked_path(&root, Path::new(area), false)?;
     if !parent.is_dir() {
@@ -610,12 +812,19 @@ pub(crate) fn recover_native_artifacts(root: &Path, area: &str) -> io::Result<()
         checked_path(&root, &Path::new(area).join(&i), false)?;
         for artifact in fs::read_dir(incarnation.path())? {
             let artifact = artifact?;
-            if !artifact.file_type()?.is_dir() {
+            if !artifact.file_type()?.is_dir() || !permits(&artifact.path()) {
                 continue;
             }
             let Some(key) = ArtifactKey::new(&i, &artifact.file_name().to_string_lossy()) else {
                 continue;
             };
+            // A reader cancelled by the previous Host instance may still
+            // hold an OS call. Its unique stage is retired by its own guard.
+            if area == ".staging"
+                && crate::cache_runtime::local::staging_in_use(&key.incarnation, &key.artifact)
+            {
+                continue;
+            }
             with_cache_application(|app| app.recover_native_artifact(&root, area, key))
                 .map_err(|e| io::Error::other(e.message))??;
         }

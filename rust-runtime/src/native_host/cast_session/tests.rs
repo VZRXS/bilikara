@@ -513,8 +513,12 @@ mod early_switch;
 mod ended_on_host;
 #[path = "tests/endpoint.rs"]
 mod endpoint;
+#[path = "tests/host_only.rs"]
+mod host_only;
 #[path = "tests/live_pause.rs"]
 mod live_pause;
+#[path = "tests/local_video.rs"]
+mod local_video;
 #[path = "tests/network_retry.rs"]
 mod network_retry;
 #[path = "tests/pipeline_faults.rs"]
@@ -2399,6 +2403,7 @@ impl Host {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             local_media: std::sync::Mutex::default(),
             desktop_installation: None,
+            cleanup: Default::default(),
             workers: Mutex::new(Vec::new()),
         });
         crate::app_state::with_cache_application(|app| {
@@ -6452,6 +6457,63 @@ fn ack_commands(host: &Host) {
         host.post("/api/player/control-ack", json!({"seq":seq}))
             .unwrap();
     }
+}
+
+#[test]
+fn public_pause_during_recovery_keeps_only_the_public_state_in_the_refusal() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let epoch = "abcdefghijklmnopqrstuv";
+    host.post(
+        "/api/internet-remote/peer/open",
+        json!({"peer_id":"cast-peer","epoch":epoch,"profile":"controller"}),
+    )
+    .unwrap();
+    let send = |seq: u64, kind: &str, body: Value| {
+        host.post(
+            "/api/internet-remote/dispatch",
+            json!({"peer_id":"cast-peer","lane":"control","message":json!({
+                "v":1,"lane":"control","epoch":epoch,"seq":seq,
+                "id":format!("123e4567-e89b-42d3-a456-42661417400{seq}"),"kind":kind,"body":body
+            }).to_string()}),
+        )
+    };
+    assert_eq!(
+        send(1, "session.set_identity", json!({"name":"Guest"})).unwrap()["accepted"],
+        true
+    );
+    let operation = cast_for_recovery(&host);
+    worker::restore(operation, Some("cast_receiver_unreachable".into()));
+    let id = recovery_id(&host);
+    let before = host.snapshot();
+    let target = json!({"item_id":before["current_item"]["id"],"playback_generation":before["playback_generation"]});
+    let refusal = send(2, "playback.pause", target).unwrap_err();
+    assert_eq!(
+        (refusal.status, refusal.code.as_str()),
+        (409, "cast_recovering")
+    );
+    assert_eq!(refusal.extra["recovery"]["id"], id);
+    let view = &refusal.extra["data"];
+    assert_eq!(view["v"], 1);
+    assert_eq!(view["queue_version"], before["queue_version"]);
+    for field in [
+        "cast",
+        "backup",
+        "player_control_command",
+        "session_history",
+        "bbdown",
+    ] {
+        assert!(view.get(field).is_none(), "{field}");
+    }
+    let after = host.snapshot();
+    assert!(after["cast"].is_object());
+    assert_eq!(
+        after["player_control_command"],
+        before["player_control_command"]
+    );
+    assert_eq!(after["current_item"], before["current_item"]);
 }
 
 #[test]

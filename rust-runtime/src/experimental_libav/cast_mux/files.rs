@@ -146,7 +146,7 @@ fn recover_entry(path: &Path, report: &mut CastRecovery) {
         Err(e) => report.record("remove", &e),
     }
 }
-fn recover_locked(cast: &Path) -> CastRecovery {
+fn recover_locked(cast: &Path, permits: impl Fn(&Path) -> bool) -> CastRecovery {
     let mut report = CastRecovery::default();
     let entries = match fs::read_dir(cast) {
         Ok(entries) => entries,
@@ -168,7 +168,9 @@ fn recover_locked(cast: &Path) -> CastRecovery {
         if name.len() != 32 || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
             continue;
         }
-        recover_entry(&entry.path(), &mut report);
+        if permits(&entry.path()) {
+            recover_entry(&entry.path(), &mut report);
+        }
     }
     report
 }
@@ -383,25 +385,34 @@ impl CastSession {
     /// The caller keeps this object until session end, and file leases until the
     /// last reader closes. No hard links, cache source mutation or external path.
     pub fn new(cache_root: &Path, max_bytes: u64) -> Result<Self, ProbeError> {
-        Self::new_in(cache_root, max_bytes, ".cast")
+        Self::new_checked(cache_root, max_bytes, false, |_| true)
     }
     /// Independent root and accounting; sharing implementation never shares quota.
     pub fn new_ear(cache_root: &Path, max_bytes: u64) -> Result<Self, ProbeError> {
-        Self::new_in(cache_root, max_bytes, ".ear")
+        Self::new_checked(cache_root, max_bytes, true, |_| true)
     }
-    fn new_in(cache_root: &Path, max_bytes: u64, area: &str) -> Result<Self, ProbeError> {
+    pub(crate) fn new_checked(
+        cache_root: &Path,
+        max_bytes: u64,
+        ear: bool,
+        permits: impl Fn(&Path) -> bool,
+    ) -> Result<Self, ProbeError> {
+        let area = if ear { ".ear" } else { ".cast" };
         if max_bytes == 0 || max_bytes > i64::MAX as u64 {
             return Err(io_error("invalid quota"));
         }
         let root = fs::canonicalize(cache_root).map_err(io_error)?;
         let cast = root.join(area);
+        if !permits(&cast.join(".lock")) {
+            return Err(io_error("protected storage"));
+        }
         match private_directory(&cast) {
             Ok(()) => (),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
             Err(e) => return Err(io_error(e)),
         }
         let _gate = root_gate(&cast).map_err(io_error)?;
-        recover_locked(&cast).log();
+        recover_locked(&cast, permits).log();
         let mut nonce = [0u8; 16];
         getrandom::fill(&mut nonce).map_err(io_error)?;
         let name = nonce.iter().map(|b| format!("{b:02x}")).collect::<String>();
@@ -423,12 +434,17 @@ impl CastSession {
     /// reported and left alone, never promoted to a Host startup/cache error.
     /// New sessions independently require a safe, exclusively locked cast root.
     pub fn recover(cache_root: &Path) -> CastRecovery {
-        Self::recover_in(cache_root, ".cast")
+        Self::recover_checked(cache_root, false, |_| true)
     }
     pub fn recover_ear(cache_root: &Path) -> CastRecovery {
-        Self::recover_in(cache_root, ".ear")
+        Self::recover_checked(cache_root, true, |_| true)
     }
-    fn recover_in(cache_root: &Path, area: &str) -> CastRecovery {
+    pub(crate) fn recover_checked(
+        cache_root: &Path,
+        ear: bool,
+        permits: impl Fn(&Path) -> bool,
+    ) -> CastRecovery {
+        let area = if ear { ".ear" } else { ".cast" };
         let mut report = CastRecovery::default();
         let root = match fs::canonicalize(cache_root) {
             Ok(root) => root,
@@ -439,6 +455,9 @@ impl CastSession {
             }
         };
         let cast = root.join(area);
+        if !permits(&cast.join(".lock")) {
+            return report;
+        }
         match fs::symlink_metadata(&cast) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return report,
             Err(e) => {
@@ -449,7 +468,7 @@ impl CastSession {
             Ok(_) => (),
         }
         match root_gate(&cast) {
-            Ok(_gate) => report = recover_locked(&cast),
+            Ok(_gate) => report = recover_locked(&cast, permits),
             Err(e) => report.record("root", &e),
         }
         report.log();
