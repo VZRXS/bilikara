@@ -242,12 +242,22 @@ void *BKLVCoordinate(NSString *path, bool content, BKLVCancel cancelled,
         dispatch_semaphore_t ready = dispatch_semaphore_create(0);
         dispatch_semaphore_t finish = dispatch_semaphore_create(0);
         dispatch_semaphore_t exited = dispatch_semaphore_create(0);
+        // One token that is never given back: whoever takes it decides whether
+        // this request starts or is given up. Signalled after its creation,
+        // because libdispatch traps when a semaphore ends below its first value.
+        dispatch_semaphore_t claim = dispatch_semaphore_create(0);
+        dispatch_semaphore_signal(claim);
         __block int32_t result = BKLVReadFailed;
         // Each accessor covers its whole read. Independent providers must
         // make progress concurrently. Rust reuses this accessor when the
         // same reader checks the same binding before closing its descriptor.
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        // The caller waits for this work, so it must not run below the caller.
+        qos_class_t priority = qos_class_self();
+        if (priority == QOS_CLASS_UNSPECIFIED) priority = QOS_CLASS_DEFAULT;
+        dispatch_async(dispatch_get_global_queue(priority, 0), ^{
             @autoreleasepool {
+                // Given up before the start: the caller has left, ask nothing.
+                if (dispatch_semaphore_wait(claim, DISPATCH_TIME_NOW)) return;
                 NSError *error = nil;
                 @try {
                     [coordinator coordinateReadingItemAtURL:url options:options error:&error
@@ -274,6 +284,9 @@ void *BKLVCoordinate(NSString *path, bool content, BKLVCancel cancelled,
         bool abandoned = false;
         while (dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_MSEC))) {
             if (!abandoned && cancelled(context)) {
+                // Nothing has started, so nothing holds the file: do not wait.
+                if (!dispatch_semaphore_wait(claim, DISPATCH_TIME_NOW)) return NULL;
+                // Once started, its accessor may hold the file until it exits.
                 abandoned = true;
                 [coordinator cancel];
             }
