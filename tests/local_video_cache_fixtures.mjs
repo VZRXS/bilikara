@@ -39,7 +39,9 @@ export function generate(root, sample, seconds = 12) {
   for (const [n, codec] of codecs.entries()) {
     args.push('-map', (n + 1) + ':a', '-c:a:' + n, codec, '-threads:a:' + n, '1',
       '-metadata:s:a:' + n, 'title=Voice ' + (n + 1));
-    if (sample.gapPage === n + 1) args.push('-filter:a:' + n, "aselect='not(between(t,0.5,1.2))'");
+    // A gap of 0.7 s. Not with aselect: it lets every frame pass in FFmpeg 8.0.
+    if (sample.gapPage === n + 1) args.push('-filter:a:' + n,
+      `atrim=end=${(soundSeconds - 0.7).toFixed(3)},asetpts='PTS+gte(T,0.5)*0.7/TB'`);
   }
   if (channels) args.push('-ac:a', String(channels));
   if (sample.damageCopies) args.push('-strict', '-2'); // FLAC in MP4

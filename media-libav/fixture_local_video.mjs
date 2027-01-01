@@ -37,6 +37,9 @@ function ff(...args) {
 const sound = (hz, duration = 2.4, rate = 48000) =>
   ['-f', 'lavfi', '-i', `sine=frequency=${hz}:sample_rate=${rate}:duration=${duration}`];
 
+// Leave out 0.7 s and still end on time. Not with aselect: it lets every frame pass in FFmpeg 8.0.
+const hole = end => `atrim=end=${(end - 0.7).toFixed(3)},asetpts='PTS+gte(T,0.5)*0.7/TB'`;
+
 function packetPositions(file, stream) {
   return JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-select_streams',
     stream, '-show_entries', 'packet=pos,size', '-of', 'json', file],
@@ -466,14 +469,14 @@ if (mode === '--bench') {
   ff('-i', 'av1.mp4', ...sound(731), '-c:v', 'copy', '-c:a', 'libopus', '-f', 'webm', 'webm.mkv');
   ff('-i', 'avc.mp4', ...sound(731), '-c:v', 'copy', '-c:a', 'aac',
     '-metadata:s:a:0', 'handler_name=专用音轨 🎤', '-metadata:s:a:0', 'language=jpn', 'handler.mp4');
-  ff('-i', 'avc.mp4', ...sound(701), '-af', "aselect='not(between(t,0.5,1.2))'",
+  ff('-i', 'avc.mp4', ...sound(701), '-af', hole(2.4),
     '-c:v', 'copy', '-c:a', 'flac', 'hole.mkv');
   // The earliest stream fails only after writing. Dropping it must also
   // remove the 400 ms hold / silence from the two remaining tracks.
   ff('-itsoffset', '0.4', '-i', 'avc.mp4', '-itsoffset', '0.4', ...sound(701),
     ...sound(806), '-itsoffset', '600.401', ...sound(903, 0.3),
     '-map', '0:v', '-map', '1:a', '-map', '2:a', '-map', '1:a', '-map', '3:a', '-map', '2:a',
-    '-filter:a:1', "aselect='not(between(t,0.5,1.2))'",
+    '-filter:a:1', hole(2.8),
     '-c:v', 'copy', '-c:a', 'flac', '-c:a:4', 'dca', '-strict', '-2', 'partial-gap.mkv');
   for (const ms of [600000, 600001]) {
     // Matroska carries AAC CodecDelay. At 32 kHz the 1024-sample preroll
