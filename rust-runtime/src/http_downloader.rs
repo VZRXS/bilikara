@@ -2264,7 +2264,10 @@ mod tests {
                         }
                         None => ("200 OK".to_owned(), 0, total),
                     };
-                    let head = format!("HTTP/1.1 {head}\r\nContent-Length: {}\r\n\r\n", to - from);
+                    let head = format!(
+                        "HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        to - from
+                    );
                     if stream.write_all(head.as_bytes()).is_err() {
                         return;
                     }
@@ -2844,7 +2847,8 @@ mod tests {
             thread::scope(|scope| {
                 let download = scope
                     .spawn(|| download_to_path_cancellable(&input, &cancel, None, |_, _| true));
-                for _ in 0..if stage == "ranges" { 2 } else { 1 } {
+                // The first request names a range too; both pieces follow it.
+                for _ in 0..if stage == "ranges" { 3 } else { 1 } {
                     ready.recv_timeout(Duration::from_secs(3)).unwrap();
                 }
                 let started = Instant::now();

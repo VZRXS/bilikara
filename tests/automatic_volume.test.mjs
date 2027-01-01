@@ -111,7 +111,7 @@ async function startFixture(folder, t, { deferPendingAudio = false } = {}) {
         await pending;
       }
       let body = readFileSync(path.join(folder, url.pathname.slice(1))); const responseHeaders = {'Accept-Ranges':'bytes'}; let status=200;
-      if (headers.range) {const [,start,end] = headers.range.match(/^bytes=(\d+)-(\d*)$/); const first=Number(start),last=end?Number(end):body.length-1;responseHeaders['Content-Range']=`bytes ${first}-${last}/${body.length}`;body=body.subarray(first,last+1);status=206;}
+      if (headers.range) {const [,start,end] = headers.range.match(/^bytes=(\d+)-(\d*)$/); const first=Number(start),last=Math.min(end?Number(end):Infinity,body.length-1);responseHeaders['Content-Range']=`bytes ${first}-${last}/${body.length}`;body=body.subarray(first,last+1);status=206;}
       return {fixtureResponse:{status,rawBody:body,headers:responseHeaders}};
     }
     if (url.pathname === '/x/web-interface/nav') return {code:0,data:{wbi_img:{img_url:'https://i0.hdslb.com/bfs/wbi/'+'a'.repeat(32)+'.png',sub_url:'https://i0.hdslb.com/bfs/wbi/'+'b'.repeat(32)+'.png'}}};

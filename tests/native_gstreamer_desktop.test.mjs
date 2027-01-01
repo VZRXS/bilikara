@@ -49,7 +49,7 @@ async function fixtures(directory) {
 function serve(files, url, headers) {
   const data = url.pathname.endsWith('video.mp4') ? files.video : files.audio;
   const match = /^bytes=(\d+)-(\d*)$/u.exec(headers.range || '');
-  const begin = match ? Number(match[1]) : 0, end = match && match[2] ? Number(match[2]) : data.length - 1;
+  const begin = match ? Number(match[1]) : 0, end = Math.min(match && match[2] ? Number(match[2]) : Infinity, data.length - 1);
   return { fixtureResponse: { status: match ? 206 : 200, headers: { 'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes',
     ...(match ? { 'Content-Range': `bytes ${begin}-${end}/${data.length}` } : {}) }, rawBody: data.subarray(begin, end + 1) } };
 }

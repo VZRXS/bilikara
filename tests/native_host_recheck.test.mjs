@@ -37,7 +37,7 @@ test('native HiRes and video quality changes preserve captured attempts and appl
       if(hold)await barrier;
       const data=files[url.pathname.includes('video-')?'video':url.pathname.includes('flac')?'flac':'aac'];
       const match=/^bytes=(\d+)-(\d*)$/u.exec(headers.range||'');
-      const begin=match?Number(match[1]):0,end=match&&match[2]?Number(match[2]):data.length-1;
+      const begin=match?Number(match[1]):0,end=Math.min(match&&match[2]?Number(match[2]):Infinity,data.length-1);
       return {fixtureResponse:{rawBody:data.subarray(begin,end+1),status:match?206:200,headers:{'Content-Type':'video/mp4','Accept-Ranges':'bytes',...(match?{'Content-Range':`bytes ${begin}-${end}/${data.length}`}:{})}}};
     }
     return {code:0,data:{}};
@@ -184,7 +184,7 @@ for (const [platform,format] of [['mobile','aac'],['desktop','aac'],['mobile','f
       if(url.pathname.includes('audio-458'))await barrier;
       if(url.pathname.includes('audio-459')&&rejectThird)return {fixtureResponse:{status:403,rawBody:Buffer.from('fixture denied')}};
       const bytes=files[url.pathname.includes('video')?'video':url.pathname.includes('flac')?'flac':'audio'],match=/^bytes=(\d+)-(\d*)$/u.exec(headers.range||'');
-      const begin=match?Number(match[1]):0,end=match&&match[2]?Number(match[2]):bytes.length-1;
+      const begin=match?Number(match[1]):0,end=Math.min(match&&match[2]?Number(match[2]):Infinity,bytes.length-1);
       return {fixtureResponse:{rawBody:bytes.subarray(begin,end+1),status:match?206:200,headers:{'Content-Type':'video/mp4',...(match?{'Content-Range':`bytes ${begin}-${end}/${bytes.length}`}:{})}}};
     }
     return {code:0,data:{}};
