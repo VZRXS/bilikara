@@ -30,6 +30,9 @@ enum Case {
     Blocked,
     SlowWriter,
     Unsupported,
+    FallbackNext,
+    FallbackExhausted,
+    FallbackCancel,
     Mixed,
     Cycling,
     Equal,
@@ -111,13 +114,28 @@ fn serve_one(
     }
     let len = data.len();
     let Some((start, end)) = range else {
-        state.probes.lock().unwrap().push(route);
+        let request_number = {
+            let mut probes = state.probes.lock().unwrap();
+            probes.push(route.clone());
+            probes.len()
+        };
         write!(
             socket,
             "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
         )?;
-        if case == Case::Unsupported && state.probes.lock().unwrap().len() == 2 {
-            socket.write_all(data)?;
+        // The initial GET only establishes the length. Subsequent GETs
+        // without Range must each restart at byte zero.
+        if request_number > 1 {
+            match case {
+                Case::Unsupported => socket.write_all(data)?,
+                Case::FallbackNext | Case::FallbackCancel if route == "/full2" => {
+                    socket.write_all(data)?;
+                }
+                Case::FallbackNext | Case::FallbackExhausted | Case::FallbackCancel => {
+                    socket.write_all(&[0xa7; PREFIX])?;
+                }
+                _ => {}
+            }
         }
         return Ok(());
     };
@@ -343,6 +361,9 @@ fn exercise(case: Case, paths: &[&str], groups: &[usize]) -> (Arc<Observed>, Vec
             .collect(),
     );
     input.request_timeout_ms = 18000;
+    if case == Case::FallbackExhausted {
+        input.attempts_per_candidate = 2;
+    }
     let gate = Arc::new(crate::download_pacing::Gate::default());
     let single = [Case::Single, Case::SingleFallback, Case::SingleLimit].contains(&case);
     #[cfg(feature = "native-host")]
@@ -398,6 +419,16 @@ fn exercise(case: Case, paths: &[&str], groups: &[usize]) -> (Arc<Observed>, Vec
                 if single {
                     gate.publish(policy, 0);
                 }
+                if matches!(
+                    case,
+                    Case::FallbackNext | Case::FallbackExhausted | Case::FallbackCancel
+                ) && note.is_some()
+                    && p.total_bytes.is_none()
+                {
+                    // A new whole-file attempt discards the previous prefix.
+                    assert_eq!(p.downloaded_bytes, 0);
+                    previous = 0;
+                }
                 if !groups.is_empty() && case != Case::Failover {
                     assert!(p.downloaded_bytes >= previous);
                 }
@@ -415,6 +446,17 @@ fn exercise(case: Case, paths: &[&str], groups: &[usize]) -> (Arc<Observed>, Vec
                     assert!(!note.contains("private") && !note.contains("http://"));
                     logs.push(note.to_owned());
                 }
+                if case == Case::FallbackCancel
+                    && p.downloaded_bytes > 0
+                    && seen
+                        .probes
+                        .lock()
+                        .unwrap()
+                        .last()
+                        .is_some_and(|r| r == "/full2")
+                {
+                    return false;
+                }
                 !(case == Case::Cancel
                     && seen.ranges.lock().unwrap().iter().any(|r| r.0 == "/backup"))
             },
@@ -430,14 +472,26 @@ fn exercise(case: Case, paths: &[&str], groups: &[usize]) -> (Arc<Observed>, Vec
     if matches!(case, Case::Blocked | Case::SlowWriter) {
         assert!(blocked);
     }
-    if matches!(case, Case::Bad | Case::Cancel | Case::Mixed) {
+    if matches!(
+        case,
+        Case::Bad | Case::Cancel | Case::Mixed | Case::FallbackExhausted | Case::FallbackCancel
+    ) {
         let error = result.unwrap_err();
-        if case == Case::Cancel {
+        if matches!(case, Case::Cancel | Case::FallbackCancel) {
             assert_eq!(error.kind, DownloadErrorKind::Cancelled);
+        }
+        if matches!(case, Case::FallbackExhausted | Case::FallbackCancel) {
+            assert_eq!(error.candidate_index, Some(1));
         }
         assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
     } else {
         let out = result.unwrap();
+        if case == Case::FallbackNext {
+            assert_eq!(
+                (out.candidate_index, out.attempt, out.segments_used),
+                (2, 1, 1)
+            );
+        }
         assert_eq!(previous, size as u64);
         assert_eq!(out.bytes_written, previous);
         let actual = fs::read(&out.destination).unwrap();
@@ -799,6 +853,42 @@ fn all_sources_ignore_ranges_but_a_mixed_failure_does_not_fallback() {
     assert_eq!(*seen.probes.lock().unwrap(), ["/full1", "/full1"]);
     let (seen, _) = exercise(Case::Mixed, &["denied", "full"], &[0, 0]);
     assert_eq!(*seen.probes.lock().unwrap(), ["/denied"]);
+}
+
+#[test]
+fn whole_file_fallback_restarts_on_the_next_address_of_the_same_stream() {
+    let (seen, _) = exercise(
+        Case::FallbackNext,
+        &["full1", "different", "full2"],
+        &[0, 1, 0],
+    );
+    assert_eq!(*seen.probes.lock().unwrap(), ["/full1", "/full1", "/full2"]);
+    assert!(
+        seen.ranges
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|r| r.0 != "/different")
+    );
+}
+
+#[test]
+fn whole_file_fallback_exhausts_each_address_and_removes_partial_files() {
+    let (seen, _) = exercise(Case::FallbackExhausted, &["full1", "full2"], &[0, 0]);
+    assert_eq!(
+        *seen.probes.lock().unwrap(),
+        ["/full1", "/full1", "/full1", "/full2", "/full2"]
+    );
+}
+
+#[test]
+fn whole_file_fallback_cancellation_stops_before_the_next_address() {
+    let (seen, _) = exercise(
+        Case::FallbackCancel,
+        &["full1", "full2", "full3"],
+        &[0, 0, 0],
+    );
+    assert_eq!(*seen.probes.lock().unwrap(), ["/full1", "/full1", "/full2"]);
 }
 
 #[test]

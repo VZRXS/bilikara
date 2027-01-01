@@ -578,16 +578,22 @@ fn download_grouped(
             "invalid stream groups",
         ));
     }
-    let mut exhausted = std::collections::HashSet::new();
+    let mut pending: std::collections::VecDeque<_> = (0..request.candidates.len()).collect();
+    let mut whole_file = None;
     let mut last_error =
         DownloadError::new(DownloadErrorKind::Network, "all download candidates failed");
-    'candidates: for (candidate_index, candidate) in request.candidates.iter().enumerate() {
-        if groups
-            .get(candidate_index)
-            .is_some_and(|g| exhausted.contains(g))
-        {
-            continue;
-        }
+    'candidates: while let Some(candidate_index) = pending.pop_front() {
+        let candidate = &request.candidates[candidate_index];
+        let mut group = groups.get(candidate_index).map(|&id| recovery::Group {
+            request,
+            groups,
+            id,
+            mode: if whole_file == Some(id) {
+                recovery::Mode::WholeFile
+            } else {
+                recovery::Mode::Pending
+            },
+        });
         let headers = candidate_headers(candidate).map_err(|error| {
             DownloadError::new(DownloadErrorKind::InvalidRequest, error)
                 .for_candidate(candidate_index)
@@ -634,12 +640,6 @@ fn download_grouped(
                     .for_candidate(candidate_index));
                 }
 
-                let mut group = groups.get(candidate_index).map(|&id| recovery::Group {
-                    request,
-                    groups,
-                    id,
-                    started: false,
-                });
                 let outcome = download_candidate(
                     &client,
                     &url,
@@ -678,9 +678,20 @@ fn download_grouped(
                     }
                     Err(error) => last_error = error,
                 }
-                if let Some(group) = group.filter(|g| g.started) {
-                    exhausted.insert(group.id);
-                    continue 'candidates;
+                if let Some(group) = &group {
+                    if group.mode == recovery::Mode::Ranges {
+                        // Range recovery has already tried this stream's other routes.
+                        pending.retain(|&i| groups[i] != group.id);
+                        continue 'candidates;
+                    }
+                    if group.mode == recovery::Mode::WholeFile && whole_file != Some(group.id) {
+                        // Only range support was exhausted. Finish this stream first,
+                        // preserving candidate order and each mirror/origin retry budget.
+                        whole_file = Some(group.id);
+                        pending
+                            .make_contiguous()
+                            .sort_by_key(|&i| groups[i] != group.id);
+                    }
                 }
             }
         }
@@ -824,7 +835,11 @@ fn download_candidate(
     }
     let temp_path = temporary_path(destination);
     let shape = multipart_shape(&parsed_url);
-    let result = if content_length.is_some_and(|length| length > shape.0) {
+    let result = if content_length.is_some_and(|length| length > shape.0)
+        && group
+            .as_ref()
+            .is_none_or(|g| g.mode != recovery::Mode::WholeFile)
+    {
         drop(response);
         match stream_multipart(
             client,
@@ -1113,9 +1128,8 @@ fn stream_multipart(
     let worker_count = segments.len().clamp(1, max_workers);
     let segment_count = segments.len();
     let downloaded_bytes = if let Some(group) = group {
-        group.started = true;
         let sources = group.sources(candidate_index, host_rewritten)?;
-        recovery::run(
+        let result = recovery::run(
             client,
             &sources,
             &segments,
@@ -1123,7 +1137,13 @@ fn stream_multipart(
             content_length,
             temp_path,
             continue_download,
-        )?
+        );
+        group.mode = if matches!(result, Err(MultipartError::RangeUnsupported)) {
+            recovery::Mode::WholeFile
+        } else {
+            recovery::Mode::Ranges
+        };
+        result?
     } else {
         ordinary_ranges(
             client,

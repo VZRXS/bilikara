@@ -10,11 +10,18 @@ use bilikara_rust::segment_recovery::{
 };
 use std::sync::Mutex;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Pending,
+    Ranges,
+    WholeFile,
+}
+
 pub(super) struct Group<'a> {
     pub request: &'a DownloadRequest,
     pub groups: &'a [usize],
     pub id: usize,
-    pub started: bool,
+    pub mode: Mode,
 }
 
 pub(super) struct Source {
@@ -982,7 +989,7 @@ mod tests {
             request: &input,
             groups: &[5, 5, 6],
             id: 5,
-            started: false,
+            mode: Mode::Pending,
         };
         let sources = group.sources(0, true).unwrap();
         assert_eq!(sources.len(), 3);
