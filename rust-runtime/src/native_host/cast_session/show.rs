@@ -64,6 +64,8 @@ const CLOCK_MAX_LAG: f64 = 10.0;
 /// save it, so that an ordinary disk leaves no trace in the picture. After
 /// that a card stands until the change is on the disk.
 const PROMOTION_WAIT: Duration = Duration::from_secs(1);
+/// The same for the copy that names a track outside the opened pair.
+const TRACK_WAIT: Duration = Duration::from_secs(1);
 /// Cards and pauses run in pieces this long; the next one continues them.
 const STILL_US: i64 = 600_000_000;
 const FAILED_CARD_US: i64 = 3_000_000;
@@ -1891,6 +1893,10 @@ impl Generator {
             if matches!(outcome, Outcome::OffScreen) {
                 self.leave_screens(&segment, machine.as_ref());
                 break Err(ApiError::new(409, "cast_prepare_failed", OFF_SCREEN));
+            }
+            if matches!(outcome, Outcome::Reopen(_)) {
+                // An older copy would open the former pair again, and again.
+                self.link.reread(TRACK_WAIT);
             }
             if let Outcome::Failed(SegmentFailure { error, .. }, _) = &outcome
                 && segment.item.is_some()

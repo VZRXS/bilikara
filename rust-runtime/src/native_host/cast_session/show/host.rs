@@ -614,6 +614,25 @@ impl Link {
             }
         }
     }
+    /// Reads a copy made from now on, waiting for the state up to `wait`. For a
+    /// change that nothing announces and that the stream cannot go on without.
+    pub fn reread(&self, wait: Duration) {
+        let deadline = Instant::now() + wait;
+        while !self.inner.cancelled() {
+            match try_with_app(|app| self.inner.capture(app)) {
+                Ok(Ok(view)) => {
+                    self.adopt(Arc::new(view));
+                    return;
+                }
+                Ok(Err(error)) => {
+                    self.inner.desk().failure = Some(error);
+                    return;
+                }
+                Err(_) if Instant::now() >= deadline => return,
+                Err(_) => thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    }
     fn adopt(&self, view: Arc<View>) -> bool {
         let mut held = self.view.borrow_mut();
         let newer = held.as_ref().is_none_or(|old| old.seq < view.seq);
