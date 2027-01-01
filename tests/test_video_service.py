@@ -58,6 +58,20 @@ class VideoServiceTest(unittest.TestCase):
         self.assertTrue(any(path == "/zrTURCn" for path, _ in fixture.requests))
 
     @video_fixture
+    def test_short_link_rechecks_credentials_at_each_hop(self, fixture):
+        fixture.redirects["/short"] = "http://b23.tv/next"
+        fixture.redirects["http://b23.tv/next"] = "https://www.bilibili.com/video/av123"
+        with patch.object(bilibili, "effective_bilibili_cookie", return_value="SESSDATA=synthetic"):
+            item = bilibili.fetch_video_item("https://b23.tv/short")
+        self.assertEqual(item.aid, 123)
+        self.assertEqual([path for path, _ in fixture.requests[:3]], [
+            "/short", "http://b23.tv/next", "/video/av123",
+        ])
+        self.assertEqual([headers.get("cookie") for _, headers in fixture.requests[:3]], [
+            "SESSDATA=synthetic", None, "SESSDATA=synthetic",
+        ])
+
+    @video_fixture
     def test_short_link_hops_and_disallowed_redirect(self, fixture):
         fixture.redirects["/short"] = "https://bili2233.cn/next"
         fixture.redirects["/next"] = "https://www.bilibili.com/video/av123?p=2&x=&x=%E4%B8%AD#keep"

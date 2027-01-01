@@ -412,7 +412,8 @@ changes only when the user selects the audio.
 **Downloaders.** Rust Native may download as a guest, DownKyi needs a login. A saved `bbdown` source
 stays visible as unavailable until the user chooses another one; `bbdown` and `yt-dlp` answer 501. A
 saved DownKyi selection prepares its tool before cache scheduling; a merely probed aria2c installs
-nothing.
+nothing. Rust Native and aria2 send Bilibili login cookies only over HTTPS, including on redirects,
+so the HTTP mirror is tried anonymously before the original URL.
 
 **Source refresh.** Only a complete manual refresh starts the 60-second cooldown; after a partial
 one the next refresh tries the failed UIDs first and still covers everything. Refresh and import

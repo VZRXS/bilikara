@@ -269,7 +269,8 @@ fn inputs(
     }
     field(&job.cookie)?;
     // A scoped cookie jar, not a generic Cookie header: aria2 must not forward
-    // credentials to unrelated hosts on redirects. No user cookie files loaded.
+    // credentials to unrelated hosts on redirects. The fourth field (Secure)
+    // also applies to HTTP candidates and redirects on the same host.
     let mut cookies = String::from("# Netscape HTTP Cookie File\n");
     for piece in job
         .cookie
@@ -286,7 +287,7 @@ fn inputs(
             return Err(invalid());
         }
         for host in &hosts {
-            cookies.push_str(&format!("{host}\tFALSE\t/\tFALSE\t0\t{name}\t{value}\n"));
+            cookies.push_str(&format!("{host}\tFALSE\t/\tTRUE\t0\t{name}\t{value}\n"));
         }
     }
     let name = path
@@ -296,7 +297,7 @@ fn inputs(
     field(name)?;
     let mut input = format!("{}\n out={}\n", urls.join("\t"), name);
     for header in &request.candidates[0].headers {
-        if header.name.eq_ignore_ascii_case("cookie") {
+        if crate::http_client::credential_header(&header.name) {
             continue;
         }
         field(&header.value)?;
@@ -560,14 +561,21 @@ mod tests {
         stream.backup_urls = vec![
             "https://two.bilivideo.com/media?token=synthetic".into(),
             stream.url.clone(),
+            "http://one.bilivideo.com/backup".into(),
             "http://127.0.0.1/unrelated".into(),
         ];
         let files = inputs(&job, &stream, &path).unwrap();
         let input = fs::read_to_string(&files.input).unwrap();
         let cookies = fs::read_to_string(&files.cookies).unwrap();
-        assert!(input.starts_with("https://one.bilivideo.com/media?token=synthetic\thttps://two.bilivideo.com/media?token=synthetic\thttp://127.0.0.1/unrelated\n"));
+        assert!(input.starts_with("https://one.bilivideo.com/media?token=synthetic\thttps://two.bilivideo.com/media?token=synthetic\thttp://one.bilivideo.com/backup\thttp://127.0.0.1/unrelated\n"));
         assert!(!input.contains("SESSDATA"));
-        assert!(cookies.contains("one.bilivideo.com\tFALSE"));
+        assert!(!input.to_ascii_lowercase().contains("header=cookie:"));
+        assert_eq!(cookies.lines().skip(1).count(), 4);
+        for host in ["one.bilivideo.com", "two.bilivideo.com"] {
+            for pair in ["SESSDATA\tsynthetic", "bili_jct\tcsrf"] {
+                assert!(cookies.contains(&format!("{host}\tFALSE\t/\tTRUE\t0\t{pair}\n")));
+            }
+        }
         assert!(!cookies.contains("127.0.0.1"));
         drop(files);
         assert!(!root.join("aria2.cookies").exists());

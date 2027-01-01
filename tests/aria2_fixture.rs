@@ -64,7 +64,7 @@ fn main() {
     assert!(input.contains("header=User-Agent:"));
     assert!(!input.contains("SESSDATA"));
     let cookies = fs::read_to_string(value("--load-cookies")).unwrap();
-    assert!(cookies.contains("api.bilibili.com\tFALSE\t/\tFALSE\t0\tSESSDATA\tsynthetic"));
+    assert!(cookies.contains("api.bilibili.com\tFALSE\t/\tTRUE\t0\tSESSDATA\tsynthetic"));
     let output = input.lines().find_map(|s| s.strip_prefix(" out=")).unwrap();
     let root = PathBuf::from(env::var_os("BILIKARA_ARIA2_FIXTURE_ROOT").unwrap());
     let media = PathBuf::from(env::var_os("BILIKARA_ARIA2_MEDIA").unwrap());

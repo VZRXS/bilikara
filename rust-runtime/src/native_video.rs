@@ -953,7 +953,8 @@ mod tests {
                 bytes.push(byte[0]);
             }
             let request = String::from_utf8(bytes).unwrap().to_lowercase();
-            assert!(request.contains("cookie: sessdata=synthetic"));
+            assert!(!request.contains("cookie:"));
+            assert!(!request.contains("sessdata=synthetic"));
             let payload = json!({"code":0,"data":{
                 "aid":123,"bvid":"BV1xx411c7mD","title":" 歌曲 ","pic":"http://example.invalid/pic",
                 "owner":{"mid":42,"name":" UP "},
@@ -975,6 +976,8 @@ mod tests {
                 url,
                 "https://api.bilibili.com/x/web-interface/wbi/view?bvid=BV1xx411c7mD"
             );
+            let outgoing = client.build_get(url).unwrap();
+            assert_eq!(outgoing.headers()["cookie"], "SESSDATA=synthetic");
             client.get_video_json(&endpoint)
         })
         .unwrap();

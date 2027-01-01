@@ -605,6 +605,77 @@ class RustRuntimeAdapterTest(unittest.TestCase):
         in {"1", "true", "yes", "on"},
         "native Rust runtime is optional outside the release gate",
     )
+    def test_media_credentials_on_mirror_fallback_and_same_port_downgrade(self):
+        import ssl
+        from login_service_fixture import LoginFixture
+
+        fixture = LoginFixture()
+        host = "fixture.bilivideo.com"
+        fixture.extra_hosts = [host]
+        original = f"https://{host}:8443"
+        plain = f"http://{host}:8443"
+        mirror = "http://upos-sz-mirrorcoso1.bilivideo.com"
+        credentials = {"Cookie": "SESSDATA=secret", "Authorization": "Bearer secret",
+                       "Proxy-Authorization": "Basic secret"}
+        public = {"Referer": "https://www.bilibili.com/", "User-Agent": "fixture-agent"}
+        requests = []
+
+        def respond(handler):
+            secure = isinstance(handler.connection, ssl.SSLSocket)
+            target = handler.path
+            requests.append((secure, target, handler.headers))
+            if target.startswith(mirror + "/"):
+                status = 401 if target == mirror + "/unauthorized" else 403
+                if "Cookie" in handler.headers:
+                    status = 200
+            elif target in ("/redirect", "/chain", plain + "/chain"):
+                status = 302
+            else:
+                status = 200
+            handler.send_response(status)
+            if status == 302:
+                handler.send_header("Location", plain + ("/chain" if target == "/chain" else "/end"))
+            body = b"media" if status == 200 else b""
+            handler.send_header("Content-Length", str(len(body)))
+            handler.end_headers()
+            handler.wfile.write(body)
+            return True
+
+        fixture.handle_request = respond
+        with fixture, TemporaryDirectory() as directory:
+            def download(path):
+                return rust_runtime.download_to_path(
+                    urls=[original + path], destination=Path(directory) / path[1:],
+                    headers=list({**credentials, **public}.items()), request_timeout_ms=5000,
+                )
+
+            result = download("/track")
+            self.assertEqual((result["candidate_index"], result["host_rewritten"]), (0, False))
+            self.assertEqual(result["transport"], "https")
+            self.assertEqual((Path(directory) / "track").read_bytes(), b"media")
+            self.assertFalse(download("/unauthorized")["host_rewritten"])
+            download("/redirect")
+            self.assertEqual((Path(directory) / "redirect").read_bytes(), b"media")
+            # A further same-origin HTTP redirect could replay the initial headers.
+            with self.assertRaises(rust_runtime.RustDownloadError):
+                download("/chain")
+            self.assertEqual([(secure, target) for secure, target, _ in requests], [
+                (False, mirror + "/track"), (True, "/track"),
+                (False, mirror + "/unauthorized"), (True, "/unauthorized"),
+                (False, mirror + "/redirect"), (True, "/redirect"), (False, plain + "/end"),
+                (False, mirror + "/chain"), (True, "/chain"), (False, plain + "/chain"),
+            ])
+            for secure, _, headers in requests:
+                for name, value in credentials.items():
+                    self.assertEqual(headers.get(name), value if secure else None)
+                for name, value in public.items():
+                    self.assertEqual(headers.get(name), value)
+
+    @unittest.skipUnless(
+        os.getenv("BILIKARA_REQUIRE_RUST_LIB", "").strip().lower()
+        in {"1", "true", "yes", "on"},
+        "native Rust runtime is optional outside the release gate",
+    )
     def test_native_cloudflare_enqueue_accepts_before_loopback_delivery(self):
         from bilikara import shared_catalog
 
@@ -751,8 +822,11 @@ class RustRuntimeAdapterTest(unittest.TestCase):
         "native Rust runtime is optional outside the release gate",
     )
     def test_native_runtime_services_use_the_real_abi(self):
+        received = []
+
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
+                received.append(self.headers)
                 body = json.dumps({"ok": True, "source": "rust"}).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -770,8 +844,11 @@ class RustRuntimeAdapterTest(unittest.TestCase):
             result = rust_runtime.json_http_request(
                 "POST",
                 f"http://127.0.0.1:{server.server_port}/json",
+                headers={"Cookie": "SESSDATA=secret", "User-Agent": "fixture-agent"},
                 payload={"request": True},
             )
+            self.assertEqual(received[0].get("User-Agent"), "fixture-agent")
+            self.assertNotIn("Cookie", received[0])
             addresses = rust_runtime.detect_lan_ipv4_addresses(
                 platform_name="win32",
                 candidates=[

@@ -61,7 +61,16 @@ pub fn execute_json_request(request: &JsonHttpRequest) -> Result<JsonHttpResult,
             }
         })?;
     let timeout_ms = request.timeout_ms.clamp(100, 300_000);
-    let client = crate::http_client::builder()
+    let mut client = crate::http_client::builder();
+    if crate::http_client::has_credentials(
+        &request.url,
+        request.headers.iter().map(|h| h.name.as_str()),
+    ) {
+        client = client.redirect(crate::http_client::credential_redirects(
+            reqwest::redirect::Policy::default(),
+        ));
+    }
+    let client = client
         .timeout(Duration::from_millis(timeout_ms))
         .build()
         .map_err(transport_error)?;
@@ -72,7 +81,8 @@ pub fn execute_json_request(request: &JsonHttpRequest) -> Result<JsonHttpResult,
     if let Some(payload) = &request.payload {
         builder = builder.json(payload);
     }
-    let response = builder.send().map_err(transport_error)?;
+    let outgoing = crate::http_client::build_request(builder).map_err(transport_error)?;
+    let response = client.execute(outgoing).map_err(transport_error)?;
     let status = response.status();
     let body = response.text().map_err(transport_error)?;
     if !status.is_success() {

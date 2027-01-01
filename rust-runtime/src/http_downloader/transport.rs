@@ -47,6 +47,16 @@ impl<'a> Client<'a> {
             })?;
         let http = {
             let _entered = runtime.enter();
+            let redirects = if request.candidates.iter().any(|candidate| {
+                crate::http_client::has_credentials(
+                    &candidate.url,
+                    candidate.headers.iter().map(|h| h.name.as_str()),
+                )
+            }) {
+                crate::http_client::credential_redirects(redirects)
+            } else {
+                redirects
+            };
             let mut builder = crate::http_client::async_builder()
                 .redirect(redirects)
                 .connect_timeout(Duration::from_millis(request.connect_timeout_ms));
@@ -163,6 +173,20 @@ impl<'a> Client<'a> {
         }
     }
 
+    pub(super) fn build_get(
+        &self,
+        url: &str,
+        headers: HeaderMap,
+    ) -> Result<reqwest::Request, reqwest::Error> {
+        // Check the actual variant, including any Basic auth derived from its URL.
+        // reqwest 0.13.4 also strips these on scheme changes after a redirect.
+        let mut request = self.http.get(url).headers(headers).build()?;
+        if request.url().scheme() != "https" {
+            crate::http_client::remove_credentials(request.headers_mut());
+        }
+        Ok(request)
+    }
+
     pub(super) fn get(&self, url: &str, headers: HeaderMap) -> io::Result<Response<'a>> {
         let slot = self
             .pacing
@@ -170,7 +194,9 @@ impl<'a> Client<'a> {
             .map(|t| t.request(false, || self.admit()))
             .transpose()?;
         let last_data = Instant::now();
-        let response = self.wait(last_data, || self.http.get(url).headers(headers).send())?;
+        let response = self.wait(last_data, || async move {
+            self.http.execute(self.build_get(url, headers)?).await
+        })?;
         Ok(Response {
             client: self.clone(),
             _slot: slot,

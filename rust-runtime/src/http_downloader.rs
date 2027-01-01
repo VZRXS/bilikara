@@ -1488,6 +1488,64 @@ mod tests {
         }
     }
 
+    fn authenticated(url: String) -> DownloadCandidate {
+        let headers = [
+            ("cOoKiE", "SESSDATA=secret"),
+            ("Cookie", "bili_jct=secret"),
+            ("AUTHORIZATION", "Bearer secret"),
+            ("Proxy-Authorization", "Basic secret"),
+            ("Referer", "https://www.bilibili.com/"),
+            ("User-Agent", "fixture-agent"),
+        ]
+        .into_iter()
+        .map(|(name, value)| HttpHeader {
+            name: name.into(),
+            value: value.into(),
+        })
+        .collect();
+        DownloadCandidate { url, headers }
+    }
+
+    #[test]
+    fn credentials_follow_the_actual_variant_without_mutating_the_candidate() {
+        let input = authenticated("https://cdn.bilivideo.com/track".into());
+        let mirror = bilibili_mirror_url(&input.url).unwrap();
+        let headers = candidate_headers(&input).unwrap();
+        let download = request("unused".into(), vec![input.clone()]);
+        let client = Client::new(
+            &download,
+            media_redirects(),
+            &|| false,
+            None,
+            TransferPurpose::Cache(None),
+        )
+        .unwrap();
+        for url in [
+            mirror.as_str(),
+            "http://cdn.bilivideo.com/track",
+            &input.url,
+        ] {
+            let outgoing = client.build_get(url, headers.clone()).unwrap();
+            let sent = outgoing.headers();
+            if url == input.url {
+                assert_eq!(sent, &headers);
+                assert_eq!(sent.get_all("cookie").iter().count(), 2);
+                assert_eq!(sent["cookie"], "SESSDATA=secret");
+            } else {
+                for name in ["cookie", "authorization", "proxy-authorization"] {
+                    assert!(!sent.contains_key(name));
+                }
+            }
+            assert_eq!(sent["referer"], "https://www.bilibili.com/");
+            assert_eq!(sent["user-agent"], "fixture-agent");
+            assert_eq!(sent["accept-encoding"], "identity");
+        }
+        let basic = client
+            .build_get("http://user:secret@example.test/", HeaderMap::new())
+            .unwrap();
+        assert!(!basic.headers().contains_key("authorization"));
+    }
+
     #[test]
     fn bilibili_media_urls_prefer_the_bbdown_mirror_without_changing_the_signature() {
         let source =
@@ -1595,6 +1653,9 @@ mod tests {
                                 assert!(request.len() <= 16 * 1024);
                             }
                             let request = String::from_utf8(request).unwrap();
+                            assert!(!request.contains("secret"));
+                            assert!(!request.to_ascii_lowercase().contains("cookie:"));
+                            assert!(!request.to_ascii_lowercase().contains("authorization:"));
                             let range = request.lines().find_map(|line| {
                                 let value = line.strip_prefix("range: bytes=")?;
                                 let (start, end) = value.split_once('-')?;
@@ -1718,17 +1779,19 @@ mod tests {
         ]);
         let root = test_dir("headers");
         let destination = root.join("track.m4s");
-        let mut input = candidate(format!("{base}/media"));
-        input.headers.push(HttpHeader {
-            name: "Cookie".to_string(),
-            value: "SESSDATA=secret".to_string(),
-        });
-        download_to_path(&request(destination, vec![input]), |_| true).expect("download succeeds");
+        let input = authenticated(format!("{base}/media"));
+        let result = download_to_path(&request(destination, vec![input]), |_| true)
+            .expect("download succeeds");
         server.join().expect("server joins");
 
         let request_text = &requests.lock().expect("request capture")[0];
-        assert!(request_text.contains("cookie: SESSDATA=secret"));
+        assert!(!request_text.contains("secret"));
+        assert!(!request_text.to_ascii_lowercase().contains("cookie:"));
+        assert!(!request_text.to_ascii_lowercase().contains("authorization:"));
+        assert!(request_text.contains("referer: https://www.bilibili.com/"));
+        assert!(request_text.contains("user-agent: fixture-agent"));
         assert!(request_text.contains("accept-encoding: identity"));
+        assert!(!serde_json::to_string(&result).unwrap().contains("secret"));
         fs::remove_dir_all(root).expect("remove test directory");
     }
 
@@ -1743,7 +1806,7 @@ mod tests {
             let root = test_dir("idle-range");
             let input = request(
                 root.join("track"),
-                vec![candidate(format!("{base}/media?sig=private"))],
+                vec![authenticated(format!("{base}/media?sig=private"))],
             );
             let mut retries = Vec::new();
             let mut previous = 0;
