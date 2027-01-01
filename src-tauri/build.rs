@@ -25,6 +25,14 @@ fn main() {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
         if target_os == "ios" {
+            println!("cargo:rerun-if-changed=src/ios_local_video/files.h");
+            println!("cargo:rerun-if-changed=src/ios_local_video/files.m");
+            cc::Build::new()
+                .file("src/ios_local_video/files.m")
+                .flag("-fobjc-arc")
+                .flag("-fblocks")
+                .compile("bilikara_ios_files");
+            println!("cargo:rustc-link-lib=framework=UniformTypeIdentifiers");
             println!("cargo:rustc-link-lib=framework=UIKit");
             println!("cargo:rustc-link-lib=framework=AVFAudio");
         } else {
@@ -91,6 +99,7 @@ fn main() {
         "set_host_update_preferences",
         "start_desktop_update",
         "cancel_desktop_update",
+        "local_video",
         "open_external_web_url",
         "open_location_settings",
         "open_bilibili_login",

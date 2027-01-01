@@ -480,7 +480,13 @@
   // the order of the Rust export (native_host/exports.rs `project`):
   // chronological, equal timestamps in snapshot order, missing timestamps last.
   // Archived sessions are not in the client snapshot, so they get no preview.
-  function exportPreviewModel(data, source) {
+  function exportPreviewModel(data, source, translate = root?.t) {
+    // A restricted LAN session receives only the eligible rating window
+    // in session_played. The Host has counted and ordered the full export.
+    const preview = source === "played" && data?.played_export_preview;
+    if (Number.isSafeInteger(preview?.count) && preview.count >= 0 && Array.isArray(preview.titles)) {
+      return {count: preview.count, titles: preview.titles.slice(0, 2)};
+    }
     const entries = source === "history" ? data?.history
       : source === "played" ? data?.session_played : null;
     if (!Array.isArray(entries)) {
@@ -499,7 +505,16 @@
     return {
       count: rows.length,
       titles: rows.slice(0, 2)
-        .map(({ entry }) => String(entry?.display_title || entry?.title || "").trim())
+        .map(({ entry }) => {
+          // A LAN row has no media_source. Its key marks it in every list.
+          if (entry?.media_source?.provider !== "local" && !String(entry?.key || "").startsWith("local:")) {
+            return String(entry?.display_title || entry?.title || "").trim();
+          }
+          const song = entry.title || entry.display_title || "";
+          const key = "localVideo.tab";
+          const label = typeof translate === "function" ? translate(key) : "";
+          return label && label !== key ? `${song}（${label}）` : song;
+        })
         .filter(Boolean),
     };
   }

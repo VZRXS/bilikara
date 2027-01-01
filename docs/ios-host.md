@@ -33,6 +33,23 @@ the [recipe](../media-libav/REBUILD.md#ios-cast-companion-artifact-check). Simul
 compile-only builds have no companion: casting, the iOS native engine and playback with a locked
 phone are unavailable there.
 
+The device companion also provides [local video inspection, splitting and
+thumbnails](../media-libav/LOCAL_VIDEO.md) for a Host-authorized, read-only file
+range. The mobile build includes the Matroska demuxer, HEVC and AV1 parsers,
+and a software HEVC decoder for reorder information and thumbnails. Picture
+packets are copied. iOS playback still depends on the platform decoder and
+container support. HEVC stays local and the cast compositor accepts AVC only.
+The caller can request AAC for FLAC when the playback path cannot consume
+FLAC in MP4.
+
+On iOS the thumbnail path accepts up to 4096 × 2160 in either orientation,
+estimates reference-buffer memory against a 256 MiB budget and limits decoding
+after seeking to 300 packets and 300 frames. A longer GOP can use the
+decoded key picture preceding the midpoint. An over-budget allocation yields
+no thumbnail and the file can still be split. Verify the device framework exports and the
+source kit's enabled components on macOS CI. Check rotated 10-bit HLG MOV,
+audio onset, seek to zero and replay with AVFoundation on a device.
+
 `scripts/ios.mjs` fails outside macOS and keeps `--locked`. Development runs do not use Tauri's web
 server: startup document and Host resources stay packaged and work without a PC.
 
@@ -50,8 +67,9 @@ before each run and fails when a slot does not match. If you call the Tauri CLI 
 ## CI, Bundle and signing
 
 Full CI tests the native Host on an ARM64 runner, checks the application crate against the iPhoneOS
-SDK (`node scripts/ios.mjs check`) and runs the startup, build-entry and signing tests. It does not
-link, export an IPA or load signing credentials.
+SDK (`node scripts/ios.mjs check`) and runs the startup, build-entry and signing tests. A separate
+XCTest bundle runs the Files adapter on an iPhone simulator. These checks do not link the product,
+export an IPA or load signing credentials.
 
 Bundle builds the unsigned ARM64 device IPA and checks identity, icons, ATS setting, platform,
 source commit, companion with its licenses and cast sample, and that nothing is signed. The IPA needs
@@ -89,8 +107,10 @@ status requests never start another one.
 Data lives in Tauri's `app_data_dir` (`Library/Application Support/<bundle identifier>`), prepared
 exports in the app's cache directory. The media cache is excluded from iCloud and computer backups
 (`keep_out_of_backups` in `ios_export.rs`); it cannot stay in `Library/Caches`, which the system may
-empty while songs wait. iOS does not tell a suspended app that it is ended, so a start removes the
-songs left by the previous run. No special file protection class is set. Finished cache directories are published with `renamex_np` and
+empty while songs wait. The part that opens local videos marks it too, once the Host holds its storage
+lock, and retries a failed exclusion before it opens a local original or writes a private record. iOS
+does not tell a suspended app that it is ended, so a start removes the songs left by the previous run.
+No special file protection class is set. Finished cache directories are published with `renamex_np` and
 `RENAME_EXCL`: publication fails if the destination exists in any form or the file system lacks the
 call. There is no overwrite and no check-then-rename fallback.
 
@@ -179,8 +199,9 @@ song over from the page (`rust-runtime/src/native_host/native_output/background.
 through its own audio queue with the `audio` background mode. The output controller owns position,
 Remote controls and the change to the next song, as for every native output. The page's media is
 held meanwhile and gets the place back through the usual seek command. While playback is paused,
-without a song, during the in-app Remote or with a connected receiver, the app has only the extra
-time. **Dim the screen while casting** (off by default) makes the open phone bearable.
+without a song or during the in-app Remote, the app has only the extra time; so it has with a connected
+receiver unless the task described below runs. **Dim the screen while casting** (off by default)
+makes the open phone bearable.
 
 **A cast in the background** (iOS 26 and later). While the output is on, the Host asks for a continued
 processing task (`rust-runtime/src/native_host/cast_session/continued.rs`, `src-tauri/src/ios_continued.rs`):
@@ -244,6 +265,86 @@ service: users sign and install an unsigned IPA themselves.
 The choices for automatic checks and previews are in the page's `localStorage`. They are lost when
 the saved port is taken and the Host has to use another one; desktop and Android keep them in a
 native file.
+
+### Local videos from Files
+
+The [phone Host contract](local-video-mobile.md) applies. The iOS shell registers `LocalSource`
+before starting the Host. The page requires `capabilities.local_videos: 1`. This requires the source records
+open and a companion that can prepare local songs. Simulator and development builds without that
+companion cannot qualify playback. An empty library does not trigger a picker or a scan of the
+phone. This feature adds no file sharing permission or public Documents directory.
+
+Only the owned Host view installs `bilikaraLocalVideo`. It uses the same WK frame, view, controller
+and origin checks as the platform bridge. The shared page calls
+`BilikaraLocalVideoPicker.pick("file"|"folder")`. Files opens one video or one folder in place.
+Only one request may be live. A second tap gets `busy`. The shell sends one checked document
+to Rust and returns its short-lived offer. The page exchanges the grant through the Host JSON
+client. Navigation, including a page-cache restore, retires the picker, any unexchanged offers
+and outstanding replies. A committed source keeps its grant. WebKit fetches prepared covers and
+media with its ordinary cookie.
+
+People can take as long as they need in Files. The picker deliberately disables swipe-to-dismiss.
+Use Cancel to close it without selecting anything. The document picker delegate handles both
+selection and cancellation.
+If UIKit removes the picker without a callback, the shell checks for its absence on reactivation,
+and before presenting another sheet. It leaves a presentation
+or dismissal in progress alone. Cancellation frees the slot immediately. A choice arriving after
+that cancellation is ignored, so a delayed provider may require selecting the item again.
+
+Once Files returns a selection, the shell has 12 seconds of visible Host time for bookmark
+creation, resolution and coordinated metadata. A timeout returns `unavailable` to the page.
+The person can select again immediately. Only the live request can submit the offer. Up to two
+preflight workers may still be returning from providers and releasing their own scopes. When
+both slots are occupied, another selection gets the same error without opening a picker.
+The Runtime times its own trial reads separately.
+
+In `src-tauri/src/ios_local_video/` the shell rebuilds an in-app location relative to the current
+Documents directory. Elsewhere it resolves a security-scoped bookmark and gives a stale bookmark's
+replacement back to Rust during a scan. If the system cannot renew it, reauthorize the source
+in Files. Only Rust stores grants, in `local-videos.json`. It asks
+the shell to exclude each new private file and the cover directory from backup before writing
+content. A failed exclusion prevents publication. Never expose tokens or document paths through
+the bridge, logs, diagnostics, history or public requests.
+
+Each read starts at the granted object and walks relative components without following symbolic
+links. A volume UUID and file number identify the file across overlapping selections, with the
+device number as a fallback on volumes without a UUID. Undownloaded iCloud items remain unavailable
+until downloaded in Files. A non-seekable item needs a copy saved locally by the user. Directory
+enumeration releases its coordination and scope before returning rows to the scanner. An open
+original retains both until the reader closes its descriptor. Loss of permission or an offline
+provider preserves records.
+
+The Runtime allows up to two workers per class of original reads. A split holding a file open
+does not block another thread's trial, registration or reauthorization. When the same worker
+rechecks the same path during a read, it resolves the grant again, checks the metadata and
+opens a fresh descriptor under the existing content coordination. This avoids queuing a second
+accessor behind a writer that already needs the first reader to finish. The last descriptor
+closes before that coordination ends. Other requests acquire their own access.
+
+The shell keeps the Runtime's `local_source::admission()` with each access. Its purpose and
+permission to cross a departure are fixed at entry. A lock or switch to another app retires
+scans, covers and trials even if they first reach Files after unlock. On return the shell
+rechecks the whole unfinished picker selection while its page is still live. After handoff
+the Runtime retries an interrupted trial without saving a partial selection or reopening Files.
+
+While preparing a song without a receiver, the Runtime pauses between reads. It closes the
+descriptor, ends file coordination and releases the security scope. It keeps the split's work,
+temporary files and worker slot. On return it opens the original through the same grant, checks
+file identity, size and modification time and resumes at the saved position. A failed or changed
+source cannot be spliced into the old work. A new attempt starts from the beginning and reports
+any remaining error. Removing the song or its grant cancels the wait. If the Runtime is still
+in the background when it observes 30 minutes away, it discards the partial work. If iOS
+suspends the process and the next check is already in the foreground, an unchanged, newly
+authorized original can still resume. A killed process starts over.
+
+Only an active cast can keep preparing the current and next song while the app is in the
+background, and only while iOS allows execution. Ending the cast pauses preparation. The
+in-app Remote keeps the Host alive but suspends all local original access, even if the phone
+was already locked. It must return to the Host before reads can resume. UIKit never waits for
+a provider or closes a descriptor in use. Each stalled call can retain its own coordination
+and scope until it returns. iOS may end the process if a call outlasts the available time.
+There is no extra background entitlement. A prepared song uses only the cache and follows the
+[existing audio handoff](#leaving-the-app-and-playing-while-locked).
 
 ### Files and sharing
 
@@ -431,7 +532,7 @@ These run without a Mac: `test:ios-bootstrap`, `test:ios-build`, `test:ios-signi
 
 ```sh
 cargo test --manifest-path rust-runtime/Cargo.toml --features native-host --locked \
-  --test mobile_startup --test ios_bridge_policy --test ios_remote_policy
+  --test mobile_startup --test ios_bridge_policy --test ios_remote_policy --test ios_local_video
 cargo test --manifest-path src-tauri/Cargo.toml --locked --lib mobile_navigation::tests
 ```
 
@@ -441,6 +542,25 @@ WKWebView, UIKit or speakers. `test:ios-playback` compares decoded PCM and video
 clocks. Do not accept agreement between two calculated clocks as proof of output.
 `BILIKARA_IOS_PLAYBACK_ENGINE=webkit` runs only the iOS case, `BILIKARA_IOS_PLAYBACK_EVIDENCE` names
 an ignored directory for samples and screenshots.
+
+`ios_local_video` runs the production bridge policy, grant lifetime and lifecycle with a fixture
+provider. It also checks each Foundation status against the page reply, suspended preflight time,
+late results, reselection and the worker limit. Unix builders test descriptor-relative walks. Supplying both
+`BILIKARA_TEST_LOCAL_VIDEO` (the synthetic fixture directory) and `BILIKARA_TEST_LIBAV_COMPANION`
+adds a mobile Host trial interrupted by Remote and lock, then a scan, cover, request, split and
+cached range reads to the debug test. Locking during a coordinated open checks release before
+the first media read and a fresh open after unlock. Changing the source during the pause checks
+that the retry also opens it anew and no mixed result is published. Windows and macOS builders
+also decode both prepared tracks at two positions while access to originals is suspended. Audio
+session transitions and speaker output still need a device.
+On macOS with the selected Xcode and XcodeGen, run
+`RUNNER_TEMP="$TMPDIR" bash tests/ios_local_video_simulator/run.sh` to exercise the Objective-C
+adapter against Foundation and UIKit. The same test app loads the page's bridge in WKWebView
+with a fixture provider to test retirement, cancellation, timeout and a fresh offer. The runner
+uses an available iPhone simulator. If only a compatible runtime is installed, it creates a temporary
+iPhone and removes only that instance on exit. Failures print the installed runtimes and devices.
+No runtime is downloaded. A simulator cannot
+establish an external provider's behavior.
 
 `globalThis.BILIKARA_PLAYBACK_TRACE = true` in the Host page keeps the latest playback events in
 memory: numbers and fixed words, no URLs, names or paths. The diagnostics export includes a copy.
@@ -472,6 +592,37 @@ test replaces none of them. Test iPhone and iPad separately.
   song, the compatibility test offline, and long composited casts with their heat and power.
 - **Files and sharing:** Files and cloud providers, cancellation, share targets, iPad popover and
   rotation, leaving the app with an open sheet.
+- For local songs, check overlapping folder and video choices, relaunch, revoked and stale grants,
+  unplugging a volume, an undownloaded iCloud item and exclusion from backup. Lock and unlock
+  during a scan, a split and playback. Switch to Remote with a slow provider, then return while
+  backgrounded. Verify scope release, the resumed job, the cached song and the unchanged original.
+  Check that swiping down leaves Files open. Try Cancel, switching apps, an incoming call and
+  locking the phone. If the picker remains open on return, tap Cancel. In each case check that
+  one tap opens a new picker. If it disappears without a callback or reactivation, leave the local video dialog
+  and reopen it. One tap should open a new picker and a late answer must leave it unchanged.
+  Trigger a list refresh just as the picker opens and check that it stays up.
+  Separately, choose a file during app reactivation. Record any choice that appears to have no
+  effect and needs a second attempt after the sheet has disappeared.
+  Leave the picker open for over 12 seconds, then select a slow item.
+  After a timeout, verify nothing was added, select a local video and let the late
+  provider return. Check the single registration and the translated error in each language.
+  While a large file is being prepared or a network share is unresponsive, request songs from
+  another source, add a local folder and renew its grant. Check that these operations can finish
+  independently. Try moving or renaming a disposable video in Files during preparation. Check
+  that neither app hangs and that only a verified cache group can appear. Lock or switch to
+  Remote during multiple reads, then let each provider return separately. Verify every scope is
+  released once, no stale work publishes, and note any system termination and restart.
+  Stall two independent providers together. Record the occupied workers and scopes, whether
+  controls and prepared playback still respond, and what a third request does when a reader
+  budget is full. Check that retries stay bounded and that access recovers when one returns.
+  Without a receiver, lock for two seconds and two minutes during preparation. Check progress
+  resumes without resetting, the original is closed while paused and the output matches an
+  uninterrupted run. After 40 minutes suspended, return directly to the Host. An unchanged file
+  can resume. Replacing it while away must end the old attempt. Separately, if the process runs
+  in the background through 30 minutes, verify that it discards the partial work.
+  With a receiver, check the current and next song while iOS still allows execution, then
+  disconnect and check that preparation pauses.
+  Record system suspension separately from any error opening the file on return.
 - **Interface:** native dock, edge gesture and top edge on iOS 26 and later, keyboard, rotation,
   multitasking, VoiceOver, 200% text and all three languages and themes; system picker; system
   switches with long labels at 320px and one change per tap.

@@ -6,7 +6,8 @@ signed releases use `com.bilikara.app`; every other build is a **test APK** with
 a versionCode that is not lower. Data does not move between the two packages.
 
 Related guides: [adaptive layout](android-layout.md), [Android libav](android-libav.md), [playback
-engines](media-backend.md#android-native-local-playback), [casting](cast-media-output.md).
+engines](media-backend.md#android-native-local-playback), [casting](cast-media-output.md), [local
+videos](local-video-mobile.md).
 
 ## Runtime boundaries
 
@@ -95,6 +96,11 @@ ordinary `ACTION_VIEW`.
 
 While the Remote plays the original vocals for headphones, `RemoteEarPlaybackService` keeps it going
 with the screen off; see [ear monitoring](ear-monitor.md).
+
+### Local videos
+
+The Host reads videos through the system picker with persistable read grants; Remote mode has no such
+entry. See [local videos on a phone](local-video-mobile.md).
 
 ### The bundled Remote page
 

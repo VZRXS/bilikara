@@ -1,0 +1,57 @@
+name: BilikaraFiles
+options:
+  deploymentTarget:
+    iOS: "15.0"
+targets:
+  FilesHost:
+    type: application
+    platform: iOS
+    info:
+      path: FilesHost-Info.plist
+      properties:
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - UISceneConfigurationName: Files
+                UISceneDelegateClassName: FilesScene
+        UILaunchScreen: {}
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.bilikara.tests.files-host
+        CLANG_ENABLE_OBJC_ARC: YES
+    sources:
+      - path: Host.m
+    dependencies:
+      - sdk: UIKit.framework
+  FilesTests:
+    type: bundle.unit-test
+    platform: iOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.bilikara.tests.files
+        GENERATE_INFOPLIST_FILE: YES
+        CLANG_ENABLE_OBJC_ARC: YES
+        CLANG_ENABLE_MODULES: YES
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/FilesHost.app/FilesHost
+        BUNDLE_LOADER: $(TEST_HOST)
+    sources:
+      - path: FilesTests.m
+      - path: SettingsTests.m
+      - path: Settings.html
+        buildPhase: resources
+      - path: ../../src-tauri/src/ios_local_video/files.m
+    dependencies:
+      - target: FilesHost
+      - sdk: UIKit.framework
+      - sdk: UniformTypeIdentifiers.framework
+      - sdk: WebKit.framework
+schemes:
+  BilikaraFiles:
+    build:
+      targets:
+        FilesHost: [test]
+        FilesTests: [test]
+    test:
+      targets:
+        - FilesTests

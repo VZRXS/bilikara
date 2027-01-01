@@ -184,6 +184,11 @@ internal class HostExports(private val activity: AppCompatActivity) {
     } else {
       Thread({
         try {
+          // Looked up before the stream, which empties the file at once.
+          if (HostLocalVideoSource.original(activity, uri)) {
+            activity.runOnUiThread { complete(job, "failed", "这是已添加的本地视频，不能覆盖，请换一个文件名或位置") }
+            return@Thread
+          }
           activity.contentResolver.openOutputStream(uri, "w")?.use { stream ->
             requireNotNull(job.file).inputStream().use { it.copyTo(stream) }
           } ?: error("No output stream")
