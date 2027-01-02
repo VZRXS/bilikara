@@ -12576,6 +12576,39 @@ html .volume-adjust-popover::backdrop {
 }
 .session-user-tools [hidden], .session-user-order-number [hidden] { display: none !important; }
 .session-user-badge.is-selected { border-color: var(--accent); }
+.session-user-badge.is-away {
+  opacity: 0.78;
+  border-style: dashed;
+}
+.session-user-away-toggle {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--ink, inherit);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+  flex: none;
+}
+.session-user-badge.is-away .session-user-away-toggle {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.session-user-away-toggle:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.song-item.is-requester-away {
+  opacity: 0.68;
+  border-style: dashed;
+}
+.song-item.is-requester-away .song-requester {
+  border: 1px dashed var(--accent);
+  color: var(--accent);
+  background: transparent;
+}
 .session-user-stage[data-edit-mode="select"] .session-user-badge,
 .session-user-stage[data-edit-mode="select"] .session-user-name { cursor: grab; touch-action: none; }
 .session-user-stage[data-edit-mode="select"] .session-user-order-number,

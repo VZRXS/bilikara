@@ -20749,12 +20749,22 @@ function renderPlaylist(playlist, currentItem, cachePolicy) {
     const badgeState = badgeStateForItem(item, index, currentItem, cachePolicy);
     const sizeText = cacheSizeLabelForItem(item);
     const ownerTooltip = ownerTooltipForEntry(item);
+    const requesterName = String(item.requester_name || "").trim();
+    const requesterAway = Boolean(
+      requesterName
+      && Array.isArray(state.data?.session_user_entries)
+      && state.data.session_user_entries.some((entry) => entry.name === requesterName && entry.away)
+    );
     const requesterText = requesterBadgeText(item.requester_name);
+    const requesterDisplayText = requesterText && requesterAway
+      ? `${requesterText} · ${t("session.away")}`
+      : requesterText;
     const noteText = noteForItem(item);
     const staticSignature = JSON.stringify({
       title: item.display_title,
       ownerTooltip,
       requesterText,
+      requesterAway,
       cover: item.cover_url || "",
       language: state.language,
     });
@@ -20773,6 +20783,13 @@ function renderPlaylist(playlist, currentItem, cachePolicy) {
     // The label may stay while its member changes (a departed owner becomes
     // null); an unchanged label only refreshes the tone.
     renderListRequester(requesterNode, item.requester_name, item.requester_user_id);
+    if (requesterAway && requesterNode && requesterNode.textContent) {
+      const suffix = ` · ${t("session.away")}`;
+      if (!requesterNode.textContent.endsWith(suffix)) {
+        requesterNode.textContent += suffix;
+      }
+    }
+    setClassToggle(node, "is-requester-away", requesterAway);
 
     const badgeDelay = badgeAnimationDelay(item.id);
     const dynamicSignature = JSON.stringify({

@@ -190,7 +190,7 @@ impl AppState {
         self.player_controls.head().cloned()
     }
 
-    fn enqueue_player_control(
+    pub(super) fn enqueue_player_control(
         &mut self,
         control: PlayerControlInput,
         now: f64,

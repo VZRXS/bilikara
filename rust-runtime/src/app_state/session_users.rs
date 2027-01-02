@@ -11,6 +11,8 @@ pub struct SessionUserEntry {
     pub id: String,
     pub name: String,
     pub join_order: u64,
+    #[serde(default)]
+    pub away: bool,
 }
 
 // Keep the high-water mark even when the newest (or last) member leaves.
@@ -34,6 +36,10 @@ pub enum SessionUserEdit {
     Reorder {
         user_ids: Vec<String>,
         before_user_id: Option<String>,
+    },
+    SetAway {
+        user_id: String,
+        away: bool,
     },
 }
 
@@ -71,7 +77,20 @@ impl AppStateData {
                 order.next += 1;
             }
         }
+        let active_ids: HashSet<&str> =
+            self.session_user_ids.values().map(String::as_str).collect();
+        self.away_user_ids
+            .retain(|id| active_ids.contains(id.as_str()));
         Ok(())
+    }
+
+    pub(super) fn all_users_away(&self) -> bool {
+        !self.session_users.is_empty()
+            && self.session_users.iter().all(|name| {
+                self.session_user_ids
+                    .get(name)
+                    .is_some_and(|id| self.away_user_ids.contains(id))
+            })
     }
 
     pub(super) fn user_name_for_id(&self, id: &str) -> Option<&str> {
@@ -90,10 +109,12 @@ impl AppStateData {
             .iter()
             .filter_map(|name| {
                 let id = self.session_user_ids.get(name)?;
+                let away = self.away_user_ids.contains(id);
                 Some(SessionUserEntry {
                     id: id.clone(),
                     name: name.clone(),
                     join_order: *self.session_join_order.by_id.get(id)?,
+                    away,
                 })
             })
             .collect()
@@ -215,10 +236,38 @@ pub(super) fn apply_edit(
                 .retain(|name| !user_ids.contains(&data.session_user_ids[name]));
             data.session_user_ids
                 .retain(|name, _| data.session_users.contains(name));
+            data.away_user_ids.retain(|id| !user_ids.contains(id));
             rebuild_playlist_order(data, None)?;
             Ok(MutationResult::changed(
                 json!({"changed":true,"removed_names":removed_names}),
                 true,
+            ))
+        }
+        SessionUserEdit::SetAway { user_id, away } => {
+            if data.user_name_for_id(&user_id).is_none() {
+                return Err(rejected("session_user_not_found", "用户已移除"));
+            }
+            let changed = if away {
+                data.away_user_ids.insert(user_id.clone())
+            } else {
+                data.away_user_ids.remove(&user_id)
+            };
+            if !changed {
+                return Ok(MutationResult::unchanged(
+                    json!({"changed": false, "user_id": user_id, "away": away}),
+                ));
+            }
+            let before_order: Vec<String> =
+                data.playlist.iter().map(|item| item.id.clone()).collect();
+            rebuild_playlist_order(data, None)?;
+            let order_changed = data
+                .playlist
+                .iter()
+                .map(|item| item.id.as_str())
+                .ne(before_order.iter().map(String::as_str));
+            Ok(MutationResult::changed(
+                json!({"changed": true, "user_id": user_id, "away": away}),
+                order_changed,
             ))
         }
         SessionUserEdit::Reorder {

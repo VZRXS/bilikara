@@ -1241,6 +1241,7 @@ struct AppStateData {
     session_users: Vec<String>,
     session_user_ids: HashMap<String, String>,
     session_join_order: session_users::SessionJoinOrder,
+    away_user_ids: HashSet<String>,
     requester_user_ids: HashMap<String, String>,
     session_user_epoch: String,
     remote_identities: HashMap<String, String>,
@@ -2221,6 +2222,7 @@ impl AppStateData {
             session_users: seed.session_users,
             session_user_ids: seed.session_user_ids,
             session_join_order: seed.session_join_order.unwrap_or_default(),
+            away_user_ids: HashSet::new(),
             requester_user_ids: seed.requester_user_ids,
             session_user_epoch: namespace.iter().map(|byte| format!("{byte:02x}")).collect(),
             remote_identities: seed.remote_identities,
@@ -2636,6 +2638,7 @@ fn rebuild_playlist_order(
             .stable_cycle_cursor
             .as_ref()
             .and_then(|cursor| cursor.last_user_id.clone()),
+        away_users: data.away_user_ids.iter().cloned().collect(),
         items,
         candidate: candidate_descriptor,
     })
@@ -6383,6 +6386,7 @@ impl AppState {
                     }
                     if current.session_generation != next.session_generation {
                         next.remote_identities.clear();
+                        next.away_user_ids.clear();
                     } else {
                         next.remote_identities
                             .retain(|_, name| next.session_users.contains(name));
@@ -6486,6 +6490,14 @@ impl AppState {
                     let cancel_analysis = clears_controls;
                     let previous_user_ids = current.session_user_ids.clone();
                     let session_changed = current.session_generation != next.session_generation;
+                    let should_auto_pause = next.all_users_away() && !current.all_users_away();
+                    let pause_target = should_auto_pause
+                        .then(|| {
+                            next.current_item
+                                .as_ref()
+                                .map(|item| (next.playback_generation, item.id.clone()))
+                        })
+                        .flatten();
                     if let Err(error) = self.persist_native(&next) {
                         return storage_error_response(error);
                     }
@@ -6538,6 +6550,20 @@ impl AppState {
                         }
                     }
                     self.data = Some(next);
+                    if let Some((generation, item_id)) = pause_target {
+                        let _ = self.enqueue_player_control(
+                            PlayerControlInput {
+                                expected_queue_version: None,
+                                action: "pause".to_owned(),
+                                playback_generation: generation,
+                                item_id,
+                                delta_seconds: 0.0,
+                                target_seconds: None,
+                                play_intent: None,
+                            },
+                            now.unwrap_or(0.0),
+                        );
+                    }
                     #[cfg(feature = "native-host")]
                     self.notify_analysis(cancel_analysis);
                     self.next_item_incarnation_id = next_item_incarnation_id;

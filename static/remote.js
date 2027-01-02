@@ -410,6 +410,7 @@ const elements = {
   remoteSourcesModePanels: document.querySelectorAll("[data-remote-sources-panel]"),
   remoteRequestSourcesPanel: document.getElementById("remote-request-sources-panel"),
   remoteIdentityName: document.getElementById("remote-identity-name"),
+  remoteIdentityAway: document.getElementById("remote-identity-away"),
   remoteIdentityRename: document.getElementById("remote-identity-rename"),
   remoteIdentityModal: document.getElementById("remote-identity-modal"),
   remoteIdentityBackdrop: document.getElementById("remote-identity-backdrop"),
@@ -2002,6 +2003,16 @@ function renderRemoteIdentity() {
     const unavailable = window.BilikaraRemoteTransport?.mode === "internet" && !(state.data?.session_user_edit_version >= 1);
     elements.remoteIdentityRename.disabled = !registered || state.remoteIdentitySaving || unavailable;
     elements.remoteIdentityRename.title = unavailable ? t("remoteIdentity.upgradeRequired") : t("remoteIdentity.rename");
+  }
+  if (elements.remoteIdentityAway) {
+    const entries = Array.isArray(state.data?.session_user_entries) ? state.data.session_user_entries : [];
+    const ownEntry = entries.find((entry) => entry.id === identity.userId)
+      || entries.find((entry) => entry.name === identity.name);
+    const isAway = Boolean(ownEntry?.away);
+    elements.remoteIdentityAway.disabled = !registered || state.remoteIdentitySaving;
+    elements.remoteIdentityAway.setAttribute("aria-pressed", String(isAway));
+    elements.remoteIdentityAway.textContent = t(isAway ? "remoteIdentity.back" : "remoteIdentity.away");
+    elements.remoteIdentityAway.classList.toggle("is-away", isAway);
   }
   if (pastNamesSelect) {
     const anchor = modalOpen ? elements.remoteIdentityInput : document.getElementById("remote-requester-row");
@@ -9005,13 +9016,32 @@ function syncListView() {
   elements.historyList.classList.toggle("hidden", !isHistoryView);
 }
 
+function isRequesterAway(requesterName, requesterUserId) {
+  const entries = Array.isArray(state.data?.session_user_entries) ? state.data.session_user_entries : [];
+  if (!entries.length) {
+    return false;
+  }
+  if (typeof requesterUserId === "string" && requesterUserId) {
+    return entries.some((entry) => entry.id === requesterUserId && entry.away);
+  }
+  const name = String(requesterName || "").trim();
+  return Boolean(name && entries.some((entry) => entry.name === name && entry.away));
+}
+
 function queueRenderSignatureForItem(item, index) {
+  const requester = String(item?.requester_name || "");
+  const away = Boolean(
+    requester.trim()
+    && Array.isArray(state.data?.session_user_entries)
+    && state.data.session_user_entries.some((entry) => entry.name === requester.trim() && entry.away)
+  );
   return {
     index,
     id: String(item?.id || ""),
     incarnation: String(item?.item_incarnation_id || ""),
     title: String(item?.display_title || ""),
-    requester: String(item?.requester_name || ""),
+    requester,
+    away,
     cacheStatus: String(item?.cache_status || ""),
   };
 }
@@ -9056,7 +9086,15 @@ function renderQueue(playlist) {
     node.querySelector(".queue-badge-label").textContent = String(index + 1);
     node.querySelector(".queue-title").textContent = item.display_title;
     const requesterNode = node.querySelector(".queue-requester");
+    const requesterAway = isRequesterAway(item.requester_name, item.requester_user_id);
     renderListRequester(requesterNode, item.requester_name, item.requester_user_id);
+    if (requesterAway && requesterNode && requesterNode.textContent) {
+      const suffix = ` · ${t("session.away")}`;
+      if (!requesterNode.textContent.endsWith(suffix)) {
+        requesterNode.textContent += suffix;
+      }
+    }
+    node.classList.toggle("is-requester-away", requesterAway);
     syncQueueItemCacheStatus(node, item);
     elements.queueList.appendChild(node);
   });
@@ -11204,6 +11242,30 @@ elements.remoteKeyShiftInput?.addEventListener("keydown", async (event) => {
   await setRemoteKeyShift(event.target.value);
 });
 
+async function toggleRemoteIdentityAway() {
+  if (!state.remoteIdentity.registered || state.remoteIdentitySaving) {
+    return;
+  }
+  const entries = Array.isArray(state.data?.session_user_entries) ? state.data.session_user_entries : [];
+  const ownEntry = entries.find((entry) => entry.id === state.remoteIdentity.userId)
+    || entries.find((entry) => entry.name === state.remoteIdentity.name);
+  const nextAway = !Boolean(ownEntry?.away);
+  state.remoteIdentitySaving = true;
+  renderRemoteIdentity();
+  try {
+    const payload = await apiPostExactStateCommand("/api/session-users/away", { away: nextAway });
+    if (payload?.state) {
+      applySnapshot(payload.state);
+    }
+  } catch (error) {
+    setAppMessage?.(error?.message || "暂离状态更新失败", true);
+  } finally {
+    state.remoteIdentitySaving = false;
+    renderRemoteIdentity();
+  }
+}
+
+elements.remoteIdentityAway?.addEventListener("click", toggleRemoteIdentityAway);
 elements.remoteIdentityRename?.addEventListener("click", openRemoteIdentityRename);
 elements.remoteIdentityCancel?.addEventListener("click", closeRemoteIdentityRename);
 elements.remoteIdentityClose?.addEventListener("click", closeRemoteIdentityRename);

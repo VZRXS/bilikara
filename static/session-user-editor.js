@@ -192,10 +192,12 @@
             badge = document.createElement("div");
             badge.className = "session-user-badge";
             badge.dataset.userId = user.id;
-            badge.innerHTML = '<span class="session-user-order-number"><span class="session-user-number"></span><input type="checkbox" class="session-user-checkbox" hidden></span><span class="session-user-name" role="button" tabindex="0" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"></span>';
+            badge.innerHTML = '<span class="session-user-order-number"><span class="session-user-number"></span><input type="checkbox" class="session-user-checkbox" hidden></span><span class="session-user-name" role="button" tabindex="0" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"></span><button type="button" class="session-user-away-toggle" data-user-away-toggle="true" aria-pressed="false"></button>';
           }
           badge.dataset.name = user.name;
+          badge.dataset.away = String(Boolean(user.away));
           badge.dataset.index = String(index);
+          badge.classList.toggle("is-away", Boolean(user.away));
           badge.querySelector(".session-user-number").textContent = String(index + 1);
           badge.querySelector(".session-user-name").textContent = user.name;
           // The whole tag carries the requester identity tone, like queue and
@@ -268,6 +270,15 @@
         const selected = this.selected.has(badge.dataset.userId);
         badge.draggable = !this.coarse && !this.pointer && !this.busy && this.mode !== "rename";
         badge.classList.toggle("is-selected", selected);
+        const away = badge.dataset.away === "true";
+        const awayButton = badge.querySelector(".session-user-away-toggle");
+        if (awayButton) {
+          awayButton.hidden = Boolean(this.mode);
+          awayButton.disabled = this.busy;
+          awayButton.setAttribute("aria-pressed", String(away));
+          awayButton.textContent = this.t(away ? "session.back" : "session.away");
+          awayButton.setAttribute("aria-label", `${badge.dataset.name} · ${this.t(away ? "session.back" : "session.away")}`);
+        }
         const checkbox = badge.querySelector(".session-user-checkbox");
         checkbox.setAttribute("aria-label", this.t("session.selectUser", { name: badge.dataset.name }));
         checkbox.hidden = this.mode !== "select"; checkbox.checked = selected; checkbox.disabled = this.busy;
@@ -284,10 +295,30 @@
       if (this.busy) return;
       const badge = event.target.closest(".session-user-badge");
       if (!badge) return;
+      if (event.target.closest(".session-user-away-toggle")) {
+        event.stopPropagation();
+        const away = badge.dataset.away !== "true";
+        void this.setAway(badge.dataset.userId, badge.dataset.name, away);
+        return;
+      }
       if (this.mode === "rename") this.openEditor(badge);
       else if (this.mode === "select") {
         const id = badge.dataset.userId;
         if (this.selected.has(id)) this.selected.delete(id); else this.selected.add(id);
+        this.sync();
+      }
+    }
+
+    async setAway(userId, name, away) {
+      if (this.busy || !userId) return;
+      this.busy = true; this.sync();
+      try {
+        await this.post("/api/session-users/away", { user_id: userId, away });
+        this.message(this.t(away ? "session.markedAway" : "session.markedBack", { name }));
+      } catch (error) {
+        this.message(error.code === "session_users_changed" ? this.t("session.changed") : error.message, true);
+      } finally {
+        this.busy = false;
         this.sync();
       }
     }

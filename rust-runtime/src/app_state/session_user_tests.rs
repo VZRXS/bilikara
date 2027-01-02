@@ -561,3 +561,81 @@ fn public_pending_add_keeps_admission_label_and_rejects_a_retired_identity() {
     assert!(response.error().is_some());
     assert!(app.data.as_ref().unwrap().playlist.is_empty());
 }
+
+#[test]
+fn set_away_sinks_all_slots_auto_pauses_when_all_away_and_stays_paused_on_return() {
+    let mut app = fixture();
+    let alice = id(&app, "Alice");
+    let bob = id(&app, "Bob");
+    let carol = id(&app, "Carol");
+    let dana = id(&app, "Dana");
+    add(&mut app, "cur", "Alice", Some(&alice));
+    command(
+        &mut app,
+        json!({"schema_version":1,"command":"add_item","item":video("a1"),
+        "position":"next","requester_name":"Alice","requester_user_id":alice,"allow_repeat":true,"now":2.0}),
+    );
+    add(&mut app, "b1", "Bob", Some(&bob));
+    add(&mut app, "a2", "Alice", Some(&alice));
+    app.data
+        .as_mut()
+        .unwrap()
+        .playlist
+        .iter_mut()
+        .find(|item| item.id == "a2")
+        .unwrap()
+        .queue_slot_type = "manual".to_owned();
+    let snapshot = edit(
+        &mut app,
+        json!({"action":"set_away","user_id":alice,"away":true}),
+    );
+    assert!(
+        snapshot
+            .session_user_entries
+            .iter()
+            .find(|entry| entry.id == alice)
+            .unwrap()
+            .away
+    );
+    assert_eq!(
+        snapshot
+            .playlist
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["b1", "a1", "a2"]
+    );
+    assert!(app.player_control_head().is_none());
+
+    for user_id in [&bob, &carol] {
+        edit(
+            &mut app,
+            json!({"action":"set_away","user_id":user_id,"away":true}),
+        );
+        assert!(app.player_control_head().is_none());
+    }
+    edit(
+        &mut app,
+        json!({"action":"set_away","user_id":dana,"away":true}),
+    );
+    let pause_cmd = app
+        .player_control_head()
+        .expect("expected auto-pause command");
+    assert_eq!(pause_cmd["action"], "pause");
+    assert_eq!(pause_cmd["item_id"], "cur");
+
+    // Returning keeps the queued pause command (does not auto-resume playback).
+    let back = edit(
+        &mut app,
+        json!({"action":"set_away","user_id":alice,"away":false}),
+    );
+    assert!(
+        !back
+            .session_user_entries
+            .iter()
+            .find(|entry| entry.id == alice)
+            .unwrap()
+            .away
+    );
+    assert_eq!(app.player_control_head().unwrap()["action"], "pause");
+}

@@ -2286,6 +2286,28 @@ button[data-control-action="next-track"] {
   grid-template-columns: minmax(0, 1fr) auto;
 }
 
+.remote-identity-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.remote-identity-row .secondary-button.is-away {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.queue-item.is-requester-away {
+  opacity: 0.68;
+  border-style: dashed;
+}
+
+.queue-item.is-requester-away .queue-requester {
+  border: 1px dashed var(--accent);
+  color: var(--accent);
+  background: transparent;
+}
+
 .remote-identity-summary {
   min-width: 0;
   min-height: var(--remote-form-control-height);

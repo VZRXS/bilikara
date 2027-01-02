@@ -158,6 +158,8 @@
       if (label) label.textContent = String(index + 1);
       node.querySelector(".queue-title").textContent = item.display_title;
       const requesterNode = node.querySelector(".queue-requester");
+      const requesterAway = typeof isRequesterAway === "function" && isRequesterAway(item.requester_name, item.requester_user_id);
+      node.classList.toggle("is-requester-away", requesterAway);
       if (requesterNode) {
         // Pass the member ID as given: null (owner left) and an omitted field
         // (older Host) resolve differently.
@@ -166,6 +168,10 @@
           const name = String(item.requester_name || "").trim();
           requesterNode.textContent = name;
           requesterNode.classList.toggle("hidden", !name);
+        }
+        if (requesterAway && requesterNode.textContent) {
+          const suffix = ` · ${typeof t === "function" ? t("session.away") : "暂离"}`;
+          if (!requesterNode.textContent.endsWith(suffix)) requesterNode.textContent += suffix;
         }
       }
       const noteNode = node.querySelector(".queue-note");
