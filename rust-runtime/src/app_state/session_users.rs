@@ -127,6 +127,7 @@ impl AppStateData {
     }
 
     /// Whether nobody is left once this user goes.
+    #[cfg(feature = "native-host")]
     pub(super) fn last_to_leave(&self, user_id: &str) -> bool {
         !self.away.contains_key(user_id)
             && self

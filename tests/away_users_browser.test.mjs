@@ -37,13 +37,27 @@ async function start(t, engine) {
   return session;
 }
 
-async function open(t, {host, browser}, remote, width = 390) {
-  const context = await browser.newContext(remote
+async function open(t, {host, browser}, kind, width = 390) {
+  const remote = kind === true, phone = kind === 'phone';
+  const context = await browser.newContext(remote || phone
     ? {viewport: {width, height: 844}, hasTouch: true, reducedMotion: 'reduce'}
     : {viewport: {width: 1280, height: 800}, reducedMotion: 'reduce'});
   if (!remote) await context.addCookies([...host.cookies].map(([name, value]) => ({name, value, url: host.base})));
   await context.addInitScript(() => localStorage.setItem('bilikara.update.automatic', 'false'));
   await context.route('**/*', route => new URL(route.request().url()).origin === host.base ? route.continue() : route.abort());
+  if (phone) {
+    await context.addInitScript(() => {
+      window.BilikaraHostWindow = {postMessage(raw) {
+        if (['enter', 'exit'].includes(raw)) return;
+        const {id} = JSON.parse(raw);
+        queueMicrotask(() => this.onmessage({data: JSON.stringify({id, ok: true, data: {layout: 'auto', orientation: 'system'}})}));
+      }};
+    });
+    await context.route(url => url.pathname === '/' && !url.search, async route => {
+      const response = await route.fetch();
+      await route.fulfill({response, body: (await response.text()).replace(/data-host-platform="[a-z]+"/, 'data-host-platform="android"')});
+    });
+  }
   const page = await context.newPage(), errors = [];
   page.on('pageerror', error => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, []));
@@ -106,7 +120,35 @@ test('the tool of the Host marks people by a press on their names', {skip, timeo
   assert.ok((await queue(page)).every(text => !text.includes('暂离')));
   await page.keyboard.press('Escape');
   assert.equal(await tool.getAttribute('aria-pressed'), 'false');
+
+  // While people are selected it makes room, and no other tool moves.
+  const places = () => page.evaluate(() => [...document.querySelectorAll('.session-user-tools button')]
+    .filter(node => node.offsetWidth && !node.matches('.session-user-select-all, [data-mode="away"]')).map(node => node.getBoundingClientRect().left));
+  const before = await places();
+  await page.locator('[data-mode="select"]').click();
+  assert.equal(await tool.isVisible(), false);
+  assert.deepEqual(await places(), before);
+  await page.locator('[data-mode="select"]').click();
   assert.equal(await badge('阿哲').evaluate(node => node.draggable), true);
+});
+
+test('the tools of a narrow phone Host stay on the screen', {skip, timeout: 120000}, async t => {
+  const session = await start(t, chromium), page = await open(t, session, 'phone', 320);
+  await page.locator('[data-android-page="users"]').click();
+  await page.locator('.session-user-mode-button[data-mode="away"]').click();
+  await page.locator('.session-user-badge[data-name="Momo"]').click();
+  await page.waitForFunction(() => document.querySelector('.session-user-badge[data-name="Momo"] .session-user-away').textContent);
+  assert.deepEqual(await away(session.host), ['Momo']);
+  await page.locator('[data-mode="select"]').click();
+  for (const language of ['zh', 'en', 'ja']) {
+    const row = await page.evaluate(language => {
+      setLanguage(language);
+      const boxes = [...document.querySelectorAll('.session-user-tools button')].filter(node => node.offsetWidth)
+        .map(node => node.getBoundingClientRect());
+      return {left: Math.min(...boxes.map(box => box.left)), right: Math.max(...boxes.map(box => box.right)), width: innerWidth};
+    }, language);
+    assert.ok(row.left >= 14 && row.right <= row.width - 14, `${language} ${JSON.stringify(row)}`);
+  }
 });
 
 for (const [name, engine] of Object.entries({chromium, webkit})) {

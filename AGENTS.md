@@ -1132,10 +1132,10 @@ Choose a component by its role and reuse the shared definition. How to choose em
   selected, by a press or by a drop. Without a selection the trash is gray and a press on it says how it is
   used; it never starts the selection itself. Red means that a press deletes now. Sources ask first, session
   users are deleted at once.
-- Session users have a third tool between both: while it is on, a press on a name marks that person as away or
-  back. Only whoever is away says so, in the tag and beside the name in the queue; a present one shows nothing. A
-  phone marks only its own singer, with one button that says what a press does; public rooms and older Hosts do not
-  tell who is away and show no button.
+- Session users have a third tool before both, which makes room while people are selected. While it is on, a press
+  on a name marks that person as away or back. Only whoever is away says so, in the tag and beside the name in the
+  queue; a present one shows nothing. A phone marks only its own singer, with one button that says what a press
+  does; public rooms and older Hosts do not tell who is away and show no button.
 - On the Remote only the pencil in the field with the name is a button. The name comes before its label: without
   room for both the label goes.
 - The trash slot keeps its place while its icon grows, and snapshots do not interrupt a drag.

@@ -49,8 +49,8 @@
       this.footer.className = "session-user-tools";
       this.footer.innerHTML = `<button type="button" class="toolbar-button settings-tool-button session-user-select-all" hidden></button>
         <span class="session-user-selection-count" role="status"></span>
-        <button type="button" class="session-user-mode-button" data-mode="rename" aria-pressed="false">${pencil}</button>
         <button type="button" class="session-user-mode-button" data-mode="away" aria-pressed="false">${leaving}</button>
+        <button type="button" class="session-user-mode-button" data-mode="rename" aria-pressed="false">${pencil}</button>
         <button type="button" class="session-user-mode-button" data-mode="select" aria-pressed="false">${checklist}</button>
         <span class="session-user-trash-slot cache-advanced-info" tabindex="0" aria-describedby="session-user-trash-help"><button type="button" id="session-user-trash" class="session-user-trash" data-contextual-info-anchor>${trash}</button><span id="session-user-trash-help" class="cache-advanced-tooltip" role="tooltip"></span></span>`;
       stage.querySelector("#session-user-trash")?.remove();
@@ -251,6 +251,8 @@
       this.count.textContent = this.mode === "select" ? this.t("session.selectedCount", { count: this.selected.size }) : "";
       for (const button of this.footer.querySelectorAll("[data-mode]")) {
         button.disabled = this.busy || !this.version;
+        // "Select all" needs its room on a narrow phone, and no other tool moves.
+        if (button.dataset.mode === "away") button.hidden = this.mode === "select";
         button.setAttribute("aria-pressed", String(button.dataset.mode === this.mode));
         button.setAttribute("aria-label", this.t(`session.${button.dataset.mode}Mode`));
         button.title = button.getAttribute("aria-label");
