@@ -2033,7 +2033,7 @@ function renderRemoteIdentity() {
   const away = elements.remoteIdentityAway;
   if (away) {
     const entry = ownSessionEntry();
-    // Neither an older Host nor a public room says whether somebody is away.
+    // An older Host does not say whether somebody is away.
     away.hidden = typeof entry?.away !== "boolean";
     away.disabled = state.remoteIdentitySaving || state.remoteAwaySaving;
     if (state.remoteAwaySaving) away.setAttribute("aria-busy", "true");

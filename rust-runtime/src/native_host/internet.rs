@@ -244,6 +244,14 @@ fn authorized_route(
                 } else {
                     None
                 };
+                if reply["_host_effect"]["kind"] == "set_away" {
+                    let effect = reply
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("_host_effect")
+                        .unwrap();
+                    app.native_peer_away(identity, &effect, now())?;
+                }
                 // Freeze the peer binding in the same critical section that
                 // admitted its epoch, sequence, profile and typed request.
                 if reply["_host_effect"]["kind"] == "stats_summary" && app.stats_enabled() {

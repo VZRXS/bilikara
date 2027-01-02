@@ -1599,7 +1599,11 @@
         }, "bulk", 300_000);
         return jsonResponse({ ok: true, data: response.data || {} });
       }
-      if (method === "POST" && url.pathname === "/api/playlist/add") {
+      // A Host that does not say who is away does not know this request either.
+      if (method === "POST" && url.pathname === "/api/session-users/away"
+        && state.remoteState?.session_user_entries?.some(user => typeof user.away === "boolean")) {
+        response = await request("session.set_away", { away: body.away === true });
+      } else if (method === "POST" && url.pathname === "/api/playlist/add") {
         response = await request("playlist.add", {
           catalog_item_id: catalogId(body.url, body.selected_video_page),
           position: body.position === "next" ? "next" : "tail",

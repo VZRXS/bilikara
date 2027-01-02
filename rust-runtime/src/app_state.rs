@@ -5503,6 +5503,22 @@ impl AppState {
                     false,
                 );
             }
+            RemoteRequestV1::SessionSetAway { away } => {
+                let own = validation.session_name.as_deref().and_then(|name| {
+                    let mut users = snapshot.session_user_entries.iter();
+                    users.find(|user| user.name == name)
+                });
+                let Some(own) = own else {
+                    return internet_remote_error_response(InternetRemoteError::IdentityRequired);
+                };
+                return internet_remote_reply(
+                    data,
+                    &validation,
+                    json!(project_remote_state(&snapshot)),
+                    Some(json!({"kind":"set_away","user_id":own.id,"away":away})),
+                    false,
+                );
+            }
             RemoteRequestV1::SessionRename {
                 name,
                 user_id,

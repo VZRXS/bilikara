@@ -255,6 +255,28 @@ test('LAN and public player and identity writes keep nested states and refusals 
       assert.equal((await rtc('session.resume',{user_id:''})).ok,false);
     }
   }
+  // A peer marks the member it is registered as and nobody else.
+  const marked = async () => (await peer.state()).session_user_entries.filter(user => user.away).map(user => user.name);
+  assert.deepEqual(await marked(),[]);
+  const left = await rtc('session.set_away',{away:true});
+  assert.equal(left.data.accepted,true);
+  assert.deepEqual(left.data.data.session_user_entries.map(user => [user.name,user.away]),[['Alice',false],['Guest 2',false],['Other 2',true]]);
+  const [alice,guest] = ['Alice','Guest'].map(name => session_user_entries.find(user => user.name === name).id);
+  assert.equal((await rtc('session.set_away',{away:true,user_id:guest})).ok,false);
+  assert.deepEqual(await marked(),['Other 2']);
+  // The last one who leaves stops the song, through the same pause as everywhere.
+  await host.api('/api/session-users/away',{away:true,user_id:alice});
+  assert.equal((await rtc('session.set_away',{away:false})).data.accepted,true);
+  assert.equal((await lan('session-users/away',{away:true})).ok,true);
+  assert.equal((await host.api('/api/state')).player_control_command,null);
+  assert.equal((await rtc('session.set_away',{away:true})).data.accepted,true);
+  assert.equal((await host.api('/api/state')).player_control_command.action,'pause');
+  assert.deepEqual(await marked(),['Alice','Guest 2','Other 2']);
+  assert.equal((await rtc('session.set_away',{away:false})).data.accepted,true);
+  await host.api('/api/session-users/away',{away:false,user_id:alice});
+  assert.equal((await lan('session-users/away',{away:false})).ok,true);
+  assert.deepEqual(await marked(),[]);
+
   const target = {item_id:current_item.id,playback_generation};
   const current = current_item.item_incarnation_id, stale = playlist[0].item_incarnation_id;
   for (const [route,body] of [

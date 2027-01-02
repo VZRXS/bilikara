@@ -72,6 +72,11 @@ Hosts may omit these fields: clients must not infer an ID from a matching name, 
 instead of emulating it by registration. The fields grant no permission and do not affect queue
 order.
 
+`session.set_away` with `{"away": true}` or `false` marks the member that this peer has registered as;
+it names nobody, so a peer cannot mark others. Each roster entry of a Host that takes it says `away`.
+Older Hosts have neither: without that field a client shows no button and sends nothing. Older
+clients ignore the field. When the last one leaves, the Host pauses first, as for a LAN Remote.
+
 **Adding songs.** `playlist.add` refers to a canonical BVID with an optional page suffix
 (`BV1ab411c7mD_p2`) or to `youtube:<video id>`, never to a URL or an unchecked request object. After
 the Host-side metadata fetch the addition is rebased onto the latest playlist, and duplicate and

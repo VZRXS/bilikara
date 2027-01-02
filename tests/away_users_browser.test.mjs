@@ -12,6 +12,7 @@ import test, {before} from 'node:test';
 import {chromium, webkit} from 'playwright';
 import {root} from './desktop_construction_support.mjs';
 import {buildNativeHost} from './native_runtime_artifacts.mjs';
+import {outputTransportFixture} from './media_output_transport_support.mjs';
 import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
 
 const binary = process.env.BILIKARA_TEST_NATIVE_HOST_BINARY;
@@ -209,7 +210,30 @@ test('the name keeps its room beside the button in every language, and an older 
       assert.ok(Math.abs(row.level) < 1 && Math.abs(row.end) < 1 && row.width <= 320, detail);
     }
   }
-  // Neither an older Host nor a public room says who is away.
+  // An older Host does not say who is away, in a public room neither.
   await page.evaluate(() => { for (const user of state.data.session_user_entries) delete user.away; renderRemoteIdentity(); });
   assert.equal(await page.locator('#remote-identity-away').isVisible(), false);
+});
+
+test('a public room asks only a Host that says who is away', async () => {
+  const id = 'a'.repeat(64), calls = [];
+  const roster = (revision, away) => ({state_epoch: 'e', revision, session_user_edit_version: 1, player_settings: {},
+    session_users: ['Alice'], session_user_entries: [{id, name: 'Alice', join_order: 0, ...away}]});
+  const room = outputTransportFixture();
+  room.stub(async (kind, body) => { calls.push({kind, body}); return {data: roster(calls.length + 1, {away: body.away})}; });
+  Object.assign(room.state, {authorized: true, identity: 'Alice', identityUserId: id});
+  const press = async away => (await room.fetchInternet('/api/session-users/away', {method: 'POST', body: JSON.stringify({away})})).json();
+
+  room.publishState(roster(1, {}));
+  assert.equal(room.localState(room.state.remoteState).session_user_entries[0].away, undefined, 'the page shows no button');
+  assert.equal((await press(true)).ok, false);
+  assert.deepEqual(calls, []);
+
+  room.publishState(roster(1.5, {away: false}));
+  for (const away of [true, false]) {
+    const reply = await press(away);
+    assert.equal(reply.ok, true, JSON.stringify(reply));
+    assert.equal(reply.data.session_user_entries[0].away, away);
+  }
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [true, false].map(away => ({kind: 'session.set_away', body: {away}})));
 });

@@ -550,6 +550,8 @@ pub(crate) fn project_remote_state(snapshot: &AppSnapshot) -> RemoteStateV1 {
                 id: user.id.clone(),
                 name: user.name.clone(),
                 join_order: Some(user.join_order),
+                // Only the native Host carries `session.set_away` out.
+                away: cfg!(feature = "native-host").then_some(user.away),
             })
             .collect(),
         session_users_version: snapshot.session_users_version.clone(),

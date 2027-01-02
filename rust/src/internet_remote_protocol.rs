@@ -111,6 +111,7 @@ pub enum RemoteOperation {
     SessionSetIdentity,
     SessionRename,
     SessionResume,
+    SessionSetAway,
     RatingSubmit,
     CacheRetry,
 }
@@ -148,9 +149,10 @@ impl RemoteOperation {
             | Self::OutputSetOffsetMode
             | Self::PlayerSetAudioVariant
             | Self::PlayerSetAvDelay => RemoteCapability::PlayerSettingsWrite,
-            Self::SessionSetIdentity | Self::SessionRename | Self::SessionResume => {
-                RemoteCapability::SessionIdentityWrite
-            }
+            Self::SessionSetIdentity
+            | Self::SessionRename
+            | Self::SessionResume
+            | Self::SessionSetAway => RemoteCapability::SessionIdentityWrite,
             Self::RatingSubmit => RemoteCapability::RatingWrite,
             Self::CacheRetry => RemoteCapability::CacheRetry,
             Self::GatchaPoolConfigSet
@@ -448,6 +450,11 @@ pub enum RemoteRequestV1 {
     SessionResume {
         user_id: String,
     },
+    /// Always the member that this peer has registered as, so it names nobody.
+    #[serde(rename = "session.set_away")]
+    SessionSetAway {
+        away: bool,
+    },
     #[serde(rename = "rating.submit")]
     RatingSubmit {
         play_id: String,
@@ -513,6 +520,7 @@ impl RemoteRequestV1 {
             Self::SessionSetIdentity { .. } => RemoteOperation::SessionSetIdentity,
             Self::SessionRename { .. } => RemoteOperation::SessionRename,
             Self::SessionResume { .. } => RemoteOperation::SessionResume,
+            Self::SessionSetAway { .. } => RemoteOperation::SessionSetAway,
             Self::RatingSubmit { .. } => RemoteOperation::RatingSubmit,
             Self::CacheRetry { .. } => RemoteOperation::CacheRetry,
         }
@@ -1165,6 +1173,7 @@ fn validate_request(request: &RemoteRequestV1) -> Result<(), RemoteProtocolError
             }
             _ => true,
         },
+        RemoteRequestV1::SessionSetAway { .. } => true,
         RemoteRequestV1::SessionResume { user_id } => {
             user_id.len() == 64 && user_id.bytes().all(|byte| byte.is_ascii_hexdigit())
         }
@@ -1565,6 +1574,15 @@ fn parse_request(kind: &str, value: Value) -> Result<RemoteRequestV1, RemoteProt
                 user_id: body.user_id,
             }
         }
+        "session.set_away" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct AwayBody {
+                away: bool,
+            }
+            let body: AwayBody = body(value)?;
+            RemoteRequestV1::SessionSetAway { away: body.away }
+        }
         "session.rename" => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -1787,6 +1805,10 @@ pub struct RemoteSessionUserV1 {
     /// Absent from older V1 Hosts. Zero is the first join, not a missing value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub join_order: Option<u64>,
+    /// Absent from Hosts that do not take `session.set_away`. A client offers
+    /// that request only to a Host that says here whether the member is away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub away: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2802,8 +2824,30 @@ mod tests {
     }
 
     #[test]
-    fn join_order_extends_response_v1_without_requiring_it_from_older_hosts() {
-        let user = serde_json::json!({"id":"a".repeat(64),"name":"Alice","join_order":7});
+    fn a_peer_can_only_say_that_its_own_member_is_away() {
+        for away in [true, false] {
+            let request = parse_request("session.set_away", json!({"away":away})).unwrap();
+            assert_eq!(request, RemoteRequestV1::SessionSetAway { away });
+            assert!(profile_allows(
+                RemoteProfile::Controller,
+                request.operation()
+            ));
+            assert!(!profile_allows(RemoteProfile::Viewer, request.operation()));
+        }
+        for body in [
+            json!({}),
+            json!({"away":1}),
+            json!({"away":"true"}),
+            json!({"away":true,"user_id":"a".repeat(64)}),
+        ] {
+            assert!(parse_request("session.set_away", body).is_err());
+        }
+    }
+
+    #[test]
+    fn roster_fields_extend_response_v1_without_requiring_them_from_older_hosts() {
+        let user =
+            serde_json::json!({"id":"a".repeat(64),"name":"Alice","join_order":7,"away":false});
         let parsed: RemoteSessionUserV1 = serde_json::from_value(user.clone()).unwrap();
         assert_eq!(serde_json::to_value(parsed).unwrap(), user);
         let old = serde_json::json!({"id":"b".repeat(64),"name":"Bob"});

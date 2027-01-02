@@ -3181,6 +3181,26 @@ impl AppState {
         }
     }
 
+    /// The `set_away` effect of a public room, whose peer was admitted under this lock.
+    pub(crate) fn native_peer_away(
+        &mut self,
+        host: &Identity,
+        effect: &Value,
+        now: f64,
+    ) -> Result<(), ApiError> {
+        let (user_id, away) = (text(effect, "user_id")?, effect["away"] == true);
+        if away {
+            self.native_pause_for_last(host, &user_id, now)?;
+        }
+        self.native_execute(AppStateRequest::EditSessionUsers {
+            schema_version: 1,
+            expected_version: self.native_core_snapshot()?.session_users_version,
+            edit: SessionUserEdit::SetAway { user_id, away },
+            now,
+        })?;
+        Ok(())
+    }
+
     pub(crate) fn native_ack(&mut self, identity: &Identity, body: &Value) -> Result<(), ApiError> {
         self.native_authorize(identity, true)?;
         if self.native_session.cast.owns_playback

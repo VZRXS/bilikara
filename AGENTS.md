@@ -1135,7 +1135,7 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - Session users have a third tool before both, which makes room while people are selected. While it is on, a press
   on a name marks that person as away or back. Only whoever is away says so, in the tag and beside the name in the
   queue; a present one shows nothing. A phone marks only its own singer, with one button that says what a press
-  does; public rooms and older Hosts do not tell who is away and show no button.
+  does, in a public room too. An older Host does not tell who is away: then there is no button and no request.
 - On the Remote only the pencil in the field with the name is a button. The name comes before its label: without
   room for both the label goes.
 - The trash slot keeps its place while its icon grows, and snapshots do not interrupt a drag.
