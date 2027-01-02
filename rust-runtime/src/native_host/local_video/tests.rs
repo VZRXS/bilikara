@@ -27,6 +27,7 @@ mod cover_playback;
 mod covers;
 mod documents;
 mod eviction;
+mod fat_drives;
 mod frame_retry;
 mod probe_version;
 mod recovery;
@@ -74,11 +75,13 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let temp = std::env::temp_dir();
-        // Resolve /var on macOS. On Windows keep the normal drive form for
-        // New-Item -ItemType Junction, which expects a DOS target path.
-        #[cfg(unix)]
-        let temp = temp.canonicalize().unwrap();
+        // The Host resolves its data directory too: /var on macOS, and on
+        // Windows a short name such as RUNNER~1.
+        let temp = std::env::temp_dir().canonicalize().unwrap();
+        // Keep the normal drive form there for New-Item -ItemType Junction,
+        // which expects a DOS target path.
+        #[cfg(windows)]
+        let temp = PathBuf::from(temp.to_str().unwrap().strip_prefix(r"\\?\").unwrap());
         let base = temp.join(format!("local-library-test-{}", id().unwrap()));
         let dir = base.join("app-data");
         let source = base.join("PRIVATE-ROOT-中日🎤");

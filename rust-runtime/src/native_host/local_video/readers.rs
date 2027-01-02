@@ -93,6 +93,8 @@ impl Budget {
                 BEGUN.set(Some(begun));
                 #[cfg(windows)]
                 windows::install(window);
+                #[cfg(target_os = "macos")]
+                super::desktop::never_fetch();
                 read(flag);
             })
             .map_err(|_| Reason::BackendFailure)?;

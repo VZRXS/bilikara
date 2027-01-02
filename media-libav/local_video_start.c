@@ -6,6 +6,8 @@
  * streams. The caller chooses the common origin, padding and fallback. Never
  * buffer media until the last stream arrives, or use a container duration as
  * an assumed first sample. */
+#define LV_CUT_SECONDS 30
+
 static int lv_time(int64_t ticks, AVRational base) {
     if (base.num <= 0 || base.den <= 0 || ticks == AV_NOPTS_VALUE) return 0;
     int64_t us = av_rescale_q(ticks, base, AV_TIME_BASE_Q);
@@ -33,8 +35,10 @@ static int lv_fixed_lc(const AVCodecParameters *p) {
 static int lv_aac_silence(const AVCodecParameters *p, uint32_t skip, int matroska) {
     /* A packet trim may discard audible samples. mov.c also puts the
      * edit's media_time into initial_padding. Only Matroska CodecDelay
-     * identifies this as decoder delay rather than a media edit. */
-    if (skip && (!matroska || (int64_t)skip != p->initial_padding)) return 0;
+     * identifies this as decoder delay rather than a media edit, and only as
+     * far as an encoder can have one: a cut MP4 that was put into Matroska
+     * carries its edit there as well. */
+    if (skip && (!matroska || (int64_t)skip != p->initial_padding || skip > 4 * 1024)) return 0;
     return lv_fixed_lc(p) && p->ch_layout.nb_channels <= 2;
 }
 
@@ -60,7 +64,11 @@ static uint32_t lv_packet_start(const AVStream *st, const AVPacket *packet,
         p->sample_rate == 48000 && p->extradata_size >= 19 && p->extradata &&
         !memcmp(p->extradata, "OpusHead", 8))
         out->skip_samples = AV_RL16(p->extradata + 10);
-    if (out->skip_samples > (uint32_t)p->sample_rate) return BM_UNSUPPORTED_LAYOUT;
+    /* A clip that was cut without encoding keeps the sound from the key
+     * picture before the cut, and an edit skips it. Key pictures of web
+     * videos stand up to ten seconds apart. */
+    if (out->skip_samples > LV_CUT_SECONDS * (uint64_t)p->sample_rate)
+        return BM_UNSUPPORTED_LAYOUT;
     out->source_start_us += av_rescale(out->skip_samples, AV_TIME_BASE, p->sample_rate);
     out->silence_samples = lv_aac_silence(p, out->skip_samples, matroska) ? 1024 : 0;
     return BM_OK;

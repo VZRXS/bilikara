@@ -5,6 +5,8 @@
 //! openat and fdopendir keep even a renamed parent anchored. Preserve raw
 //! names throughout; display strings are never used to reopen a file.
 use super::*;
+#[cfg(target_os = "macos")]
+pub(super) mod cloud;
 mod volume;
 use std::{
     ffi::{CStr, CString},
@@ -79,6 +81,10 @@ pub(super) fn child(parent: &File, name: &OsStr, read: bool) -> Result<File, Rea
     let metadata = file.metadata().map_err(Reason::read)?;
     if !metadata.is_file() && !metadata.is_dir() {
         return Err(Reason::Unseekable);
+    }
+    #[cfg(target_os = "macos")]
+    if cloud::evicted(std::os::macos::fs::MetadataExt::st_flags(&metadata)) {
+        return Err(Reason::NotDownloaded);
     }
     Ok(file)
 }
@@ -371,6 +377,15 @@ pub(super) fn names(
             continue;
         }
         let kind = stat.st_mode & libc::S_IFMT;
+        #[cfg(target_os = "macos")]
+        if cloud::evicted(stat.st_flags) {
+            let wanted = kind == libc::S_IFDIR
+                || kind == libc::S_IFREG && video_candidate(&leaf.to_string_lossy());
+            if wanted && visit(leaf, Err(Reason::NotDownloaded)).is_break() {
+                return Ok(());
+            }
+            continue;
+        }
         if pictures && kind == libc::S_IFREG && device == stat.st_dev as u64 && picture(leaf) {
             if visit(leaf, Ok(Child::Picture)).is_break() {
                 return Ok(());

@@ -123,9 +123,17 @@ fn directory_reports_videos_covers_undownloaded_items_and_pipes_without_opening_
         "花.jpg",
         "cloud.mp4",
         ".missing.mp4.icloud",
+        // No ID can hold it. It must not hide its neighbours.
+        "AC\\DC.mp4",
     ] {
         fs::write(folder.join(name), b"placeholder").unwrap();
     }
+    #[cfg(target_os = "linux")]
+    fs::write(
+        folder.join(std::ffi::OsStr::from_bytes(b"not-utf8-\xff.mp4")),
+        b"placeholder",
+    )
+    .unwrap();
     let fifo = CString::new(folder.join("pipe.mp4").as_os_str().as_bytes()).unwrap();
     // SAFETY: temporary, NUL-terminated path. No writer is ever connected.
     assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);

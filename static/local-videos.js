@@ -456,6 +456,7 @@
     function updateAge(updatedAt) {
       const minutes = Math.max(0, Math.floor((Date.now() / 1000 - updatedAt) / 60));
       return updatedAt == null ? tr("never")
+        : minutes < 1 ? tr("updatedNow")
         : minutes < 60 ? tr("updated", {count:minutes})
         : minutes < 1440 ? tr("updatedHours", {count:Math.floor(minutes / 60)})
         : tr("updatedDays", {count:Math.floor(minutes / 1440)});

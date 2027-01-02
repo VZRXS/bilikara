@@ -1102,7 +1102,7 @@ fn session_local_plays_count_in_song_and_singer_ranks_without_hiding_tags() {
     assert_eq!(mixed.karaoke_king[0].count, 4);
     assert_eq!(mixed.tag_coverage, 1.);
     assert_eq!(mixed.top_tags.len(), 1);
-    assert_eq!(mixed.top_tags[0].share, 0.25);
+    assert_eq!((mixed.tag_plays, mixed.top_tags[0].share), (1, 1.));
     let only = stats(&rows[1..4]);
     assert_eq!(only.plays, 3);
     assert_eq!(only.top_songs.len(), 2);

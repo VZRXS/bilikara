@@ -64,7 +64,12 @@ of an import from another machine.
 - A source on another volume with the same path is not the same source. Volume identity, folder identity and
   the known files decide, and a doubt ends in `source_changed` with the index kept. Choosing the folder again
   is the way out. Linux FAT volumes, whose file numbers change with every mount, have the extra rules in
-  `desktop/unix/volume/fat.rs`.
+  `desktop/unix/volume/fat.rs`. Windows gives the root directory of a FAT32 or exFAT drive the number 0. It is
+  taken only for that directory; anywhere else 0 means that the filesystem numbers nothing, and the file is
+  refused. `scripts/mount_fat_drives.ps1` mounts both formats for the test in CI.
+- A file that is only in the cloud is never fetched by a scan, a probe or a split. Windows tells it by its
+  attributes, macOS by a flag and by the policy of each reading thread (`desktop/unix/cloud.rs`), iOS by the
+  provider. It is listed as `not_downloaded`.
 - Titles are file names without the extension. Tags inside a file are never used as a title.
 
 ## Covers

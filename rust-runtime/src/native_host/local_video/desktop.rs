@@ -29,6 +29,8 @@ mod windows;
 #[cfg(windows)]
 use windows as os;
 
+#[cfg(target_os = "macos")]
+pub(super) use os::cloud::never_fetch;
 #[cfg(target_os = "linux")]
 pub(super) use os::recover_cover_link;
 #[cfg(all(test, target_os = "linux"))]

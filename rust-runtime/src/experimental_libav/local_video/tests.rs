@@ -1472,7 +1472,7 @@ fn selected_picture_vfr_rotation_and_midpoint() {
 
 fn pcm_onset(pcm: &mut LocalPcm) -> i64 {
     let mut block = [0.0; 960];
-    for start in (0..48000).step_by(480) {
+    for start in (0..480_000).step_by(480) {
         assert!(
             pcm.read(start, 0.0, &mut block),
             "LocalPcm read failed at {start}"
@@ -1481,7 +1481,7 @@ fn pcm_onset(pcm: &mut LocalPcm) -> i64 {
             return (start + (i / 2) as i64) * 1_000_000 / 48000;
         }
     }
-    panic!("no tone in first second");
+    panic!("no tone in ten seconds");
 }
 
 fn pcm_restarts(path: &Path) -> [i64; 3] {
@@ -1579,6 +1579,39 @@ fn packet_hold(path: &Path) -> i64 {
     times.sort_unstable();
     assert_eq!(times[0], 0);
     times[1] - 40_000
+}
+
+/// The pictures before the cut are there, their sound is silent, and both
+/// stay together. ffmpeg -ss -c copy and the usual cutters write such files.
+#[test]
+#[ignore = "requires the local video fixtures"]
+fn a_clip_that_was_cut_without_encoding_stays_in_step() {
+    let (backend, dir) = setup();
+    let scratch = new_directory();
+    for name in ["cut.mp4", "cut.mkv"] {
+        let file = File::open(dir.join(name)).unwrap();
+        let group = backend
+            .split_local_video(
+                input(&file),
+                &SplitRequest::new(Some(0), &[1], &scratch, LIMIT),
+                &NEVER,
+                &LocalProgress::default(),
+            )
+            .unwrap();
+        let [video, audio] = group.files() else {
+            panic!()
+        };
+        assert_eq!(packet_hold(&video.path), 0);
+        let lead = audio.source_start_us - video.source_start_us;
+        println!("{name}: sound {lead} us after the picture");
+        if name == "cut.mp4" {
+            assert!(lead.abs_diff(6_500_000) < 50_000, "{lead}");
+        }
+        for onset in pcm_restarts(&audio.path) {
+            assert!(onset.abs_diff(lead) < 12_000, "{name}: {onset}, not {lead}");
+        }
+    }
+    fs::remove_dir(scratch).unwrap();
 }
 
 #[test]

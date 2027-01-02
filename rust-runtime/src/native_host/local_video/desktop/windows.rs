@@ -272,7 +272,7 @@ pub(in crate::native_host::local_video) fn object(file: &File) -> Result<Object,
             size_of::<FILE_ID_INFO>() as u32,
         )
     } != 0
-        && info.FileId.Identifier != [0; 16]
+        && (info.FileId.Identifier != [0; 16] || info.VolumeSerialNumber != 0 && volume_root(file))
     {
         return Ok(Object {
             volume: info.VolumeSerialNumber,
@@ -286,13 +286,31 @@ pub(in crate::native_host::local_video) fn object(file: &File) -> Result<Object,
         return Err(Reason::read(io::Error::last_os_error()));
     }
     let index = (u64::from(legacy.nFileIndexHigh) << 32) | u64::from(legacy.nFileIndexLow);
-    if index == 0 {
+    if index == 0 && !(legacy.dwVolumeSerialNumber != 0 && volume_root(file)) {
         return Err(Reason::Unseekable);
     }
     Ok(Object {
         volume: legacy.dwVolumeSerialNumber.into(),
         id: u128::from(index).to_le_bytes(),
     })
+}
+
+/// FAT and exFAT, the usual formats of USB drives, give their root directory the
+/// number 0. Anywhere else 0 means that the filesystem numbers nothing.
+fn volume_root(file: &File) -> bool {
+    // The length in bytes, then the name below the volume. Longer names than
+    // the root's do not fit and fail.
+    let mut info = [0_u32; 2];
+    // SAFETY: a live handle and an aligned buffer of the advertised size.
+    let read = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileNameInfo,
+            info.as_mut_ptr().cast(),
+            size_of_val(&info) as u32,
+        )
+    } != 0;
+    read && info == [2, u32::from(b'\\')]
 }
 
 pub(in crate::native_host::local_video) fn multiple_links(file: &File) -> Result<bool, Reason> {

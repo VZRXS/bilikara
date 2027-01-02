@@ -151,6 +151,22 @@ runs:
         fi
         npm run test:native-import
 
+    - name: Mount the formats of USB drives
+      if: inputs.suite == 'core' && runner.os == 'Windows'
+      shell: pwsh
+      run: ./scripts/mount_fat_drives.ps1 -Directory (Join-Path $env:RUNNER_TEMP 'fat-drives')
+
+    - name: Verify local videos on Windows
+      if: inputs.suite == 'core' && runner.os == 'Windows'
+      shell: bash
+      run: |
+        set -euo pipefail
+        test -n "$BILIKARA_TEST_FAT_DRIVES"
+        cargo test --manifest-path rust-runtime/Cargo.toml --features native-host --locked --target host-tuple --lib -- \
+          --include-ignored --exact native_host::local_video::tests::fat_drives::usb_drives_hold_folders_songs_and_exports | tee "$RUNNER_TEMP/fat-drives.txt"
+        grep -q '1 passed' "$RUNNER_TEMP/fat-drives.txt"
+        cargo test --manifest-path rust-runtime/Cargo.toml --features native-host --locked --target host-tuple --lib native_host::local_video
+
     - name: Verify frontend and native shell test tooling
       if: inputs.suite == 'core'
       shell: bash

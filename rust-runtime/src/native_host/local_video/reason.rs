@@ -146,6 +146,9 @@ impl Reason {
         #[cfg(unix)]
         match error.raw_os_error() {
             Some(libc::ELOOP) => return Self::PermissionLost,
+            // Only the cloud has it (`desktop/unix/cloud.rs`).
+            #[cfg(target_os = "macos")]
+            Some(libc::EDEADLK) => return Self::NotDownloaded,
             Some(libc::ENODEV | libc::ENXIO | libc::ESTALE | libc::ENOTCONN) => {
                 return Self::Offline;
             }

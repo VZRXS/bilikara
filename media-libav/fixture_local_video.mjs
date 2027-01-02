@@ -484,6 +484,13 @@ if (mode === '--bench') {
     ff('-i', 'avc.mp4', '-itsoffset', String(ms / 1000), ...sound(781, 0.3, 32000),
       '-c:v', 'copy', '-c:a', 'aac', `prefix-${ms}.mkv`);
   }
+  // Cut without encoding, 6.5 seconds after the only key picture. Both tracks
+  // keep what lies between and skip it with an edit.
+  ff('-f', 'lavfi', '-i', 'testsrc2=size=96x64:rate=25:duration=10', ...sound(440, 10),
+    '-c:v', 'libx264', '-threads:v', '1', '-preset', 'ultrafast', '-g', '500', '-sc_threshold', '0',
+    '-c:a', 'aac', 'uncut.mp4');
+  ff('-ss', '6.5', '-i', 'uncut.mp4', '-c', 'copy', 'cut.mp4');
+  ff('-i', 'cut.mp4', '-c', 'copy', 'cut.mkv');
   ff('-itsoffset', '600.001', '-i', 'avc.mp4', ...sound(914),
     '-c:v', 'copy', '-c:a', 'flac', 'excessive-picture.mkv');
   ff('-i', 'avc.mp4', '-c:v', 'copy', '-output_ts_offset', '1', '-movflags', '+faststart',

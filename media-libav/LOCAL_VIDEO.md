@@ -170,7 +170,9 @@ Direct forwarding requires AVC on all platforms.
   prefix and a sample trim beyond declared decoder delay, a
   single leading edit would trim silence and expose discarded samples.
   Apply the source trim on decode and use the sample-accurate conversion
-  below for just that track. Other incompatible AAC needing padding also
+  below for just that track. This is also what a clip needs that was cut
+  without encoding: up to 30 seconds lie between its key picture and the cut.
+  The pictures before the cut stay, and their sound is silent. Other incompatible AAC needing padding also
   uses this conversion.
 * Copy mono/stereo FLAC into a dfLa sample entry unless the consumer requires
   AAC (`flac_to_aac = true`) or the track needs silence. An ordinary FLAC stream

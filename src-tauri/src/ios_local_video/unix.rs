@@ -259,10 +259,18 @@ pub(super) fn list(
         let Some(entry) = directory.next()? else {
             break;
         };
-        let name = entry.to_str().map_err(|_| Failure::Read)?;
+        // A name that has no ID here cannot be added. It does not take the
+        // rest of its folder with it.
+        let Ok(name) = entry.to_str() else {
+            continue;
+        };
         if matches!(name, "." | "..") {
             continue;
         }
+        let id = join(target.id, name);
+        let Ok(relative) = relative(&id) else {
+            continue;
+        };
         // A provider can block in readdir, even on an already open folder.
         read.check()?;
         let stat = stat_at(fd, entry)?;
@@ -270,9 +278,8 @@ pub(super) fn list(
             continue;
         }
         read.check()?;
-        let id = join(target.id, name);
         let child = base.join(name);
-        let row = document(relative(&id)?, &child, &stat, resource(&child)?)?;
+        let row = document(relative, &child, &stat, resource(&child)?)?;
         budget = budget
             .checked_sub(size_of::<Document>() + row.id.len() + row.name.len() + row.identity.len())
             .ok_or(Failure::TooMany)?;

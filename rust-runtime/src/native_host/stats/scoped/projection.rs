@@ -295,6 +295,10 @@ pub(super) fn render(
         "top_songs":songs,"karaoke_king":kings,"night_owl":owl,"top_tags":top_tags,
         "tag_coverage":stats.tag_coverage,"tag_unavailable":stats.tag_unavailable.is_some()
     });
+    // As in the device report. Without local videos the reply stays as it was.
+    if stats.tag_unavailable.is_none() && stats.tag_plays != stats.plays {
+        value["tag_plays"] = json!(stats.tag_plays);
+    }
     if let Some(mirror) = &p.mirror {
         mirror.annotate(&mut value, &s, p.history.is_some());
         if let Some(history) = &p.history {
