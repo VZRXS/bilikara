@@ -754,3 +754,60 @@ test('gacha pool heads wrap together in every language', {skip, timeout: 60000},
     assert.ok(Math.abs(heads[0].top - heads[1].top) <= 1 && Math.abs(heads[0].height - heads[1].height) <= 1 && Math.abs(heads[0].tools - heads[1].tools) <= 1, JSON.stringify({language, width, heads}));
   }
 });
+
+test('a button with an icon alone tells its name to the mouse of the Host and to a finger that rests on it', {skip, timeout: 120000}, async t => {
+  const {host, browser} = await launch(t, chromium);
+  await host.api('/api/session-users/add', {name: 'Momo'});
+  const enter = async (entry, options) => {
+    const context = await browser.newContext({reducedMotion: 'reduce', ...options});
+    await context.addCookies([...host.cookies].map(([name, value]) => ({name, value, url: host.base})));
+    const page = await context.newPage(); await page.goto(host.base + entry);
+    await page.waitForFunction(() => typeof state !== 'undefined' && state.data && t('common.close') !== 'common.close');
+    await page.evaluate(() => setLanguage('zh'));
+    return page;
+  };
+  const hint = page => page.evaluate(() => [...document.querySelectorAll('.icon-hint.is-visible')].map(node => {
+    const box = node.getBoundingClientRect();
+    return box.left >= 8 && box.right <= innerWidth - 8 && box.top >= 0 && box.bottom <= innerHeight ? node.textContent : 'outside the window';
+  }).join());
+  const named = (page, text) => page.waitForFunction(text => document.querySelector('.icon-hint.is-visible')?.textContent === text, text);
+  const gone = page => page.waitForFunction(() => !document.querySelector('.icon-hint.is-visible'));
+
+  const desktop = await enter('/', {viewport: {width: 1280, height: 800}}), mute = desktop.locator('#volume-mute-button');
+  await mute.hover(); await named(desktop, '静音');
+  assert.equal(await hint(desktop), '静音');
+  assert.equal(await mute.getAttribute('title'), null, 'the browser shows no second one');
+  await desktop.locator('[data-host-workspace="settings"]').hover(); await gone(desktop);
+  assert.equal(await mute.getAttribute('title'), '静音');
+  await desktop.waitForTimeout(700);
+  assert.equal(await hint(desktop), '', 'a button with a label needs none');
+  await desktop.locator('[data-host-workspace="settings"]').click();
+  await desktop.locator('#settings-find-trigger').hover(); await named(desktop, '查找设置');
+  // In a dialog, above everything else.
+  await desktop.evaluate(() => document.getElementById('licenses-dialog').showModal());
+  await desktop.locator('#licenses-close').hover(); await named(desktop, '关闭');
+  assert.ok(await desktop.evaluate(() => { const node = document.querySelector('.icon-hint.is-visible'); return node.matches(':popover-open'); }));
+  await desktop.locator('#licenses-close').click(); await gone(desktop);
+  // The search buttons have a name from the start, and in every language.
+  for (const [language, name] of [['en', 'Search'], ['ja', '検索'], ['zh', '搜索']]) {
+    await desktop.evaluate(language => setLanguage(language), language);
+    assert.equal(await desktop.locator('#search-button').getAttribute('aria-label'), name);
+  }
+
+  const phone = {viewport: {width: 390, height: 844}, hasTouch: true, isMobile: true};
+  const remote = await enter('/remote', phone);
+  await remote.waitForFunction(() => !state.remoteIdentityChecking);
+  await remote.evaluate(async () => applyRemoteIdentity(await apiPost('/api/remote-identity/register', {name: 'Momo', claim: true})));
+  await remote.locator('#remote-identity-modal').waitFor({state: 'hidden'});
+  const finger = await remote.context().newCDPSession(remote), pencil = await remote.locator('#remote-identity-rename').boundingBox();
+  const at = {x: pencil.x + pencil.width / 2, y: pencil.y + pencil.height / 2}, touch = (type, touchPoints) => finger.send('Input.dispatchTouchEvent', {type, touchPoints});
+  const modal = () => remote.locator('#remote-identity-modal').isVisible();
+  await touch('touchStart', [at]); await named(remote, '重命名');
+  await touch('touchEnd', []); await gone(remote); await remote.waitForTimeout(150);
+  assert.equal(await modal(), false, 'the press that showed the name does nothing else');
+  // A finger that moves on scrolls, and a short press is a press.
+  await touch('touchStart', [at]); await touch('touchMove', [{x: at.x, y: at.y + 30}]); await remote.waitForTimeout(650);
+  assert.equal(await hint(remote), ''); await touch('touchEnd', []);
+  await remote.locator('#remote-identity-rename').tap(); await remote.waitForTimeout(700);
+  assert.deepEqual([await modal(), await hint(remote)], [true, '']);
+});

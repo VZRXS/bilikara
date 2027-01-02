@@ -220,7 +220,7 @@ assert.ok(contains("data-i18n=\"internetRemote.localEntryDescription\"", this.ho
 assert.ok(!contains("id=\"internet-remote-local-address-detail\"", this.host_html));
 assert.ok(contains("id=\"remote-popover-url-link\"", this.host_html));
 assert.ok(contains("id=\"remote-popover-copy-link\"", this.host_html));
-assert.ok(contains("本地 Remote 仍可同时使用", this.host_html));
+assert.ok(contains("公网房间运行时也可用", this.host_html));
 assert.ok(contains(`setStatus(state.available
       ? ""`, this.host_js));
 assert.ok(!contains("t(\"internetRemote.localAddressDetail\", { url: shareableUrl })", this.host_app_js));

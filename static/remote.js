@@ -1761,7 +1761,7 @@ async function reconnectRemote() {
     state.finishManualReconnect = null;
     if (!connected) {
       setRemoteConnectionPhase("offline");
-      if (!state.toastOffersReconnect || !elements.appToast.classList.contains("is-error")) {
+      if (!state.toastOffersReconnect || !elements.appToast.classList.contains("is-error") || elements.appToast.classList.contains("hidden")) {
         setAppMessage(t("remote.connectionOfflineToast"), true, true);
       }
     }

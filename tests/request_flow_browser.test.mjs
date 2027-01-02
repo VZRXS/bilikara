@@ -166,19 +166,62 @@ for (const engine of [chromium, webkit]) {
   });
 }
 
-test('a notice stays until it can be read and never blocks what it covers', {skip, timeout: 60000}, async t => {
+test('a notice stays until it can be read, and a press on it closes it and reaches nothing below', {skip, timeout: 60000}, async t => {
   for (const remote of [false, true]) {
     const client = remote ? 'Remote' : 'Host', {page} = await open(t, chromium, 'phone', {remote});
     // Only the steps below pass time: an installed clock goes on by itself.
     await page.clock.install({time: new Date(100_000)}); await page.clock.pauseAt(new Date(101_000));
     const shown = () => page.evaluate(() => document.getElementById('app-toast').checkVisibility());
-    const show = (key, isError) => page.evaluate(([key, isError]) => { setAppMessage(t(key), isError); return getComputedStyle(document.getElementById('app-toast')).pointerEvents; }, [key, isError]);
-    assert.equal(await show('cast.receiverError.qr_lebo', true), 'none', client);
+    const show = (key, isError) => page.evaluate(([key, isError]) => { setAppMessage(t(key), isError); }, [key, isError]);
+    await show('cast.receiverError.qr_lebo', true);
     await page.clock.runFor(7000); assert.equal(await shown(), true, `${client}: a two-sentence error is still there after seven seconds`);
     await page.clock.runFor(5100); assert.equal(await shown(), false, client);
     await show('error.requestFailed', true); await page.clock.runFor(5000); assert.equal(await shown(), true, `${client}: a short error keeps five seconds`);
     await page.clock.runFor(400); assert.equal(await shown(), false, client);
     await show('remote.copySuccess', false); await page.clock.runFor(3500); assert.equal(await shown(), false, `${client}: a short confirmation leaves soon`);
+
+    // A button right under the notice, a menu beside it and a field that is being typed into.
+    await show('remote.copySuccess', false);
+    const at = await page.evaluate(() => {
+      const box = document.getElementById('app-toast').getBoundingClientRect(), make = (tag, css) => {
+        const node = document.createElement(tag); node.style.cssText = `position:fixed;z-index:1;${css}`; document.body.append(node); return node;
+      };
+      const below = make('button', `left:${box.left}px;top:${box.top}px;width:${box.width}px;height:${box.height}px`), field = make('input', 'left:20px;top:60px');
+      window.seen = [];
+      for (const type of ['pointerdown', 'mousedown', 'mouseup', 'click']) below.addEventListener(type, () => seen.push(type));
+      for (const type of ['pointerdown', 'click']) document.addEventListener(type, () => seen.push(`beside ${type}`));
+      field.focus();
+      return {x: box.left + box.width / 2, y: box.top + box.height / 2};
+    });
+    const seen = () => page.evaluate(() => { const list = seen.splice(0); return [list, document.activeElement.tagName]; });
+    for (const press of [() => page.touchscreen.tap(at.x, at.y), () => page.mouse.click(at.x, at.y)]) {
+      // One that has just come up under the finger was meant for something else.
+      await show('remote.copySuccess', false); await press();
+      assert.deepEqual([await shown(), ...await seen()], [true, [], 'INPUT'], client);
+      await page.clock.runFor(600); await press();
+      assert.deepEqual([await shown(), ...await seen()], [false, [], 'INPUT'], client);
+    }
+    await show('remote.copySuccess', false);
+    // It leaves while the finger is still down.
+    const finger = await page.context().newCDPSession(page), touch = (type, touchPoints) => finger.send('Input.dispatchTouchEvent', {type, touchPoints});
+    await touch('touchStart', [at]); await page.clock.runFor(4000); assert.equal(await shown(), false, client); await touch('touchEnd', []);
+    await page.waitForTimeout(100);
+    const [late] = await seen();
+    assert.ok(!late.includes('click'), `${client}: ${late}`);
+    await page.touchscreen.tap(at.x, at.y);
+    assert.ok((await seen())[0].includes('click'), `${client}: without the notice the button answers`);
+
+    // A dialog on top of the page counts a press on the notice as its own backdrop.
+    await show('remote.copySuccess', false);
+    const covered = await page.evaluate(({x, y}) => {
+      const dialog = document.createElement('dialog'); dialog.style.cssText = 'margin:0;left:10px;top:10px;width:120px;height:60px'; document.body.append(dialog);
+      BilikaraExportGuard.bindBackdropDismiss(dialog, () => true); dialog.showModal(); window.tested = dialog;
+      return document.elementFromPoint(x, y) === dialog;
+    }, at);
+    assert.equal(covered, true, client);
+    await page.clock.runFor(600);
+    await page.mouse.click(at.x, at.y); assert.equal(await page.evaluate(() => tested.open), true, client);
+    await page.mouse.click(at.x, 300); assert.equal(await page.evaluate(() => tested.open), false, `${client}: a press beside both closes it`);
   }
 });
 

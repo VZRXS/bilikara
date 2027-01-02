@@ -631,7 +631,6 @@ h1 {
 
 .remote-reconnect-button[hidden] { display: none; }
 .remote-reconnect-button:disabled { cursor: progress; }
-#remote-issue-reconnect, #remote-issue-rescan { pointer-events: auto; }
 .internet-remote-join-card button[hidden] { display: none; }
 
 .remote-menu-section {
@@ -2540,7 +2539,6 @@ select:disabled {
 
 /* The sentence stays whole; its actions go below it when they do not fit beside. */
 .app-toast.has-reconnect-action {
-  pointer-events: none;
   display: flex;
   flex-wrap: wrap;
   align-items: center;

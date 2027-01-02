@@ -93,7 +93,7 @@
                     <span class="contextual-info-glyph" aria-hidden="true">i</span>
                   </button>
                   <span class="cache-advanced-tooltip" id="internet-remote-mode-description" role="tooltip">
-                    <span data-i18n="internetRemote.localEntryDescription">访问设备与 Host 位于同一局域网时可直接使用本地入口。公网房间运行期间，本地 Remote 仍可同时使用。</span>
+                    <span data-i18n="internetRemote.localEntryDescription">供与 Host 在同一局域网的设备使用，公网房间运行时也可用。</span>
                   </span>
                 </span>
                 <span class="remote-access-public-state">
@@ -336,10 +336,8 @@
                         <span class="contextual-info-glyph" aria-hidden="true">i</span>
                       </button>
                       <span class="cache-advanced-tooltip" id="presentation-output-description" role="tooltip" popover="manual"
-                        data-i18n="display.outputPanelDescription">
-                        开启后，视频会在所选屏幕全屏播放；Host 窗口继续用于点歌和播放控制。
-没有检测到屏幕时，请接好显示器，并使用扩展模式，而不是镜像。
-                      </span>
+                        data-i18n="display.outputPanelDescription">打开后：视频在所选屏幕全屏播放，Host 窗口继续用于点歌和控制。
+检测不到屏幕：接好显示器，并使用扩展模式，而不是镜像。</span>
                     </span>
                   </div>
                   <p class="cache-panel-hint" id="presentation-output-status" role="status" aria-live="polite"
@@ -394,8 +392,7 @@
                           <span class="contextual-info-glyph" aria-hidden="true">i</span>
                         </button>
                         <span class="cache-advanced-tooltip" id="presentation-host-target-description" role="tooltip" popover="manual"
-                          data-i18n="display.hostTargetDescription">当观众屏使用当前 Host 所在屏幕时，Host 主控窗口会移至这里。
-默认使用内置屏，也可选择其他可用屏幕。</span>
+                          data-i18n="display.hostTargetDescription">观众屏占用 Host 所在的屏幕时，Host 窗口会移到这里。默认使用内置屏。</span>
                       </span>
                     </div>
                     <p class="presentation-host-target-summary" id="presentation-host-target-summary"></p>
@@ -1114,8 +1111,8 @@
                     <span id="background-playback-label" data-i18n="playback.background.label">锁屏后继续播放</span>
                     <span class="cache-advanced-info">
                       <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="background-playback-help" data-i18n-aria-label="common.moreInfo"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
-                      <span class="cache-advanced-tooltip" id="background-playback-help" role="tooltip" data-i18n="playback.background.help">锁屏后保持：本机播放期间，声音、自动切歌和 Remote 连接均不中断，返回 bilikara 后恢复画面。
-锁屏后断开：长时间暂停或无歌曲时，约半分钟后断开。</span>
+                      <span class="cache-advanced-tooltip" id="background-playback-help" role="tooltip" data-i18n="playback.background.help">锁屏后保持：本机播放时，声音、自动切歌和 Remote 连接都不中断。
+锁屏后断开：长时间暂停或没有歌曲时，约半分钟后断开。</span>
                     </span>
                   </div>
                   <label class="cache-preview-field" for="background-playback-toggle">
@@ -1149,7 +1146,8 @@
                     <span id="cast-download-pacing-label">投屏时下载让路</span>
                     <span class="cache-advanced-info">
                       <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="cast-download-pacing-help" data-i18n-aria-label="common.moreInfo"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
-                      <span class="cache-advanced-tooltip" id="cast-download-pacing-help" role="tooltip" data-i18n="cast.downloadPacing.help">仅在无线投屏时生效：新歌下载只用推流剩下的网速，避免电视卡顿。关闭后下载更快，但网络较差时电视可能卡顿或断开。</span>
+                      <span class="cache-advanced-tooltip" id="cast-download-pacing-help" role="tooltip" data-i18n="cast.downloadPacing.help">打开：投屏时，新歌下载只用推流剩下的网速，避免电视卡顿。
+关闭：下载更快，但网络较差时电视可能卡顿或断开。</span>
                     </span>
                   </div>
                   <label class="cache-preview-field" for="cast-download-pacing-toggle">
@@ -1162,7 +1160,8 @@
                     <span id="cast-dim-label" data-i18n="cast.dim.label">投屏时调暗屏幕</span>
                     <span class="cache-advanced-info">
                       <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="cast-dim-help" data-i18n-aria-label="common.moreInfo"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
-                      <span class="cache-advanced-tooltip" id="cast-dim-help" role="tooltip" data-i18n="cast.dim.help">iPhone 锁屏或切到后台后，投屏会停止。打开此项后，两分钟没有操作就调暗屏幕，投屏继续；轻点屏幕恢复。</span>
+                      <span class="cache-advanced-tooltip" id="cast-dim-help" role="tooltip" data-i18n="cast.dim.help">用途：iPhone 锁屏或切到后台后，投屏可能中断。
+打开后：两分钟没有操作就调暗屏幕，投屏继续；轻点屏幕恢复。</span>
                     </span>
                   </div>
                   <label class="cache-preview-field" for="cast-dim-toggle">
@@ -2036,10 +2035,10 @@
             <div class="song-actions media-row-actions menu-content hidden" role="menu" aria-orientation="horizontal">
               <button type="button" data-action="move-up" class="icon-button secondary-button queue-move-button"
                 role="menuitem" title="上移" aria-label="上移" data-i18n-title="common.moveUp"
-                data-i18n-aria-label="common.moveUp">↑</button>
+                data-i18n-aria-label="common.moveUp"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
               <button type="button" data-action="move-down" class="icon-button secondary-button queue-move-button"
                 role="menuitem" title="下移" aria-label="下移" data-i18n-title="common.moveDown"
-                data-i18n-aria-label="common.moveDown">↓</button>
+                data-i18n-aria-label="common.moveDown"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg></button>
               <button type="button" data-action="play-now" class="primary-button" role="menuitem"
                 data-i18n="list.playNow">立即播放</button>
               <button type="button" data-action="move-next" class="secondary-button" role="menuitem"

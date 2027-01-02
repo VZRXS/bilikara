@@ -61,13 +61,41 @@
 
   // Native dialog backdrop events target the dialog itself. Require a
   // stationary primary pointer that both began and ended outside its box.
+  function inside(event, node) {
+    const r = node.getBoundingClientRect();
+    return event.clientX >= r.left && event.clientX <= r.right && event.clientY >= r.top && event.clientY <= r.bottom;
+  }
+
+  // Whoever presses a toast means the toast, and cannot see what it covers. So
+  // such a press reaches neither that nor whatever closes by a press beside it,
+  // also when the toast leaves before the finger does. It closes the toast, but
+  // not one that has just come up under the finger. Its buttons are buttons.
+  const toastAt = event => {
+    const toast = document.getElementById("app-toast");
+    return toast && !toast.classList.contains("hidden") && inside(event, toast) ? toast : null;
+  };
+  const TOAST_SETTLED_MS = 500;
+  function guardToast() {
+    let held = null, shownAt = 0;
+    const toast = document.getElementById("app-toast");
+    // Every message replaces the text, the same one too.
+    if (toast) new MutationObserver(() => { shownAt = performance.now(); }).observe(toast, {childList: true, subtree: true});
+    for (const type of ["pointerdown", "mousedown", "click"]) window.addEventListener(type, event => {
+      if (type === "pointerdown") held = event.target.closest?.("button") ? null : event.target.closest?.("#app-toast")
+        && {closes: performance.now() - shownAt >= TOAST_SETTLED_MS, shownAt};
+      if (!held || (type === "click" && !event.detail)) return;
+      event.stopPropagation();
+      if (type === "click" && held.closes && held.shownAt === shownAt) toast.classList.add("hidden");
+      // The field that is being typed into keeps its focus.
+      if (type !== "pointerdown") event.preventDefault();
+    }, true);
+  }
+  if (typeof document !== "undefined" && document.getElementById && typeof MutationObserver === "function") guardToast();
+
   function bindBackdropDismiss(dialog, canDismiss, dismiss = () => dialog.close()) {
     let start = null;
-    const outside = event => {
-      const r = dialog.getBoundingClientRect();
-      return event.target === dialog && (event.clientX < r.left || event.clientX > r.right
-        || event.clientY < r.top || event.clientY > r.bottom);
-    };
+    // A dialog on top of the page is pressed in place of the toast below it.
+    const outside = event => event.target === dialog && !inside(event, dialog) && !toastAt(event);
     const reset = () => { start = null; };
     dialog.addEventListener("pointerdown", event => {
       start = event.isPrimary && event.button === 0 && outside(event) && canDismiss() ? event : null;

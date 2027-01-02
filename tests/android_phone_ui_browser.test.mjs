@@ -3442,6 +3442,8 @@ test('Every automatic volume action keeps its label on one line inside its own b
     for(const b of buttons)assert.deepEqual({lines:b.lines,inside:b.inside,end:b.end,height:b.height},{lines:1,inside:true,end:true,height:32},JSON.stringify({language,b}));
     // With a reference already set, a new song under analysis does not ask for one.
     if(patch.status==='analyzing')assert.equal(status,await page.evaluate(()=>t('automaticVolume.status.analyzing')),language);
+    // Its help names what each button does, one per line.
+    assert.equal(await page.evaluate(()=>document.querySelectorAll('.volume-adjust-popover [role="tooltip"] .help-item > strong').length),2,language);
   }
 });
 test('A row menu goes from one line straight to two whole rows as the phone narrows',{timeout:90000,skip:!nativePhoneAvailable},async t=>{

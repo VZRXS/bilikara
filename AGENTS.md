@@ -445,7 +445,7 @@ right component. [Design decisions](docs/ui/design-decisions.md) gives the reaso
 | Text buttons, top-bar triggers, switches, dialog fields | `--pill-action-*`, `.settings-tool-button`, `.top-control-button` | `button_shapes_browser` |
 | Touch targets | Coarse-pointer layer in `ui-surfaces.css` | `touch_target_browser` |
 | Primary and danger colors, control roles, focus | `accent-palette.css`, `--primary-action-*`, `--danger-btn-*`, `--field-focus-*`, `--action-focus-outline` | `action_colors_browser`, `ui_control_roles_browser` |
-| Help buttons and bubbles | `--info-gap`, `help-text.js` | `info_buttons_browser`, `host_experience_browser` |
+| Help buttons and bubbles | `--info-gap`, `help-text.js` | `info_buttons_browser`, `host_experience_browser`, `reading_and_pointer_browser` |
 | Room in cards, lists and dialogs; edges on phones; Host against Remote | `--panel-header-*`, `--row-divider-*`, `--row-toggle-*`, `--info-heading-*` | `card_room_browser` |
 | Closing by a press beside | `BilikaraExportGuard.bindBackdropDismiss` | `dialog_outside_browser` |
 | Toast and fonts | `.app-toast`, `--font-*` in `ui-surfaces.css` | `ui_toast_ownership`, `request_toast_browser` |
@@ -707,8 +707,9 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - Where a text may take two lines, the button follows the end of the last one: put both into a `.help-label`
   (`ui-surfaces.css`). A flex row leaves it behind an empty rest of the longest line.
 - Its icon is an upright i in a circle, drawn by one rule in `ui-surfaces.css` and not by a font.
-- Help is a short written statement, not conversation. Several choices stand one per line as "Name: what it
-  does". No italics and no accent color in a bubble.
+- Help is a short written statement, not conversation: two short sentences at most. Whatever says more, such as
+  several choices, on and off, or a use and its limit, stands one per line as "Name: what it does", because a
+  reader looks for the name. No italics and no accent color in a bubble.
 - Keep prerequisites, errors with a way out, privacy text and confirmations visible instead.
 - One bubble is open at a time. A second press, a press outside, Escape, scrolling and the loss of its owner
   close it.
@@ -844,6 +845,10 @@ Choose a component by its role and reuse the shared definition. How to choose em
   stay.
 - Host puts hover styles and previews under `(hover: hover) and (pointer: fine)`, and focus, selected and
   pressed styles outside it. Mouse events that a touch creates open no help and pause no countdown.
+- A button that shows an icon alone tells its name in the shared bubble (`installIconHints` in
+  `static/help-text.js`): to the mouse on the Host, and on every phone to a finger that rests on it for half a
+  second. Such a press does nothing else. Give the button an `aria-label` or a `title`, never a bubble of its own.
+  Only the playback row has its own (`playback-restart.js`).
 - Host buttons with an outline lift by a pixel and return when pressed; search icons lift too and have no
   shadow.
 - `ui-surfaces.css` picks the mouse pointer by state: usable, unavailable or busy. Drag handles, sliders and
@@ -1029,8 +1034,10 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - Errors a person can act on stay in the toast or message that owns them. A button that already says
   "checking" needs no second message; keep failures and results.
 - After a request the toast names the song on one line, its singer and its place in the list on the next.
-- A toast stays for as long as its text takes to read (`toastTime` in `static/part-selector.js`) and never
-  takes a tap from what it covers.
+- A toast stays for as long as its text takes to read (`toastTime` in `static/part-selector.js`). A press on it
+  closes it, except in its first half second, when the press was meant for something else; a press anywhere else
+  does not. It never reaches what the toast covers, because nobody can see that, and closes nothing beside it
+  (`guardToast` in `static/export-guard.js`).
 - A failed download has the red mark and the reason in the row, on both clients.
 - The Host words its refusals and failures in Chinese or English. A page looks them up in
   `localizedApiMessage` and then among the entries of `i18n.json` with the same Chinese text

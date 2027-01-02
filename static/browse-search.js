@@ -97,6 +97,8 @@
     // Observe only the existing owner's busy flags; never replace its handlers
     // or mutate those flags in this presentation adapter.
     new MutationObserver(render).observe(submit, {attributes:true, attributeFilter:["disabled", "aria-busy"]});
+    // The Host builds this before its catalog is there, and its language can change.
+    document.addEventListener("bilikara:i18n", () => { if (translate) render(); });
     return {sync(value) { translate = value.translate; render(); }};
   }
 

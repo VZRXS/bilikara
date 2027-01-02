@@ -583,7 +583,8 @@
       setText(dialog.querySelector('[data-auto-label]'), t('automaticVolume.title'));
       autoInfo.setAttribute('aria-label', t('automaticVolume.helpLabel'));
       const helpKey = isRemote ? ({off:'automaticVolume.remoteHelpOff', waiting_baseline:'automaticVolume.remoteHelpWaiting', unavailable:'automaticVolume.remoteHelpUnavailable'}[automatic.status] || 'automaticVolume.remoteHelp') : (automatic.scanner_available ? 'automaticVolume.hostHelp' : 'automaticVolume.hostHelpUnavailable');
-      setText(autoHelp, t(helpKey));
+      if (window.BilikaraHelpText) window.BilikaraHelpText.fill(autoHelp, t(helpKey));
+      else setText(autoHelp, t(helpKey));
       autoToggle.hidden = !host;
       autoSwitch.checked = automatic.enabled === true;
       autoSwitch.disabled = unavailable || busy || autoBusy || (!automatic.scanner_available && !automatic.enabled);

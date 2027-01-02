@@ -2295,7 +2295,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 
 /* Playback hints reuse the i bubble, including its tokens and motion.
    Remote uses holds; Host also supports hover and keyboard focus. */
-:root .playback-control-hint {
+:root :is(.playback-control-hint, .icon-hint) {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -2303,8 +2303,8 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   user-select: none;
   -webkit-touch-callout: none;
 }
-:root :is(.remote-tooltip-bubble.playback-control-hint, .editing-tool-help > .cache-advanced-tooltip) { white-space: pre-line; }
-:root .playback-control-hint[hidden] { display: none; }
+:root :is(.remote-tooltip-bubble.playback-control-hint, .remote-tooltip-bubble.icon-hint, .editing-tool-help > .cache-advanced-tooltip) { white-space: pre-line; }
+:root :is(.playback-control-hint, .icon-hint)[hidden] { display: none; }
 :root :is(.player-control-row .player-transport-button,
   .presentation-host-transport-row .presentation-host-seek-button,
   .presentation-host-transport-row .presentation-host-play,
@@ -3236,9 +3236,10 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 
 /* Host and Remote toast text may grow to three quarters of the viewport. */
 /* Shared toast appearance; client sheets own only their stacking-layer role.
-   A long message stays for as long as it takes to read, so what it covers stays usable. */
+   A press on it stays with it (`guardToast` in export-guard.js). */
 .app-toast {
-  pointer-events: none;
+  pointer-events: auto;
+  cursor: pointer;
   position: fixed;
   left: 50%;
   bottom: 22px;
