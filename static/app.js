@@ -20749,16 +20749,13 @@ function renderPlaylist(playlist, currentItem, cachePolicy) {
     const badgeState = badgeStateForItem(item, index, currentItem, cachePolicy);
     const sizeText = cacheSizeLabelForItem(item);
     const ownerTooltip = ownerTooltipForEntry(item);
-    const requesterName = String(item.requester_name || "").trim();
+    const requesterEntries = Array.isArray(state.data?.session_user_entries) ? state.data.session_user_entries : [];
     const requesterAway = Boolean(
-      requesterName
-      && Array.isArray(state.data?.session_user_entries)
-      && state.data.session_user_entries.some((entry) => entry.name === requesterName && entry.away)
+      typeof item.requester_user_id === "string" && item.requester_user_id
+        ? requesterEntries.some((entry) => entry.id === item.requester_user_id && entry.away)
+        : false
     );
     const requesterText = requesterBadgeText(item.requester_name);
-    const requesterDisplayText = requesterText && requesterAway
-      ? `${requesterText} · ${t("session.away")}`
-      : requesterText;
     const noteText = noteForItem(item);
     const staticSignature = JSON.stringify({
       title: item.display_title,
@@ -20780,14 +20777,16 @@ function renderPlaylist(playlist, currentItem, cachePolicy) {
         }
       });
     }
-    // The label may stay while its member changes (a departed owner becomes
-    // null); an unchanged label only refreshes the tone.
+    // Render the base requester label cleanly, then apply away suffix without
+    // leaving stale text or breaking structured styling on return.
     renderListRequester(requesterNode, item.requester_name, item.requester_user_id);
-    if (requesterAway && requesterNode && requesterNode.textContent) {
-      const suffix = ` · ${t("session.away")}`;
-      if (!requesterNode.textContent.endsWith(suffix)) {
-        requesterNode.textContent += suffix;
+    if (requesterNode) {
+      const baseText = requesterBadgeText(item.requester_name);
+      const nextText = baseText && requesterAway ? `${baseText} · ${t("session.away")}` : baseText;
+      if (requesterNode.textContent !== nextText) {
+        requesterNode.textContent = nextText;
       }
+      setClassToggle(requesterNode, "hidden", !nextText);
     }
     setClassToggle(node, "is-requester-away", requesterAway);
 

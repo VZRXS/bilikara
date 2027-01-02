@@ -276,7 +276,12 @@
           awayButton.hidden = Boolean(this.mode);
           awayButton.disabled = this.busy;
           awayButton.setAttribute("aria-pressed", String(away));
-          awayButton.textContent = this.t(away ? "session.back" : "session.away");
+          if (this.busy) awayButton.setAttribute("aria-busy", "true");
+          else awayButton.removeAttribute("aria-busy");
+          const awayLabel = this.t(this.busy ? "remoteIdentity.saving" : away ? "session.back" : "session.away");
+          if (awayButton.textContent !== awayLabel) {
+            awayButton.textContent = awayLabel;
+          }
           awayButton.setAttribute("aria-label", `${badge.dataset.name} · ${this.t(away ? "session.back" : "session.away")}`);
         }
         const checkbox = badge.querySelector(".session-user-checkbox");

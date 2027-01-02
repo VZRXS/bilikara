@@ -3475,6 +3475,9 @@ fn apply_mutation(
                 data.current_item_started = false;
             } else if position == "next" {
                 data.playlist.insert(0, item);
+                if !data.away_user_ids.is_empty() {
+                    rebuild_playlist_order(data, None)?;
+                }
             } else {
                 rebuild_playlist_order(data, Some(item))?;
             }
@@ -6498,6 +6501,13 @@ impl AppState {
                                 .map(|item| (next.playback_generation, item.id.clone()))
                         })
                         .flatten();
+                    if pause_target.is_some() && !clears_controls && self.player_controls.is_full()
+                    {
+                        return execute_error_response(rejected(
+                            "player_busy",
+                            "播放器仍在处理操作，请稍后再试",
+                        ));
+                    }
                     if let Err(error) = self.persist_native(&next) {
                         return storage_error_response(error);
                     }

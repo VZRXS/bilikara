@@ -164,15 +164,14 @@
         // Pass the member ID as given: null (owner left) and an omitted field
         // (older Host) resolve differently.
         if (typeof renderListRequester === "function") renderListRequester(requesterNode, item.requester_name, item.requester_user_id);
-        else {
-          const name = String(item.requester_name || "").trim();
-          requesterNode.textContent = name;
-          requesterNode.classList.toggle("hidden", !name);
-        }
-        if (requesterAway && requesterNode.textContent) {
-          const suffix = ` · ${typeof t === "function" ? t("session.away") : "暂离"}`;
-          if (!requesterNode.textContent.endsWith(suffix)) requesterNode.textContent += suffix;
-        }
+        const baseText = typeof requesterBadgeText === "function"
+          ? requesterBadgeText(item.requester_name)
+          : String(item.requester_name || "").trim();
+        const nextText = baseText && requesterAway
+          ? `${baseText} · ${typeof t === "function" ? t("session.away") : "暂离"}`
+          : baseText;
+        if (requesterNode.textContent !== nextText) requesterNode.textContent = nextText;
+        requesterNode.classList.toggle("hidden", !nextText);
       }
       const noteNode = node.querySelector(".queue-note");
       const noteText = typeof queueNoteText === "function"

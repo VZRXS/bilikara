@@ -40,6 +40,8 @@ pub enum SessionUserEdit {
     SetAway {
         user_id: String,
         away: bool,
+        #[serde(default)]
+        expected_queue_version: Option<String>,
     },
 }
 
@@ -243,7 +245,17 @@ pub(super) fn apply_edit(
                 true,
             ))
         }
-        SessionUserEdit::SetAway { user_id, away } => {
+        SessionUserEdit::SetAway {
+            user_id,
+            away,
+            expected_queue_version,
+        } => {
+            if expected_queue_version
+                .as_deref()
+                .is_some_and(|expected| expected != data.queue_version())
+            {
+                return Err(rejected("queue_changed", "队列已更新，请重试"));
+            }
             if data.user_name_for_id(&user_id).is_none() {
                 return Err(rejected("session_user_not_found", "用户已移除"));
             }

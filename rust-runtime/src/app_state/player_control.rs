@@ -84,6 +84,10 @@ impl LockCommands {
 }
 
 impl PlayerControls {
+    pub(super) fn is_full(&self) -> bool {
+        self.commands.len() >= 16
+    }
+
     pub(super) fn clear(&mut self) {
         #[cfg(all(feature = "native-host", any(target_os = "ios", test)))]
         {

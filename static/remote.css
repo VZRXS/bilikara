@@ -2294,7 +2294,7 @@ button[data-control-action="next-track"] {
 
 .remote-identity-row .secondary-button.is-away {
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-text, var(--accent));
 }
 
 .queue-item.is-requester-away {
@@ -2304,7 +2304,7 @@ button[data-control-action="next-track"] {
 
 .queue-item.is-requester-away .queue-requester {
   border: 1px dashed var(--accent);
-  color: var(--accent);
+  color: var(--accent-text, var(--accent));
   background: transparent;
 }
 

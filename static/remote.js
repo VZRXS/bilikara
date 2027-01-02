@@ -2005,13 +2005,20 @@ function renderRemoteIdentity() {
     elements.remoteIdentityRename.title = unavailable ? t("remoteIdentity.upgradeRequired") : t("remoteIdentity.rename");
   }
   if (elements.remoteIdentityAway) {
+    const internetMode = window.BilikaraRemoteTransport?.mode === "internet";
     const entries = Array.isArray(state.data?.session_user_entries) ? state.data.session_user_entries : [];
     const ownEntry = entries.find((entry) => entry.id === identity.userId)
       || entries.find((entry) => entry.name === identity.name);
     const isAway = Boolean(ownEntry?.away);
-    elements.remoteIdentityAway.disabled = !registered || state.remoteIdentitySaving;
+    elements.remoteIdentityAway.hidden = internetMode;
+    elements.remoteIdentityAway.disabled = !registered || state.remoteIdentitySaving || internetMode;
     elements.remoteIdentityAway.setAttribute("aria-pressed", String(isAway));
-    elements.remoteIdentityAway.textContent = t(isAway ? "remoteIdentity.back" : "remoteIdentity.away");
+    if (state.remoteIdentitySaving) elements.remoteIdentityAway.setAttribute("aria-busy", "true");
+    else elements.remoteIdentityAway.removeAttribute("aria-busy");
+    const awayLabel = t(state.remoteIdentitySaving ? "remoteIdentity.saving" : isAway ? "remoteIdentity.back" : "remoteIdentity.away");
+    if (elements.remoteIdentityAway.textContent !== awayLabel) {
+      elements.remoteIdentityAway.textContent = awayLabel;
+    }
     elements.remoteIdentityAway.classList.toggle("is-away", isAway);
   }
   if (pastNamesSelect) {
@@ -9030,10 +9037,14 @@ function isRequesterAway(requesterName, requesterUserId) {
 
 function queueRenderSignatureForItem(item, index) {
   const requester = String(item?.requester_name || "");
+  const entries = Array.isArray(state.data?.session_user_entries) ? state.data.session_user_entries : [];
+  const requesterId = typeof item?.requester_user_id === "string" ? item.requester_user_id : "";
   const away = Boolean(
-    requester.trim()
-    && Array.isArray(state.data?.session_user_entries)
-    && state.data.session_user_entries.some((entry) => entry.name === requester.trim() && entry.away)
+    requesterId
+      ? entries.some((entry) => entry.id === requesterId && entry.away)
+      : item?.requester_user_id === undefined
+        && requester.trim()
+        && entries.some((entry) => entry.name === requester.trim() && entry.away)
   );
   return {
     index,
@@ -9088,11 +9099,13 @@ function renderQueue(playlist) {
     const requesterNode = node.querySelector(".queue-requester");
     const requesterAway = isRequesterAway(item.requester_name, item.requester_user_id);
     renderListRequester(requesterNode, item.requester_name, item.requester_user_id);
-    if (requesterAway && requesterNode && requesterNode.textContent) {
-      const suffix = ` · ${t("session.away")}`;
-      if (!requesterNode.textContent.endsWith(suffix)) {
-        requesterNode.textContent += suffix;
+    if (requesterNode) {
+      const baseText = requesterBadgeText(item.requester_name);
+      const nextText = baseText && requesterAway ? `${baseText} · ${t("session.away")}` : baseText;
+      if (requesterNode.textContent !== nextText) {
+        requesterNode.textContent = nextText;
       }
+      requesterNode.classList.toggle("hidden", !nextText);
     }
     node.classList.toggle("is-requester-away", requesterAway);
     syncQueueItemCacheStatus(node, item);

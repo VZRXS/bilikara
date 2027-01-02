@@ -639,6 +639,7 @@ pub(super) fn dispatch(
                     "action": "set_away",
                     "user_id": target_user_id,
                     "away": away,
+                    "expected_queue_version": snapshot.queue_version,
                 });
             }
             "/api/session-users/reorder" => {

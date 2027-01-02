@@ -12581,24 +12581,31 @@ html .volume-adjust-popover::backdrop {
   border-style: dashed;
 }
 .session-user-away-toggle {
-  border: 1px solid var(--border);
+  border: 0;
   background: transparent;
   color: var(--ink, inherit);
   border-radius: 999px;
   padding: 2px 8px;
-  font-size: 11px;
-  line-height: 1.4;
-  cursor: pointer;
+  font-size: var(--text-caption, 12px);
+  line-height: var(--leading-caption, 1.25);
   flex: none;
+  position: relative;
 }
 .session-user-badge.is-away .session-user-away-toggle {
-  border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-text, var(--accent));
   font-weight: 600;
 }
 .session-user-away-toggle:disabled {
   opacity: 0.5;
-  cursor: default;
+}
+@media (pointer: coarse) {
+  .session-user-away-toggle::after {
+    content: "";
+    position: absolute;
+    inset: -10px -8px;
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 .song-item.is-requester-away {
   opacity: 0.68;
@@ -12606,7 +12613,7 @@ html .volume-adjust-popover::backdrop {
 }
 .song-item.is-requester-away .song-requester {
   border: 1px dashed var(--accent);
-  color: var(--accent);
+  color: var(--accent-text, var(--accent));
   background: transparent;
 }
 .session-user-stage[data-edit-mode="select"] .session-user-badge,
