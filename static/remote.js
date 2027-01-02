@@ -9082,7 +9082,7 @@ function queueRenderSignatureForItem(item, index) {
     incarnation: String(item?.item_incarnation_id || ""),
     title: String(item?.display_title || ""),
     requester: String(item?.requester_name || ""),
-    away: Boolean(window.BilikaraMediaList?.isAway(item?.requester_user_id)),
+    away: Boolean(globalThis.BilikaraMediaList?.isAway?.(item?.requester_user_id)),
     cacheStatus: String(item?.cache_status || ""),
   };
 }
@@ -9127,7 +9127,7 @@ function renderQueue(playlist) {
     node.querySelector(".queue-badge-label").textContent = String(index + 1);
     node.querySelector(".queue-title").textContent = item.display_title;
     const requesterNode = node.querySelector(".queue-requester");
-    const away = Boolean(window.BilikaraMediaList?.isAway(item.requester_user_id));
+    const away = Boolean(globalThis.BilikaraMediaList?.isAway?.(item.requester_user_id));
     renderListRequester(requesterNode, item.requester_name, item.requester_user_id, away);
     syncQueueItemCacheStatus(node, item);
     elements.queueList.appendChild(node);
