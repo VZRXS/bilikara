@@ -25,6 +25,8 @@ before(async () => {
 
 const CLIENTS = {
   desktop: {alpha: false},
+  // The page of a Host without local videos, which keeps the library search.
+  library: {alpha: true},
   phone: {alpha: true, touch: true},
   remote: {alpha: true, touch: true, remote: true},
 };
@@ -116,6 +118,44 @@ test('export range previews follow the Rust export order and omit archived sessi
   assert.deepEqual(api.exportPreviewModel({history: [{requested_at: 0, display_title: 'only'}]}, 'history'), {count: 1, titles: ['only']});
   assert.equal(api.exportPreviewModel(data, 'played-2026-12-01_20-00.json'), null, 'archived sessions are not in the snapshot');
   assert.equal(api.exportPreviewModel({}, 'history'), null);
+});
+
+test('export range previews label registered songs without exposing file identities', () => {
+  const require = createRequire(import.meta.url);
+  const {exportPreviewModel} = require(path.join(root, 'static/export-download.js'));
+  const file = {media_source: {provider: 'local', device_id: 'host', file_id: 'a'.repeat(32)},
+    key: 'local:host:' + 'a'.repeat(32), title: '林 - 【ニコカラ】BV1234567890', artist: '林', requested_at: 1, played_at: 1};
+  const network = {media_source: {provider: 'youtube'}, display_title: ' Online ', artist: 'Ignored', requested_at: 2};
+  const data = {history: [network, file], session_played: [file,
+    {item_id: 'lan', key: file.key, display_title: file.title, played_at: 3}]};
+  const title = file.title;
+  for (const translate of [undefined, key => key, () => '']) {
+    assert.deepEqual(exportPreviewModel(data, 'history', translate), {count: 2, titles: [title, 'Online']});
+    assert.deepEqual(exportPreviewModel(data, 'played', translate), {count: 2, titles: [title, file.title]});
+  }
+  for (const label of ['本地视频', 'Local video', 'ローカル動画']) {
+    const translate = key => { assert.equal(key, 'localVideo.tab'); return label; };
+    const suffix = `（${label}）`;
+    assert.deepEqual(exportPreviewModel(data, 'history', translate), {count: 2, titles: [title + suffix, 'Online']});
+    assert.deepEqual(exportPreviewModel(data, 'played', translate), {count: 2, titles: [title + suffix, file.title + suffix]});
+  }
+  assert.deepEqual(exportPreviewModel({history: [network]}, 'history', () => assert.fail('unexpected lookup')),
+    {count: 1, titles: ['Online']});
+});
+
+test('restricted played export uses the visible summary even when no previous play can be rated', () => {
+  const {exportPreviewModel, syncExportActions} = createRequire(import.meta.url)('../static/export-download.js');
+  for (const count of [5, 0]) {
+    const played_export_preview = {count, titles: count ? ['First', 'Second'] : []};
+    const data = {played_export_preview, session_played: [], history: [{title: 'History'}]};
+    const model = exportPreviewModel(data, 'played');
+    assert.deepEqual(model, played_export_preview);
+    assert.deepEqual(exportPreviewModel(data, 'history'), {count:1, titles:['History']});
+    assert.equal(exportPreviewModel(data, 'played-past.json'), null);
+    const buttons = ['image','csv'].map(() => ({disabled:true, dataset:{exportEmpty:'true'}, getAttribute: () => null}));
+    syncExportActions(buttons, model);
+    assert.deepEqual(buttons.map(button => button.disabled), [!count, !count]);
+  }
 });
 
 test('desktop console keeps the original title and uses the whole stage for pending songs',
@@ -531,14 +571,15 @@ for (const kind of ['desktop', 'remote']) {
   }
 }
 
-for (const kind of ['desktop', 'remote']) test(`${kind} local library search shows the same outlines from an empty grid only`, {skip, timeout: 120000}, async t => {
+for (const kind of ['library', 'remote']) test(`${kind === 'library' ? 'desktop' : kind} local library search shows the same outlines from an empty grid only`, {skip, timeout: 120000}, async t => {
   const {page} = await open(t, kind, kind === 'remote' ? {width: 360, height: 740} : {});
   let release;
   await page.route('**/api/gatcha/search*', async route => {
     await new Promise(resolve => { release = resolve; });
     return route.fulfill({json: {ok: true, data: {has_more: false, matched_count: 1, items: [{bvid: 'BV1run4local0', url: 'https://www.bilibili.com/video/BV1run4local0', title: '一', owner_name: 'UP'}]}}});
   });
-  if (kind === 'desktop') {
+  if (kind === 'library') {
+    assert.notEqual(await page.evaluate(() => state.data.capabilities?.local_videos), 1, 'local videos replace this search');
     await page.locator('#work-rail-request').click();
     await page.locator('[data-request-view="search"]').click();
     await page.locator('[data-search-mode="local"]').click();

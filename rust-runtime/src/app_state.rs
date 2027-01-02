@@ -8,6 +8,7 @@ use crate::internet_remote::{
     InternetRemoteError, InternetRemotePeers, InternetRemoteValidation,
     PlaylistAddBindingSelection, project_remote_state,
 };
+use bilikara_rust::media_source::MediaSource;
 use bilikara_rust::{
     AvDelayAction, AvDelayState, DefaultAudioTrack, DuplicateActiveItem, DuplicateHistoryEntry,
     PlaylistDuplicateRequest, PlaylistIdentity, PlaylistOrderItem, PlaylistOrderOperation,
@@ -25,6 +26,9 @@ use std::sync::{Mutex, OnceLock};
 #[cfg(feature = "native-host")]
 mod account_history;
 pub(crate) mod automatic_volume;
+pub(crate) mod local_source;
+#[cfg(feature = "native-host")]
+mod local_video;
 mod native_persistence;
 pub use automatic_volume::{AutomaticVolumePreference, AutomaticVolumeSnapshot};
 mod queue_diagnostics;
@@ -124,7 +128,16 @@ pub struct PlaylistItem {
         default,
         skip_serializing_if = "bilikara_rust::media_source::MediaSource::is_bilibili"
     )]
-    pub media_source: bilikara_rust::media_source::MediaSource,
+    pub media_source: MediaSource,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub artist: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_size: Option<u64>,
+    /// A local stream's original track number survives artifact retirement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_audio_page: Option<u32>,
     pub id: String,
     pub original_url: String,
     pub resolved_url: String,
@@ -204,6 +217,12 @@ pub struct PlaylistItem {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct HistoryEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_source: Option<MediaSource>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub artist: String,
     pub key: String,
     pub display_title: String,
     pub original_url: String,
@@ -232,6 +251,10 @@ fn default_request_count() -> u64 {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SessionPlayedEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_source: Option<MediaSource>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub artist: String,
     pub key: String,
     pub item_id: String,
     pub display_title: String,
@@ -434,6 +457,12 @@ pub enum AvDelayCommand {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CacheEvent {
+    // CacheApplication accepts this only for an advancing local sample.
+    // The public wire format has no way to synthesize progress.
+    #[serde(skip)]
+    LocalActivity {
+        progress: f64,
+    },
     Queued {
         #[serde(default)]
         message: String,
@@ -1290,10 +1319,15 @@ pub struct AppState {
     source_monthly_refresh_active: bool,
     #[cfg(feature = "native-host")]
     native_session: native_session::NativeSession,
+    #[cfg(feature = "native-host")]
+    pub(crate) local_video: Option<crate::native_host::local_video::Library>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 struct ActiveCacheAttempt {
+    // Only a Sync reservation whose sole purpose is to deliver Evicted.
+    // Never part of the reservation returned to callers or persisted.
+    eviction_only: bool,
     supplement_page: Option<u32>,
     token: u64,
     reservation: CacheAttemptReservation,
@@ -1353,6 +1387,8 @@ impl Default for AppState {
             source_monthly_refresh_active: false,
             #[cfg(feature = "native-host")]
             native_session: native_session::NativeSession::default(),
+            #[cfg(feature = "native-host")]
+            local_video: None,
         }
     }
 }
@@ -1818,7 +1854,9 @@ fn validate_item(item: &PlaylistItem) -> Result<(), ExecuteError> {
     if !item.media_source.is_valid() {
         return Err(rejected("invalid_item", "invalid media source"));
     }
-    if let Some(url) = item.media_source.canonical_url()
+    local_source::validate_item_fields(item)?;
+    if let MediaSource::YouTube { .. } = &item.media_source
+        && let Some(url) = item.media_source.canonical_url()
         && (!item.bvid.is_empty()
             || item.aid != 0
             || item.cid != 0
@@ -1933,6 +1971,7 @@ fn validate_item(item: &PlaylistItem) -> Result<(), ExecuteError> {
 }
 
 fn validate_history_entry(entry: &HistoryEntry) -> Result<(), ExecuteError> {
+    local_source::validate_history(entry)?;
     validate_time(entry.requested_at, "history requested_at")?;
     if entry.request_count == 0 {
         return Err(rejected(
@@ -1962,6 +2001,7 @@ fn validate_history_entry(entry: &HistoryEntry) -> Result<(), ExecuteError> {
 }
 
 fn validate_session_played_entry(entry: &SessionPlayedEntry) -> Result<(), ExecuteError> {
+    local_source::validate_played(entry)?;
     validate_time(entry.played_at, "session played_at")?;
     if let Some(ended_at) = entry.ended_at {
         validate_time(ended_at, "session ended_at")?;
@@ -2355,7 +2395,7 @@ impl AppStateData {
         }
     }
 
-    fn backup_summary(&self) -> BackupSummary {
+    fn backup_summary(&self, include_local: bool) -> BackupSummary {
         let Some(backup) = &self.backup else {
             return BackupSummary {
                 available: false,
@@ -2367,6 +2407,7 @@ impl AppStateData {
         };
         let mut preview_titles = Vec::new();
         if let Some(current) = &backup.current_item
+            && (include_local || !current.media_source.is_local())
             && !current.display_title.is_empty()
         {
             preview_titles.push(current.display_title.clone());
@@ -2375,6 +2416,7 @@ impl AppStateData {
             backup
                 .playlist
                 .iter()
+                .filter(|item| include_local || !item.media_source.is_local())
                 .take(3)
                 .filter(|item| !item.display_title.is_empty())
                 .map(|item| item.display_title.clone()),
@@ -2383,7 +2425,12 @@ impl AppStateData {
         BackupSummary {
             available: true,
             playlist_count: Some(
-                backup.playlist.len() + usize::from(backup.current_item.is_some()),
+                backup
+                    .current_item
+                    .iter()
+                    .chain(&backup.playlist)
+                    .filter(|item| include_local || !item.media_source.is_local())
+                    .count(),
             ),
             updated_at: Some(backup.updated_at),
             preview_titles,
@@ -2442,7 +2489,7 @@ impl AppStateData {
             session_user_edit_version: 1,
             session_played: self.session_played.clone(),
             updated_at: self.updated_at,
-            backup: self.backup_summary(),
+            backup: self.backup_summary(true),
             previous_session: PreviousSessionSummary {
                 available: self.previous_session.is_some(),
                 item_count: self
@@ -2680,6 +2727,9 @@ fn rebuild_playlist_order(
 
 fn history_entry_from_item(item: &PlaylistItem, key: String, now: f64) -> HistoryEntry {
     HistoryEntry {
+        local_size: item.local_size,
+        media_source: item.record_source(),
+        artist: item.artist.clone(),
         key,
         display_title: item.display_title.clone(),
         original_url: item.original_url.clone(),
@@ -2731,6 +2781,8 @@ fn record_session_played(
         );
     }
     data.session_played.push(SessionPlayedEntry {
+        media_source: item.record_source(),
+        artist: item.artist.clone(),
         key,
         item_id: item.id.clone(),
         display_title: item.display_title.clone(),
@@ -2765,6 +2817,8 @@ fn mark_session_played_ended(data: &mut AppStateData, item: &PlaylistItem, now: 
         entry.ended_at = Some(now);
         if let Some(stats) = &mut data.stats_v2 {
             stats.finish(&data.user_sync, item, data.playback_generation, now);
+            data.user_sync.items.remove(item_id);
+        } else if item.media_source.is_local() || entry.source().is_local() {
             data.user_sync.items.remove(item_id);
         } else {
             data.user_sync.ended(entry, (now * 1000.0) as u64);
@@ -2856,7 +2910,11 @@ fn reset_local_av_delay(data: &mut AppStateData) {
 fn sanitize_backup_item(mut item: PlaylistItem) -> PlaylistItem {
     item.cache_status = "pending".to_owned();
     item.cache_progress = 0.0;
-    item.cache_message = "待缓存".to_owned();
+    item.cache_message = if item.media_source.is_local() {
+        String::new()
+    } else {
+        "待缓存".to_owned()
+    };
     item.item_incarnation_id.clear();
     clear_committed_artifact(&mut item, true);
     item
@@ -2956,6 +3014,12 @@ fn duplicate_result(data: &AppStateData, item: &PlaylistItem) -> Result<Value, E
     validate_item(item)?;
     let active = duplicate_decision(data, item, true, &[])?;
     let session = duplicate_decision(data, item, false, &data.session_history)?;
+    if item.media_source.is_local() {
+        return Ok(json!({
+            "active":active.active_duplicate_id.is_some(),
+            "session":session.history_duplicate_index.is_some(),
+        }));
+    }
     let active_item = active
         .active_duplicate_id
         .as_deref()
@@ -3130,6 +3194,16 @@ fn apply_cache_event(
 ) -> Result<MutationResult, ExecuteError> {
     let active =
         validate_cache_attempt_ownership(data, item_id, cache_attempt_token, issued_through)?;
+    let clean;
+    let event = if data
+        .find_item(item_id)
+        .is_some_and(|item| item.media_source.is_local())
+    {
+        clean = local_source::cache_event(event);
+        &clean
+    } else {
+        event
+    };
     if let Some(terminal_event) = active.terminal_event {
         if terminal_cache_event(event) && terminal_event == *event {
             return Ok(MutationResult::unchanged(json!({
@@ -3155,6 +3229,15 @@ fn apply_cache_event(
         .cloned()
         .ok_or_else(|| rejected("item_not_found", "playlist item does not exist"))?;
     let ready_selected_audio_variant_id = match event {
+        CacheEvent::LocalActivity { .. }
+            if !before.media_source.is_local()
+                || (!active.refresh && before.cache_status != "downloading") =>
+        {
+            return Err(rejected(
+                "invalid_cache_progress",
+                "Unexpected local activity",
+            ));
+        }
         CacheEvent::Ready {
             progress,
             message,
@@ -3192,7 +3275,10 @@ fn apply_cache_event(
                 artifact_relative_directory,
                 &mut seen_paths,
             )?;
-            let current = before.selected_audio_variant_id.as_str();
+            let preferred = before.preferred_audio_page.map(local_source::track_id);
+            let current = preferred
+                .as_deref()
+                .unwrap_or(&before.selected_audio_variant_id);
             let proposal = selected_audio_variant_id.as_str();
             Some(
                 variant_ids
@@ -3227,6 +3313,9 @@ fn apply_cache_event(
         clear_download_progress(item);
     }
     match event {
+        CacheEvent::LocalActivity { progress } => {
+            item.cache_progress = item.cache_progress.max(progress.clamp(0.0, 99.0));
+        }
         CacheEvent::Queued { message } => {
             if !active.refresh {
                 item.cache_status = "queued".to_owned();
@@ -3293,6 +3382,12 @@ fn apply_cache_event(
                     ExecuteError::Internal("validated Ready selection is missing".to_owned())
                 })?,
             );
+            if item.media_source.is_local() {
+                // The initial or fallback track is also the last selection
+                // even when the singer never manually changed tracks.
+                item.preferred_audio_page =
+                    local_source::track_page(&item.selected_audio_variant_id);
+            }
         }
         CacheEvent::Failed { message } => {
             if !active.refresh {
@@ -3382,6 +3477,11 @@ fn apply_mutation(
             ..
         } => {
             validate_item(&item)?;
+            if let MediaSource::Local { device_id, .. } = &item.media_source
+                && device_id != bilikara_rust::media_source::LOCAL_HOST
+            {
+                return Err(rejected("local_missing", "local_missing"));
+            }
             if data.find_item(&item.id).is_some() {
                 return Err(rejected(
                     "duplicate_item_id",
@@ -3414,7 +3514,18 @@ fn apply_mutation(
                     "所选用户名不存在，请重新选择",
                 ));
             };
-            if !allow_repeat && let Some(details) = duplicate_rejection_details(data, &item)? {
+            if !allow_repeat && item.media_source.is_local() {
+                let duplicate = duplicate_decision(data, &item, true, &data.session_history)?;
+                if duplicate.active_duplicate_id.is_some()
+                    || duplicate.history_duplicate_index.is_some()
+                {
+                    return Err(rejected(
+                        "duplicate_session_request",
+                        "duplicate_session_request",
+                    ));
+                }
+            } else if !allow_repeat && let Some(details) = duplicate_rejection_details(data, &item)?
+            {
                 return Err(rejected_with_details(
                     "duplicate_session_request",
                     format!("本次已经点过《{}》", item.display_title),
@@ -3438,9 +3549,13 @@ fn apply_mutation(
                 requester_user_id.unwrap_or_else(|| data.session_user_ids[&requester].clone());
             if let Some(stats) = &mut data.stats_v2 {
                 data.user_sync.items.remove(&item.id);
-                data.user_sync
-                    .remember_requester(&user_id, &requester, (now * 1000.0) as u64);
+                if !item.media_source.is_local() {
+                    data.user_sync
+                        .remember_requester(&user_id, &requester, (now * 1000.0) as u64);
+                }
                 stats.admitted(&item.id);
+            } else if item.media_source.is_local() {
+                data.user_sync.items.remove(&item.id);
             } else {
                 data.user_sync
                     .request(&item.id, &user_id, &requester, (now * 1000.0) as u64);
@@ -3945,7 +4060,7 @@ fn apply_mutation(
                 .filter(|value| !value.is_empty())
                 .map(str::to_owned)
                 .collect();
-            if allowed.is_empty() {
+            if allowed.is_empty() && !item.media_source.is_local() {
                 allowed = predicted_audio_variant_ids(item);
             }
             if !allowed.contains(normalized) {
@@ -3957,6 +4072,9 @@ fn apply_mutation(
                 ));
             }
             item.selected_audio_variant_id = normalized.to_owned();
+            if item.media_source.is_local() {
+                item.preferred_audio_page = local_source::track_page(normalized);
+            }
             Ok(MutationResult::changed(
                 json!({"changed": true, "found": true}),
                 true,
@@ -4522,6 +4640,9 @@ fn apply_mutation(
             }
             let mut changed = false;
             let mut update_item = |item: &mut PlaylistItem| {
+                if !item.media_source.is_bilibili() {
+                    return;
+                }
                 if source != item.resolved_url.trim() && source != item.original_url.trim() {
                     return;
                 }
@@ -4543,6 +4664,9 @@ fn apply_mutation(
                 update_item(item);
             }
             let mut update_history = |entry: &mut HistoryEntry| {
+                if !entry.source().is_bilibili() {
+                    return;
+                }
                 if source != entry.resolved_url.trim() && source != entry.original_url.trim() {
                     return;
                 }
@@ -4565,6 +4689,9 @@ fn apply_mutation(
                 update_history(entry);
             }
             for entry in &mut data.session_played {
+                if !entry.source().is_bilibili() {
+                    continue;
+                }
                 if source != entry.resolved_url.trim() && source != entry.original_url.trim() {
                     continue;
                 }
@@ -5421,13 +5548,13 @@ impl AppState {
                 let bvid = snapshot
                     .current_item
                     .as_ref()
-                    .filter(|item| item.id == play_id)
+                    .filter(|item| item.id == play_id && item.media_source.is_bilibili())
                     .map(|item| item.bvid.as_str())
                     .or_else(|| {
                         snapshot
                             .session_played
                             .iter()
-                            .find(|item| item.item_id == play_id)
+                            .find(|item| item.item_id == play_id && item.source().is_bilibili())
                             .map(|item| item.bvid.as_str())
                     });
                 let Some(bvid) = bvid.filter(|bvid| !bvid.is_empty()) else {
@@ -5533,10 +5660,11 @@ impl AppState {
             != pending.selected_video_page.is_some()
             || (!expected_audio_pages.is_empty() && item.selected_pages != expected_audio_pages);
         let identity_matches = match &item.media_source {
-            bilikara_rust::media_source::MediaSource::Bilibili => item.bvid == expected_bvid,
-            bilikara_rust::media_source::MediaSource::YouTube { video_id } => {
+            MediaSource::Bilibili => item.bvid == expected_bvid,
+            MediaSource::YouTube { video_id } => {
                 pending.catalog_item_id == format!("youtube:{video_id}")
             }
+            MediaSource::Local { .. } => false,
         };
         if !identity_matches || selected_page_mismatch || manual_selection_mismatch {
             return execute_error_response(rejected(
@@ -6160,6 +6288,7 @@ impl AppState {
                 data.active_cache_attempts.insert(
                     item_id,
                     ActiveCacheAttempt {
+                        eviction_only: false,
                         token: cache_attempt_token,
                         reservation: reservation.clone(),
                         refresh: reservation.refresh,
@@ -6258,6 +6387,7 @@ impl AppState {
                 #[cfg(feature = "native-host")]
                 {
                     self.native_session = native_session::NativeSession::default();
+                    self.local_video = None;
                 }
                 AppStateResponse::Success(Box::new(AppStateSuccess {
                     schema_version: SCHEMA_VERSION,
@@ -6803,6 +6933,15 @@ pub(crate) fn with_cache_application<T>(
 }
 
 impl AppState {
+    pub(crate) fn is_local_cache_item(&self, id: &str, incarnation: &str) -> bool {
+        self.data
+            .as_ref()
+            .and_then(|data| data.find_item(id))
+            .is_some_and(|item| {
+                item.item_incarnation_id == incarnation && item.media_source.is_local()
+            })
+    }
+
     pub(crate) fn current_cache_item_id(&self) -> Option<&str> {
         self.data
             .as_ref()?
@@ -6986,11 +7125,36 @@ pub(crate) fn begin_cache_attempt_for_runtime(
     item_id: &str,
     expected_item_incarnation_id: &str,
 ) -> Result<CacheAttemptReservation, AppStateError> {
-    match execute_app_state(AppStateRequest::BeginCacheAttempt {
+    begin_runtime_attempt(item_id, expected_item_incarnation_id, false)
+}
+
+pub(crate) fn begin_runtime_attempt(
+    item_id: &str,
+    expected_item_incarnation_id: &str,
+    eviction_only: bool,
+) -> Result<CacheAttemptReservation, AppStateError> {
+    let request = AppStateRequest::BeginCacheAttempt {
         schema_version: SCHEMA_VERSION,
         item_id: item_id.to_owned(),
         expected_item_incarnation_id: expected_item_incarnation_id.to_owned(),
-    }) {
+    };
+    let response = if eviction_only {
+        with_cache_application(|app| {
+            let response = app.execute_from(request, QueueActor::Runtime);
+            if matches!(response, AppStateResponse::Success(_))
+                && let Some(attempt) = app
+                    .data
+                    .as_mut()
+                    .and_then(|d| d.active_cache_attempts.get_mut(item_id))
+            {
+                attempt.eviction_only = true;
+            }
+            response
+        })?
+    } else {
+        execute_app_state(request)
+    };
+    match response {
         AppStateResponse::Success(success) => serde_json::from_value(success.result.clone())
             .ok()
             .filter(|reservation: &CacheAttemptReservation| {
@@ -7071,12 +7235,17 @@ pub(crate) fn with_catalog<T>(
 
 #[cfg(test)]
 mod tests {
+    mod local_records;
     use super::*;
     use std::sync::{Arc, Mutex};
     use std::thread;
 
     fn item(id: &str, bvid: &str, requester_name: &str) -> PlaylistItem {
         PlaylistItem {
+            local_size: None,
+            artist: String::new(),
+            duration_ms: None,
+            preferred_audio_page: None,
             media_source: Default::default(),
             id: id.to_owned(),
             original_url: format!("https://example.test/{id}"),
@@ -7125,6 +7294,9 @@ mod tests {
 
     fn history(key: &str, requester: &str) -> HistoryEntry {
         HistoryEntry {
+            local_size: None,
+            media_source: None,
+            artist: String::new(),
             key: key.to_owned(),
             display_title: key.to_owned(),
             original_url: format!("https://example.test/{key}"),
@@ -7142,6 +7314,8 @@ mod tests {
 
     fn played(id: &str, requester: &str) -> SessionPlayedEntry {
         SessionPlayedEntry {
+            media_source: None,
+            artist: String::new(),
             key: format!("BV-{id}:p1:a1"),
             item_id: id.to_owned(),
             display_title: id.to_owned(),

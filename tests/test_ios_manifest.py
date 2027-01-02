@@ -83,6 +83,9 @@ class IosCastPackagingTests(unittest.TestCase):
         source = b"fixture original source"
         source_sha = hashlib.sha256(source).hexdigest()
         features = ['H264_DECODER', 'MOV_DEMUXER', 'MPEGTS_MUXER', 'FLAC_DECODER',
+                    'MATROSKA_DEMUXER', 'FLV_DEMUXER', 'MP4_MUXER', 'AAC_DECODER',
+                    'H264_PARSER', 'HEVC_PARSER', 'AV1_PARSER', 'FLAC_PARSER', 'HEVC_DECODER',
+                    'MP3_DECODER', 'AC3_DECODER', 'EAC3_DECODER', 'OPUS_DECODER',
                     'H264_VIDEOTOOLBOX_ENCODER', 'MPEG2VIDEO_ENCODER']
         if not omit_encoder:
             features.append('AAC_ENCODER')

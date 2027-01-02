@@ -2,7 +2,7 @@
 // Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
 // Copied, translated or ported code keeps this notice and NOTICE.
 
-//! Only v5. Stamps and the sweep cursor are process-local. The durable
+//! Only v5 and v8. Stamps and the sweep cursor are process-local. The durable
 //! authority is still the content-addressed manifest, fully read on open.
 use super::*;
 use std::{
@@ -140,6 +140,7 @@ impl NativeHostStorage {
     }
 
     pub(super) fn check_integrity(&mut self, full: bool) -> Result<(), NativeStorageError> {
+        self.ensure_writable()?;
         if !self.stats_format || self.integrity.published.is_empty() {
             return Ok(());
         }
@@ -172,7 +173,7 @@ impl NativeHostStorage {
                 )
             };
             let mut c = Checkpoint {
-                schema_version: STATS_VERSION,
+                schema_version: self.version_for(STATS_VERSION),
                 state: self.last_state.clone().ok_or_else(missing)?,
                 records: Default::default(),
             };

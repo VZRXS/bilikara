@@ -217,6 +217,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 name = "bilikara"
 version = "0.9.0"
 dependencies = [
+ "base64 0.22.1",
  "bilikara-media-engine",
  "bilikara_runtime",
  "block2",
@@ -227,6 +228,7 @@ dependencies = [
  "gtk",
  "jni 0.21.1",
  "jni 0.22.4",
+ "libc",
  "objc2",
  "objc2-app-kit",
  "objc2-avf-audio",
@@ -281,6 +283,7 @@ dependencies = [
  "http-body-util",
  "iana-time-zone",
  "icu_normalizer",
+ "image",
  "libc",
  "md5",
  "mp4",
@@ -314,6 +317,7 @@ dependencies = [
 name = "bilikara_rust"
 version = "0.9.0"
 dependencies = [
+ "icu_normalizer",
  "regex",
  "roxmltree",
  "serde",
@@ -2375,6 +2379,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

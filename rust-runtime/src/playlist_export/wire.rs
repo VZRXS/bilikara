@@ -107,6 +107,7 @@ fn entries(items: Vec<Value>, strict_time: bool) -> Result<Vec<ExportEntry>, Exp
                 ));
             }
             Ok(ExportEntry {
+                source: None,
                 title: text(&v["title"])?,
                 display_title: text(if truthy(&v["display_title"]) {
                     &v["display_title"]

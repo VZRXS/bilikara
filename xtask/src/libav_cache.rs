@@ -169,6 +169,36 @@ pub(crate) fn cache_location(root: &Path, cache: &Path) -> Result<std::path::Pat
     Ok(cache)
 }
 
+/// Desktop enables this set by default. Mobile lists components explicitly.
+/// Verify the result, including a restored cache, not just configure arguments.
+pub(crate) fn local_video_components(components: &str) -> Result<()> {
+    for feature in [
+        "MATROSKA_DEMUXER",
+        "MOV_DEMUXER",
+        "FLV_DEMUXER",
+        "MP4_MUXER",
+        "H264_PARSER",
+        "HEVC_PARSER",
+        "AV1_PARSER",
+        "FLAC_PARSER",
+        "H264_DECODER",
+        "HEVC_DECODER",
+        "AAC_DECODER",
+        "FLAC_DECODER",
+        "MP3_DECODER",
+        "AC3_DECODER",
+        "EAC3_DECODER",
+        "OPUS_DECODER",
+        "AAC_ENCODER",
+    ] {
+        let required = format!("#define CONFIG_{feature} 1");
+        if !components.lines().any(|line| line == required) {
+            return Err(format!("Missing local video component: {feature}").into());
+        }
+    }
+    Ok(())
+}
+
 pub fn provenance(prefix: &Path) -> Result<()> {
     for name in [
         "source/ffmpeg-9.0.1.tar.xz",
@@ -191,6 +221,9 @@ pub fn provenance(prefix: &Path) -> Result<()> {
             return Err("Libav source/license/configuration provenance is incomplete".into());
         }
     }
+    local_video_components(&fs::read_to_string(
+        prefix.join("records/config_components.h"),
+    )?)?;
     let signature = fs::read_to_string(prefix.join("records/signature.log"))?;
     if !signature.contains(&format!("[GNUPG:] VALIDSIG {} ", prepare::SIGNER)) {
         return Err("Pinned libav release signer record is missing".into());
@@ -628,6 +661,22 @@ pub fn restore(
 #[cfg(test)]
 mod path_tests {
     use super::*;
+
+    #[test]
+    fn local_video_needs_the_enabled_matroska_demuxer() {
+        for invalid in [
+            "",
+            "#define CONFIG_MATROSKA_DEMUXER 0",
+            "#define CONFIG_MATROSKA_DEMUXER 10",
+        ] {
+            assert!(
+                local_video_components(invalid)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("MATROSKA_DEMUXER")
+            );
+        }
+    }
 
     fn native_inventory_round_trip() {
         let temp = tempfile::Builder::new()

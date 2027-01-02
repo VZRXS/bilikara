@@ -2,12 +2,13 @@
 // Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
 // Copied, translated or ported code keeps this notice and NOTICE.
 
-//! The copy of the older checkpoint that an upgrade to v5 leaves behind, and
-//! its end. `at_start` holds the upgrade itself.
+//! Statistics upgrades and their expiring rollback copies. The local-video
+//! upgrade shares the copy operation but owns a separate permanent inventory.
 use super::*;
 mod at_start;
 #[cfg(test)]
 mod kept_copies;
+mod local;
 #[cfg(test)]
 mod side_files;
 #[cfg(test)]
@@ -15,13 +16,12 @@ mod start_tests;
 #[cfg(test)]
 pub(crate) mod stored_format;
 
+#[cfg(feature = "native-host")]
+pub(crate) use super::upgrade_files::unfinished;
 #[cfg(test)]
 use at_start::JOURNAL;
 pub(crate) use at_start::Reason;
 
-/// Inside the data directory. The directory above it belongs to the system on
-/// a phone. It holds nothing but checkpoints: no login, settings or media.
-const COPIES: &str = "upgrade-backups";
 /// A copy still names singers that were deleted after the upgrade.
 const KEEP_SECONDS: u64 = 30 * 24 * 60 * 60;
 
@@ -29,6 +29,10 @@ const KEEP_SECONDS: u64 = 30 * 24 * 60 * 60;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Fault {
     ExitBeforeReplace,
+    PartialCopy,
+    DamagedSource {
+        manifest: bool,
+    },
     PartialRecord,
     CorruptPending,
     CorruptBackup,
@@ -56,6 +60,10 @@ struct Injected {
     stop: Option<usize>,
     fail: Option<(usize, io::ErrorKind)>,
     steps: Vec<String>,
+    #[cfg(windows)]
+    lock_after_backup: bool,
+    #[cfg(windows)]
+    manifest_lock: Option<fs::File>,
 }
 #[cfg(test)]
 thread_local! {
@@ -98,6 +106,52 @@ pub(super) struct Backup {
     created: bool,
 }
 
+fn invalid_copy() -> NativeStorageError {
+    NativeStorageError::new(
+        "native_storage_invalid",
+        "Cannot validate pre-upgrade data; originals preserved",
+    )
+}
+
+/// Only byte copying, validation, and the space budget are shared. In
+/// particular this type has no access to an inventory, journal or expiry.
+struct CopySource<'a> {
+    checkpoint: &'a Checkpoint,
+    bytes: &'a [u8],
+    available: u64,
+}
+
+impl CopySource<'_> {
+    fn verify(&self, path: &Path, digest: &str) -> Result<(), NativeStorageError> {
+        let (saved, original) =
+            NativeHostStorage::read_checkpoint(path)?.ok_or_else(invalid_copy)?;
+        if original != self.bytes
+            || saved.state != self.checkpoint.state
+            || rollback_digest(path).as_deref() != Some(digest)
+        {
+            return Err(invalid_copy());
+        }
+        Ok(())
+    }
+
+    fn check_space(&self, copy_size: u64) -> Result<(), NativeStorageError> {
+        let need = copy_size
+            .saturating_add(self.bytes.len() as u64)
+            .saturating_add(MAX_CHECKPOINT_BYTES);
+        let available = self.available;
+        if available >= need {
+            return Ok(());
+        }
+        let mut err = NativeStorageError::io("Back up storage", io::ErrorKind::StorageFull.into());
+        err.message = format!(
+            "Rollback requires {need} bytes; {available} available. Original data preserved."
+        );
+        err.details["required_bytes"] = json!(need);
+        err.details["available_bytes"] = json!(available);
+        Err(err)
+    }
+}
+
 impl NativeHostStorage {
     pub(super) fn backup_before_upgrade(
         &self,
@@ -105,7 +159,7 @@ impl NativeHostStorage {
         bytes: &[u8],
     ) -> Result<Backup, NativeStorageError> {
         let space = fs2::available_space(&self.directory)
-            .map_err(|e| NativeStorageError::io("Check rollback space", e))?;
+            .map_err(|e| NativeStorageError::space_query("Check rollback space", e))?;
         self.backup_with_space(checkpoint, bytes, space)
     }
 
@@ -115,52 +169,27 @@ impl NativeHostStorage {
         bytes: &[u8],
         available: u64,
     ) -> Result<Backup, NativeStorageError> {
-        let invalid = || {
-            NativeStorageError::new(
-                "native_storage_invalid",
-                "Cannot validate pre-upgrade data; originals preserved",
-            )
+        if !matches!(checkpoint.schema_version, 1..=4 | 6 | 7) {
+            return Err(invalid_copy());
+        }
+        crate::app_state::validate_upgrade(&checkpoint.state).map_err(|_| invalid_copy())?;
+        let source = CopySource {
+            checkpoint,
+            bytes,
+            available,
         };
-        crate::app_state::validate_upgrade(&checkpoint.state).map_err(|_| invalid())?;
         let parent = &self.copies();
         let stem = format!(
             "pre-stats-v{}-{:x}-",
             checkpoint.schema_version,
             Sha256::digest(bytes)
         );
-        let files = archive_files(checkpoint);
-        let fingerprint =
-            |to: Option<&Path>| tree::archive(&self.directory, to, &files).map_err(|_| invalid());
-        let verify = |path: &Path, digest: &str| -> Result<(), NativeStorageError> {
-            let (saved, original) = Self::read_checkpoint(path)?.ok_or_else(invalid)?;
-            if original != bytes
-                || saved.state != checkpoint.state
-                || rollback_digest(path).as_deref() != Some(digest)
-            {
-                return Err(invalid());
-            }
-            Ok(())
-        };
-        let reserve = (bytes.len() as u64).saturating_add(MAX_CHECKPOINT_BYTES);
-        let check_space = |need: u64| -> Result<(), NativeStorageError> {
-            if available >= need {
-                return Ok(());
-            }
-            let mut err =
-                NativeStorageError::io("Back up storage", io::ErrorKind::StorageFull.into());
-            err.message = format!(
-                "Rollback requires {need} bytes; {available} available. Original data preserved."
-            );
-            err.details["required_bytes"] = json!(need);
-            err.details["available_bytes"] = json!(available);
-            Err(err)
-        };
-        let copies = self.published_copies().map_err(|_| invalid())?;
+        let copies = self.published_copies().map_err(|_| invalid_copy())?;
         let next = copies
             .last()
             .map_or(0, |v| v.sequence)
             .checked_add(1)
-            .ok_or_else(invalid)?;
+            .ok_or_else(invalid_copy)?;
         let mark = |name: &str, stamp: &str| {
             retention::publish(
                 &parent.join(format!(".{name}.owner")),
@@ -170,10 +199,10 @@ impl NativeHostStorage {
         };
         for copy in copies.iter().rev() {
             let path = &copy.path;
-            let name = path.file_name().ok_or_else(invalid)?.to_string_lossy();
+            let name = path.file_name().ok_or_else(invalid_copy)?.to_string_lossy();
             if let Some(rest) = name.strip_prefix(&stem) {
-                check_space(reserve)?;
-                if !copy.matches_metadata() || verify(path, &rest[..64]).is_err() {
+                source.check_space(0)?;
+                if !copy.matches_metadata() || source.verify(path, &rest[..64]).is_err() {
                     self.note_changed_copy();
                     continue;
                 }
@@ -184,8 +213,26 @@ impl NativeHostStorage {
                 });
             }
         }
+        self.stage_copy(&source, &stem, mark)
+    }
+
+    fn stage_copy(
+        &self,
+        source: &CopySource<'_>,
+        stem: &str,
+        mark: impl Fn(&str, &str) -> Result<(), NativeStorageError>,
+    ) -> Result<Backup, NativeStorageError> {
+        let parent = &self.copies();
+        let files = archive_files(source.checkpoint);
+        let fingerprint = |to: Option<&Path>| {
+            tree::archive(&self.directory, to, &files).map_err(|e| {
+                let mut error = invalid_copy();
+                error.space_failure = e.space_failure;
+                error
+            })
+        };
         let (digest, size) = fingerprint(None)?;
-        check_space(size.saturating_add(reserve))?;
+        source.check_space(size)?;
         if matches!(fs::symlink_metadata(parent), Err(e) if e.kind() == io::ErrorKind::NotFound) {
             tree::create_private(parent)
                 .map_err(|e| NativeStorageError::io("Create copy directory", e))?;
@@ -202,7 +249,7 @@ impl NativeHostStorage {
                 match fs::symlink_metadata(p) {
                     Ok(_) => Ok(false),
                     Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
-                    Err(_) => Err(invalid()),
+                    Err(_) => Err(invalid_copy()),
                 }
             };
             if vacant(&parent.join(format!(".{name}.owner")))?
@@ -212,7 +259,7 @@ impl NativeHostStorage {
             {
                 break (backup, stage);
             }
-            let nonce = crate::app_state::user_sync::id().ok_or_else(invalid)?;
+            let nonce = crate::app_state::user_sync::id().ok_or_else(invalid_copy)?;
             name = format!("{stem}{id}-{}", nonce.replace('-', ""));
         };
         mark(&name, "staging")?;
@@ -220,26 +267,53 @@ impl NativeHostStorage {
         self.crash_point("copy_marked")?;
         tree::create_private(&stage)
             .map_err(|e| NativeStorageError::io("Create rollback copy", e))?;
+        #[cfg(test)]
+        {
+            self.crash_point("copy_started")?;
+            if self.fault == Some(Fault::PartialCopy) {
+                let bytes = source.bytes;
+                fs::write(stage.join(CHECKPOINT_FILE), &bytes[..bytes.len() / 2]).unwrap();
+                return Err(NativeStorageError::io(
+                    "Copy checkpoint",
+                    io::ErrorKind::StorageFull.into(),
+                ));
+            }
+        }
         if fingerprint(Some(&stage))?.0 != digest {
-            return Err(invalid());
+            return Err(invalid_copy());
         }
         #[cfg(test)]
         self.crash_point("copy_staged")?;
-        let stamp = tree::rollback_stamp(&stage).map_err(|_| invalid())?;
-        verify(&stage, &id)?;
+        let stamp = tree::rollback_stamp(&stage).map_err(|_| invalid_copy())?;
+        source.verify(&stage, &id)?;
         if fingerprint(None)?.0 != digest {
-            return Err(invalid());
+            return Err(invalid_copy());
         }
         mark(&name, &stamp)?;
         #[cfg(test)]
         self.crash_point("copy_verified")?;
         fs::rename(&stage, &backup)
             .map_err(|e| NativeStorageError::io("Publish rollback copy", e))?;
-        sync_directory(parent)?;
+        if let Err(error) = self.sync_copy(parent) {
+            // This attempt has not returned a durable copy to its caller.
+            // Keep the ownership marker for interrupted-stage cleanup. If
+            // even the rename back fails, a retry must verify the full copy.
+            if matches!(fs::symlink_metadata(&stage), Err(e) if e.kind() == io::ErrorKind::NotFound)
+            {
+                let _ = fs::rename(&backup, &stage);
+            }
+            return Err(error);
+        }
         Ok(Backup {
             name,
             created: true,
         })
+    }
+
+    fn sync_copy(&self, parent: &Path) -> Result<(), NativeStorageError> {
+        #[cfg(test)]
+        self.crash_point("copy_renamed")?;
+        sync_directory(parent)
     }
 }
 
@@ -262,6 +336,7 @@ fn archive_files(checkpoint: &Checkpoint) -> BTreeSet<PathBuf> {
 // The name, a sequence number, the state of the tree and since when the
 // library has been in use beside it (Unix seconds, 0 before that).
 const MARKER: &str = "stats-upgrade-3";
+const MARKER_LIMIT: u64 = 320;
 
 #[derive(Debug)]
 struct OwnedCopy {
@@ -284,27 +359,6 @@ impl OwnedCopy {
         let marker = parent.join(format!(".{name}.owner"));
         read_marker(&marker).is_ok_and(|s| s == self.text(&self.stamp, self.since))
             && retention::publish(&marker, self.text(stamp, since).as_bytes()).is_ok()
-    }
-
-    fn clean_interrupted(&self) -> io::Result<()> {
-        // A marker can already contain the final stamp when the writer dies
-        // just before rename. Only a confirmed missing destination permits
-        // cleanup. Keep the marker until its staging tree is gone.
-        match fs::symlink_metadata(&self.path) {
-            Ok(_) => return Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-            Err(e) => return Err(e),
-        }
-        let parent = self.path.parent().expect("owned copy");
-        let name = self.path.file_name().unwrap().to_string_lossy();
-        let stage = parent.join(format!(".{name}.staging"));
-        match fs::symlink_metadata(&stage) {
-            Ok(meta) if meta.is_dir() => remove_tree(&stage)?,
-            Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-            Err(e) => return Err(e),
-        }
-        fs::remove_file(parent.join(format!(".{name}.owner")))
     }
 
     fn matches_metadata(&self) -> bool {
@@ -335,19 +389,38 @@ impl OwnedCopy {
     }
 }
 
+/// Call only for a marker validated by its own inventory. A marker can
+/// contain the final stamp before rename. Keep it until staging is gone.
+fn clean_interrupted(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    let parent = path.parent().expect("owned copy");
+    let name = path.file_name().unwrap().to_string_lossy();
+    let stage = parent.join(format!(".{name}.staging"));
+    match fs::symlink_metadata(&stage) {
+        Ok(meta) if meta.is_dir() => {
+            let data = parent.parent().expect("copies of a library");
+            if !originals::disposable(data, &stage) {
+                return Err(io::ErrorKind::ResourceBusy.into());
+            }
+            remove_tree(&stage)?;
+        }
+        Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    fs::remove_file(parent.join(format!(".{name}.owner")))
+}
+
 fn rollback_digest(path: &Path) -> Option<String> {
     // Exclude media that an older Host downloaded there from the hash, but refuse a copy that gained
     // a cache since the metadata check, even if it is empty.
     let (digest, _) = tree::snapshot(path, None, true).ok()?;
     matches!(fs::symlink_metadata(path.join("cache")), Err(e) if e.kind() == io::ErrorKind::NotFound)
         .then(|| format!("{:x}", Sha256::digest(digest)))
-}
-
-/// True while the journal of an upgrade is there. Such a directory holds a
-/// library even if its checkpoint is missing, and the next start repairs it.
-#[cfg(feature = "native-host")]
-pub(crate) fn unfinished(directory: &Path) -> bool {
-    fs::symlink_metadata(directory.join(at_start::JOURNAL)).is_ok()
 }
 
 /// For a staging directory of this Host. A copy has the permissions of its
@@ -398,7 +471,8 @@ fn verified_copy(copy: &OwnedCopy) -> bool {
 // Host. A similarly named manual directory has no matching ownership record.
 fn read_marker(path: &Path) -> io::Result<String> {
     regular_sidecar(path)?;
-    String::from_utf8(read_limited(path, 320)?).map_err(|_| io::ErrorKind::InvalidData.into())
+    String::from_utf8(read_limited(path, MARKER_LIMIT)?)
+        .map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
 #[cfg(test)]
@@ -428,7 +502,7 @@ fn scan_markers(parent: &Path, invalid: impl Fn()) -> io::Result<Vec<OwnedCopy>>
                 .is_some_and(|s| s.len() != 32 || !s.bytes().all(|c| c.is_ascii_hexdigit()))
             || fields[0] != "pre"
             || fields[1] != "stats"
-            || !matches!(fields[2], "v1" | "v2" | "v3" | "v4")
+            || !matches!(fields[2], "v1" | "v2" | "v3" | "v4" | "v6" | "v7")
             || !fields[3..5]
                 .iter()
                 .all(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
@@ -496,7 +570,7 @@ impl NativeHostStorage {
         let done = self.scan_copies().is_ok_and(|copies| {
             copies
                 .iter()
-                .filter(|copy| copy.clean_interrupted().is_err())
+                .filter(|copy| clean_interrupted(&copy.path).is_err())
                 .count()
                 == 0
         });
@@ -538,6 +612,12 @@ impl NativeHostStorage {
         let path = &copy.path;
         let name = path.file_name().unwrap().to_string_lossy();
         let stage = parent.join(format!(".{name}.staging"));
+        // Callers have made or verified this copy. An unreadable private
+        // table does not extend the life of its records.
+        if originals::original_at(&self.directory, path) == Some(true) {
+            self.integrity.cleanup_deferred.set(true);
+            return;
+        }
         if !matches!(fs::symlink_metadata(&stage),Err(e) if e.kind()==io::ErrorKind::NotFound)
             || fs::rename(path, &stage).is_err()
             || sync_directory(parent).is_err()
@@ -608,6 +688,17 @@ impl NativeHostStorage {
             let mut v = v.borrow_mut();
             let step = v.steps.len();
             v.steps.push(point.into());
+            #[cfg(windows)]
+            if v.lock_after_backup && point == "local_copy_checked" {
+                use std::os::windows::fs::OpenOptionsExt;
+                v.manifest_lock = Some(
+                    fs::OpenOptions::new()
+                        .read(true)
+                        .share_mode(0)
+                        .open(self.directory.join(CHECKPOINT_FILE))
+                        .unwrap(),
+                );
+            }
             let fail = v.fail.filter(|(at, _)| *at == step).map(|(_, kind)| kind);
             (v.stop == Some(step), fail)
         });
@@ -859,7 +950,7 @@ fn stats_v2_legacy_defaults_and_unknown_or_incomplete_records() {
         assert!(!dir.manifest().records.contains_key("stats_v2"));
         assert_eq!(dir.manifest().records.len(), (version + 4) as usize);
         let mut c = dir.manifest();
-        for unsupported in [0, 6] {
+        for unsupported in [0, 9] {
             c.schema_version = unsupported;
             let bytes = serde_json::to_vec(&c).unwrap();
             fs::write(dir.dir().join(CHECKPOINT_FILE), &bytes).unwrap();

@@ -59,8 +59,10 @@ fn counts(machine: &diagnostics::MachineCheck) -> bool {
 
 async fn check(context: Arc<HostContext>, cancel: &CancellationToken) -> Result<(), &'static str> {
     let session = Arc::new(
-        CastSession::new(&context.cache_root, media::MAX_BYTES)
-            .map_err(|_| "cast_prepare_failed")?,
+        CastSession::new_checked(&context.cache_root, media::MAX_BYTES, false, |p| {
+            context.cleanup.permits(p)
+        })
+        .map_err(|_| "cast_prepare_failed")?,
     );
     let sample = self_test::samples::prepare(context, session.clone(), None, cancel)
         .await

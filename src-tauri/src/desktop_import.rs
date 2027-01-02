@@ -19,6 +19,10 @@ use tauri_plugin_dialog::{
     DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
 };
 
+// Desktop Linux launches the Host separately and does not link its crate.
+#[path = "../../rust-runtime/src/native_host_storage/upgrade_files.rs"]
+mod upgrade_files;
+
 const LIMIT: u64 = 1024 * 1024;
 const DEADLINE: Duration = Duration::from_secs(120);
 
@@ -58,8 +62,28 @@ struct Completion {
 
 const FEEDBACK_URL: &str = "https://github.com/VZRXS/bilikara/issues";
 
+// These native entry points can run before a WebView or a language preference
+// exists. Only translate the exact private reason at the point of display.
+pub(crate) fn display_reason(error: &str) -> &str {
+    match error {
+        "possible_original" => concat!(
+            "这个文件夹里可能有你的视频。为避免误删，操作已停止。请先把视频移出这个文件夹，或到设置里重新设置本地视频。\n\n",
+            "This folder may contain your videos. To avoid deleting them, bilikara stopped this operation. Move the videos out of this folder or reset Local videos in Settings before trying again.\n\n",
+            "このフォルダーにご自分の動画が含まれている可能性があります。誤って削除しないよう、処理を中止しました。動画を別の場所に移すか、設定でローカル動画を再設定してから、もう一度お試しください。"
+        ),
+        _ => error,
+    }
+}
+
 fn failure_message(error: &str) -> String {
+    if error == "possible_original" {
+        return display_reason(error).into();
+    }
     format!("{error}\n\n请在 GitHub 项目反馈或联系开发者：\n{FEEDBACK_URL}")
+}
+
+fn protected(error: &str) -> bool {
+    matches!(error, "overlap" | "possible_original" | "read_failed")
 }
 
 fn execute(program: &Path, arguments: &[OsString], deadline: Duration) -> Result<Vec<u8>, String> {
@@ -111,6 +135,13 @@ fn execute(program: &Path, arguments: &[OsString], deadline: Duration) -> Result
                 if !status.success() {
                     let diagnostic = String::from_utf8(outputs[1].take().unwrap())
                         .map_err(|_| "导入错误信息不是有效 UTF-8。")?;
+                    if let Some(code) = diagnostic
+                        .trim()
+                        .strip_prefix("Native desktop startup failed: ")
+                        && protected(code)
+                    {
+                        return Err(code.to_owned());
+                    }
                     return Err(format!(
                         "导入未完成，旧数据和备份已保留。\n{}",
                         diagnostic.trim()
@@ -213,14 +244,20 @@ fn start_without_import_deadline(
     }
     let report = match completion_with_deadline(backend, &args, destination, deadline) {
         Ok(report) => report,
-        Err(error) if failed_source.is_some() => {
+        Err(error) if failed_source.is_some() && !protected(&error) => {
             // Fresh publication precedes raw-source isolation. Its process can
             // time out while preserving a large cache, after committing valid
             // native records. Reap it, then validate/finish normal startup
             // without retrying the source move or bypassing native protection.
             args.truncate(args.len() - 2);
             let mut report = completion_with_deadline(backend, &args, destination, deadline)
-                .map_err(|validation| format!("{error}\n\n无法安全准备正常启动：{validation}"))?;
+                .map_err(|validation| {
+                    if protected(&validation) {
+                        validation
+                    } else {
+                        format!("{error}\n\n无法安全准备正常启动：{validation}")
+                    }
+                })?;
             report.cleanup_warning = Some(format!(
                 "旧数据隔离未完全确认，请保留原件及已生成的备份。\n{error}"
             ));
@@ -564,10 +601,10 @@ fn needs_startup_inspection(
     };
     let data = base.join("data");
     let previous = base.join("native");
-    // The Host repairs a library whose upgrade was cut off, also one whose
-    // checkpoint is missing. Nothing may be converted or created over it.
-    let unfinished = std::fs::symlink_metadata(data.join("host-state.upgrade")).is_ok();
-    let data = if !unfinished && !data.join("host-state.json").exists() && previous.exists() {
+    // Only the Host can recover a journal or diagnose a lost checkpoint.
+    let mut needs_host = upgrade_files::unfinished(&data);
+    let data = if !needs_host && !data.join("host-state.json").exists() && previous.exists() {
+        needs_host = upgrade_files::unfinished(&previous);
         previous
     } else {
         data
@@ -578,8 +615,7 @@ fn needs_startup_inspection(
     if std::fs::symlink_metadata(base.join(pending)).is_ok() {
         return Ok(true);
     }
-    let unfinished = std::fs::symlink_metadata(data.join("host-state.upgrade")).is_ok();
-    Ok(!unfinished && !has_native_envelope(&data.join("host-state.json")))
+    Ok(!needs_host && !has_native_envelope(&data.join("host-state.json")))
 }
 
 pub(crate) fn gate_startup(
@@ -609,7 +645,7 @@ pub(crate) fn gate_startup(
             }
             Ok(_) => app.exit(0),
             Err(error) => {
-                information(&app, error);
+                information(&app, display_reason(&error));
                 app.exit(1);
             }
         }
@@ -620,6 +656,7 @@ fn workflow(app: &tauri::AppHandle, first_start: bool) -> Result<bool, String> {
     let backend = crate::backend_process::import_tool_backend()?;
     let mut confirmed_source = None;
     match workflow_inner(app, &backend, first_start, &mut confirmed_source) {
+        Err(error) if protected(&error) => Err(error),
         Err(error) if first_start => {
             // Unrecognized/corrupt current records are not a failed legacy
             // conversion. Preserve them, without initializing empty defaults.
@@ -636,7 +673,11 @@ fn workflow(app: &tauri::AppHandle, first_start: bool) -> Result<bool, String> {
             // native corruption and conflicting recovery remain protected.
             let fresh = start_without_import(&backend, None, confirmed_source.as_deref()).map_err(
                 |fresh_error| {
-                    failure_message(&format!("{error}\n\n无法安全准备正常启动：{fresh_error}"))
+                    if protected(&fresh_error) {
+                        fresh_error
+                    } else {
+                        failure_message(&format!("{error}\n\n无法安全准备正常启动：{fresh_error}"))
+                    }
                 },
             )?;
             let backup = preserved_data(&fresh);
@@ -789,6 +830,9 @@ fn workflow_inner(
 
 fn validate_destination(report: &Inspection) -> Result<(), String> {
     if let Some(error) = &report.destination_error {
+        if protected(error) {
+            return Err(error.clone());
+        }
         return Err(format!("{}\n{error}", report.destination.display()));
     }
     if !["missing", "empty", "legacy", "native"].contains(&report.destination_status.as_str()) {
@@ -829,6 +873,28 @@ pub(crate) fn run(mut context: tauri::Context<tauri::Wry>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn import_and_first_start_explain_possible_original_before_the_webview() {
+        let message = failure_message("possible_original");
+        assert_eq!(display_reason("possible_original"), message);
+        for phrase in [
+            "为避免误删",
+            "重新设置本地视频",
+            "Move the videos",
+            "reset Local videos",
+            "誤って削除",
+            "ローカル動画を再設定",
+        ] {
+            assert!(message.contains(phrase));
+        }
+        assert!(!message.contains("possible_original"));
+        assert_eq!(display_reason("ordinary error"), "ordinary error");
+        assert_eq!(
+            failure_message("ordinary error"),
+            format!("ordinary error\n\n请在 GitHub 项目反馈或联系开发者：\n{FEEDBACK_URL}")
+        );
+    }
+
     #[test]
     fn completion_cancel_and_window_close_never_open_cleanup_folders() {
         for result in [
@@ -1123,6 +1189,43 @@ mod tests {
         }
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn lost_checkpoints_with_upgrade_files_stay_on_the_host_recovery_path() {
+        let root = std::env::temp_dir().join(format!(
+            "bilikara-lost-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let runtime = root.join("runtime");
+        let inspect =
+            || needs_startup_inspection(&root.join("host.exe"), "windows", |_| None).unwrap();
+        std::fs::create_dir_all(runtime.join("native")).unwrap();
+        for folder in ["data", "native"] {
+            let backups = runtime.join(folder).join("upgrade-backups");
+            std::fs::create_dir_all(backups.join("manual")).unwrap();
+            assert!(inspect());
+            for prefix in ["pre-local-v5", "pre-stats-v6"] {
+                let name = format!("{prefix}-{}-{}", "a".repeat(64), "b".repeat(64));
+                let stage = backups.join(format!(".{name}.staging"));
+                std::fs::create_dir(&stage).unwrap();
+                assert!(!inspect());
+                let pending = runtime.join(format!(".{folder}.bilikara-import.json"));
+                std::fs::write(&pending, b"pending").unwrap();
+                assert!(inspect());
+                std::fs::remove_file(pending).unwrap();
+                std::fs::rename(stage, backups.join(&name)).unwrap();
+                assert!(!inspect());
+                std::fs::remove_dir(backups.join(name)).unwrap();
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn checkpoint_routing_uses_json_envelope_and_errors_precede_empty_candidates() {
         let root = std::env::temp_dir().join(format!(
@@ -1247,6 +1350,18 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+        // Protected failures must survive the process boundary without
+        // becoming ordinary isolation failures that retry a fresh import.
+        for code in ["overlap", "possible_original", "read_failed"] {
+            let rejected = start_without_import_deadline(
+                &binary,
+                Some(&directory),
+                Some(&directory.join(code)),
+                Duration::from_secs(10),
+            );
+            assert_eq!(rejected.err().as_deref(), Some(code));
+            assert!(!directory.join("fresh-attempts.txt").exists());
+        }
         let fresh = start_without_import_deadline(
             &binary,
             Some(&directory),

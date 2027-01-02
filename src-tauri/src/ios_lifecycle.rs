@@ -10,11 +10,19 @@
 use bilikara_runtime::native_host::lifecycle::{Lifecycle, Phase};
 use block2::RcBlock;
 use objc2_foundation::{MainThreadMarker, NSNotification, NSNotificationCenter, NSString};
-use objc2_ui_kit::{UIApplication, UIBackgroundTaskIdentifier, UIBackgroundTaskInvalid};
+use objc2_ui_kit::{
+    UIApplication, UIApplicationState, UIBackgroundTaskIdentifier, UIBackgroundTaskInvalid,
+};
 use std::{cell::Cell, ptr::NonNull};
 
 thread_local! {
     static EXTRA_TIME: Cell<Option<UIBackgroundTaskIdentifier>> = const { Cell::new(None) };
+}
+
+pub(crate) fn starts_in_background() -> bool {
+    MainThreadMarker::new().is_none_or(|mtm| {
+        UIApplication::sharedApplication(mtm).applicationState() == UIApplicationState::Background
+    })
 }
 
 pub(crate) fn install(host: Lifecycle) {
@@ -54,6 +62,9 @@ fn entered(host: &Lifecycle, phase: Phase) {
     let mut seconds = None;
     match phase {
         Phase::Background => {
+            // Notify the split queue and retire browsing before asking for
+            // extra time. Prepared songs keep their existing audio handoff.
+            crate::ios_local_video::background(true);
             give_back(&app);
             let late = host.clone();
             let over = RcBlock::new(move || {
@@ -71,7 +82,14 @@ fn entered(host: &Lifecycle, phase: Phase) {
                 seconds = Some(app.backgroundTimeRemaining());
             }
         }
-        Phase::Foreground => give_back(&app),
+        Phase::Foreground => {
+            give_back(&app);
+            crate::ios_local_video::background(false);
+        }
+        Phase::Active => {
+            crate::ios_local_video::background(false);
+            crate::ios_local_video::reconcile_picker();
+        }
         Phase::Inactive => {
             crate::ios_platform::dim_screen(None);
         }

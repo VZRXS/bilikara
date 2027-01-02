@@ -875,7 +875,7 @@ pub(crate) fn start(
         reply_data(host, &document, id, None);
         return;
     };
-    if busy() || crate::ios_export::busy() {
+    if busy() || crate::ios_export::busy() || crate::ios_local_video::busy() {
         reply_data(host, &document, id, None);
         return;
     }
@@ -894,6 +894,8 @@ pub(crate) fn start(
             scene_observer: None,
         })
     });
+    // Keep the Host and its suspension lease. Only original-file reads stop.
+    crate::ios_local_video::remote(true);
     let worker_document = document.clone();
     let worker = std::thread::Builder::new()
         .name("bilikara-ios-remote-check".into())
@@ -1205,6 +1207,7 @@ fn finish(document: &str, id: u32, result: Option<serde_json::Value>) {
     let Some(session) = session else {
         return;
     };
+    crate::ios_local_video::remote(false);
     crate::ios_platform::keep_awake(true);
     let Some(host) = session.host.load() else {
         notify_closed_waiter();

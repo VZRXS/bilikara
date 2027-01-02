@@ -188,6 +188,11 @@ runs:
         npm run test:ios-build
         npm run test:ios-signing
 
+    - name: Exercise the Files adapter on an iOS simulator
+      if: inputs.platform == 'iOS'
+      shell: bash
+      run: bash tests/ios_local_video_simulator/run.sh
+
     - name: Log Rust test cache
       if: always()
       env:

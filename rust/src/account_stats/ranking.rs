@@ -255,7 +255,12 @@ fn tag_metrics<'a>(songs: &Counts<'a>, catalog: Option<&Catalog<'a>>, stats: &mu
     let mut totals = Counts::new();
     let mut by_tag = BTreeMap::<_, Counts>::new();
     let mut covered = 0;
+    let mut eligible = 0;
     for (&song, &hits) in songs {
+        if crate::media_source::is_local_key(song) {
+            continue;
+        }
+        eligible += hits.n;
         let Some(tags) = catalog.get(song) else {
             continue;
         };
@@ -271,7 +276,7 @@ fn tag_metrics<'a>(songs: &Counts<'a>, catalog: Option<&Catalog<'a>>, stats: &mu
             covered += hits.n;
         }
     }
-    stats.tag_coverage = covered as f64 / stats.plays.max(1) as f64;
+    stats.tag_coverage = covered as f64 / eligible.max(1) as f64;
     if stats.tag_coverage < 0.5 {
         stats.tag_unavailable = Some(TagUnavailable::LowCoverage);
         return;

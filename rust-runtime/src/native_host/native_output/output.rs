@@ -45,6 +45,22 @@ pub(super) fn signature(
     ])
     .to_string())
 }
+/// A prepared local video whose picture this pipeline cannot pass on. Another
+/// preparation gives the same picture, so nobody is told to cache it again.
+pub(super) fn beyond_pipeline(
+    app: &crate::app_state::AppState,
+    item: &crate::app_state::PlaylistItem,
+) -> bool {
+    app.local_artifact(item)
+        .is_some_and(|group| !group.cast_eligible)
+}
+pub(super) fn local_format() -> ApiError {
+    failure(
+        409,
+        "output_local_format",
+        "本机检测放不了这首本地视频，请用普通播放",
+    )
+}
 fn path(root: &Path, route: &str) -> Result<PathBuf, ApiError> {
     let relative = route
         .strip_prefix("/media/")
@@ -97,8 +113,27 @@ fn prepare(
             .as_ref()
             .filter(|i| i.cache_status == "ready")
             .ok_or_else(|| failure(409, "output_media", "请先缓存当前歌曲"))?;
+        if beyond_pipeline(app, item) {
+            return Err(local_format());
+        }
         let video = item.video_media_url.clone();
-        let variants = item.audio_variants.iter().collect::<Vec<_>>();
+        // A local video can hold more tracks than the pipeline takes. It gets
+        // the selected one and a partner; another choice starts it again.
+        let offered = item.media_source.is_local().then(|| {
+            super::super::cast_session::l1_track_ids(
+                &item.audio_variants,
+                &item.selected_audio_variant_id,
+            )
+        });
+        let variants = item
+            .audio_variants
+            .iter()
+            .filter(|v| {
+                offered
+                    .as_ref()
+                    .is_none_or(|ids| ids.iter().any(|id| v["id"] == id.as_str()))
+            })
+            .collect::<Vec<_>>();
         if variants.is_empty() || variants.len() > 2 {
             return Err(failure(409, "output_media", "L1 需要一至两条已缓存音轨"));
         }
@@ -291,6 +326,7 @@ pub(super) fn start_managed(
         running
             .duration_us
             .store(prepared.duration_us, Ordering::Release);
+        let _ = running.tracks.set(prepared.tracks.clone());
         with_app(|app| {
             if app.native().local_output.generation != generation
                 || managed.is_some_and(|(_, v)| !app.native().local_output.controller.managed(v))
@@ -315,6 +351,7 @@ pub(super) fn start_managed(
         context
             .spawn("native-ts-pipeline", move || {
                 let _readers = prepared._readers;
+                let mut heard = 0;
                 // SAFETY: same trusted artifact as preflight, loaded on its owning thread.
                 let result =
                     unsafe { LibavMetadataProbe::load(&prepared.companion) }.and_then(|probe| {
@@ -349,13 +386,14 @@ pub(super) fn start_managed(
                                         }
                                         let mode = app.native().local_output.output.mode;
                                         let facts = app.native_output_audio_facts()?;
-                                        let track = prepared
+                                        // Another track of a local video is not open here:
+                                        // the controller starts again with it in a moment.
+                                        heard = prepared
                                             .tracks
                                             .iter()
                                             .position(|t| t == &facts.track)
-                                            .ok_or_else(|| {
-                                                failure(409, "output_media", "所选音轨未缓存")
-                                            })?;
+                                            .unwrap_or(heard);
+                                        let track = heard;
                                         Ok(crate::experimental_libav::live_audio::Control {
                                             offset_ms: facts.settings.av_offset_ms,
                                             key_shift: facts.settings.key_shift,
@@ -566,6 +604,22 @@ fn monitor_preview(
         }
         thread::sleep(Duration::from_millis(100));
     }
+}
+
+#[cfg(test)]
+pub(super) fn test_prepare(context: &HostContext) -> Result<Vec<String>, ApiError> {
+    let trace = super::trace::OutputTrace::new();
+    prepare(context, Some(0.0), &trace).map(|prepared| prepared.tracks)
+}
+#[cfg(test)]
+pub(super) fn test_running(app: &mut crate::app_state::AppState, tracks: &[&str]) {
+    let trace = super::trace::OutputTrace::new();
+    let running = stream::Running::new(1, trace).unwrap();
+    running
+        .tracks
+        .set(tracks.iter().map(|id| (*id).to_owned()).collect())
+        .unwrap();
+    app.native().local_output.output.begin(1, running);
 }
 
 #[cfg(test)]

@@ -292,10 +292,25 @@ impl Room {
                     && !p.item_id.is_empty()
                     && p.end_offset_min.is_none_or(|n| (-840..=840).contains(&n))
                     && p.owner.as_deref().is_none_or(decimal)
+                    && (!p.key.starts_with("local:")
+                        || (bilikara_rust::media_source::is_local_key(&p.key)
+                            && p.owner.is_none()
+                            && p.bvid.is_empty()
+                            && p.page == 1
+                            && p.cover_url.is_empty()
+                            && p.owner_name.is_empty()
+                            && super::local_source::valid_title(&p.title)))
             })
     }
 }
 impl Store {
+    pub(crate) fn contains_local_records(&self) -> bool {
+        std::iter::once(&self.room)
+            .chain(self.archives.values())
+            .chain(&self.backup)
+            .any(|room| room.rows.values().any(|p| p.key.starts_with("local:")))
+    }
+
     pub(crate) fn valid(&self) -> bool {
         self.format == 1
             && self.idle.last_event.as_deref().is_none_or(uuid4)
@@ -621,7 +636,7 @@ impl Store {
         let member = member.filter(|m| !m.is_empty() && !self.room.unbound.contains(&item.id));
         let owner = member
             .and(sync.active.as_ref())
-            .filter(|_| sync.records_locally())
+            .filter(|_| !item.media_source.is_local() && sync.records_locally())
             .cloned();
         let room = Arc::make_mut(&mut self.room);
         room.open = Some(event_id.clone());
@@ -660,8 +675,19 @@ impl Store {
         };
         let room = Arc::make_mut(&mut self.room);
         if let Some(p) = room.rows.get_mut(&id)
-            && let Some(item) =
-                item.filter(|i| i.id == p.item_id && i.bvid == p.bvid && i.page == p.page)
+            && let Some(item) = item.filter(|i| {
+                i.id == p.item_id
+                    && i.bvid == p.bvid
+                    && i.page == p.page
+                    && match &i.media_source {
+                        MediaSource::Local { .. } => {
+                            i.media_source.local_key().as_ref() == Some(&p.key)
+                        }
+                        MediaSource::YouTube { .. } | MediaSource::Bilibili => {
+                            !p.key.starts_with("local:")
+                        }
+                    }
+            })
         {
             p.incarnation = item.item_incarnation_id.clone();
             p.playback_generation = generation;
@@ -732,7 +758,9 @@ impl Store {
             self.error = Some(Problem::ClockReversed);
             return;
         }
-        let Some((uid, member)) = owner.filter(|_| p.qualified && song(&p.bvid, p.page)) else {
+        let Some((uid, member)) = owner
+            .filter(|_| item.media_source.is_bilibili() && p.qualified && song(&p.bvid, p.page))
+        else {
             return;
         };
         let mut event = Event {

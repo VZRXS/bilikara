@@ -8,6 +8,7 @@ rust-version = "1.85"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 regex = "1"
 roxmltree = "0.20"
 serde = { version = "1", features = ["derive"] }

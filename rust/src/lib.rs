@@ -23,6 +23,9 @@ mod filename;
 mod internet_remote_protocol;
 mod ktv_protocol;
 pub use ktv_protocol::KtvRequestV1;
+pub mod local_cache;
+pub mod local_library;
+pub mod local_video;
 mod media_download_candidate_planning;
 mod media_page_selection;
 pub mod output_audio;
@@ -60,7 +63,7 @@ pub use av_delay::{
 };
 pub use cache_planning::{
     CacheItem, CachePlan, CachePlanError, CachePlanRequest, CurrentDownload,
-    place_current_download, plan_cache_window,
+    place_current_download, plan_cache_window, plan_mixed_cache_window,
 };
 pub use download_candidate_planning::{
     PlannedUpdateCandidate, UpdateCandidateInput, UpdateCandidateRoute, UpdateCandidateSource,

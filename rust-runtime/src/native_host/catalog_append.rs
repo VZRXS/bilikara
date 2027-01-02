@@ -116,7 +116,12 @@ fn request(
     item: &PlaylistItem,
     permit: Arc<AtomicBool>,
 ) -> Option<CloudflareServiceRequest> {
-    if !permit.load(Ordering::Acquire) || !item.media_source.is_bilibili() {
+    use bilikara_rust::media_source::MediaSource;
+    match item.media_source {
+        MediaSource::Bilibili => {}
+        MediaSource::YouTube { .. } | MediaSource::Local { .. } => return None,
+    }
+    if !permit.load(Ordering::Acquire) {
         return None;
     }
     let config = completion_for(directory, permit);
@@ -259,6 +264,15 @@ mod tests {
         }))
         .unwrap();
         let directory = std::env::temp_dir().join("bilikara-no-contributor-config");
+        let mut local = crate::app_state::local_source::fixture::item(
+            crate::app_state::local_source::fixture::FILE,
+        );
+        local.bvid.clone_from(&item.bvid);
+        local.owner_name = "PRIVATE-EMBEDDED-TAG".into();
+        local.original_url = "PRIVATE-ROOT/PRIVATE-SUB/PRIVATE-FILENAME".into();
+        // Not even with the uploads switched on.
+        let permit = Arc::new(AtomicBool::new(true));
+        assert!(request(&directory, &local, permit).is_none());
         let mut youtube = item.clone();
         youtube.media_source = bilikara_rust::media_source::MediaSource::YouTube {
             video_id: "YE7VzlLtp-4".into(),
@@ -276,6 +290,7 @@ mod tests {
         assert_eq!(entries[0]["mid"], "123");
         assert_eq!(entries[0]["bvid"], item.bvid);
         assert!(!entries[0].to_string().contains("private"));
+        assert!(!json!(entries).to_string().contains("PRIVATE-"));
         assert_eq!(entries[0].as_object().unwrap().len(), 7);
     }
 }

@@ -19,6 +19,8 @@ mod desktop_import;
 #[cfg(desktop)]
 mod desktop_storage;
 #[cfg(desktop)]
+mod local_video;
+#[cfg(desktop)]
 mod native_media;
 #[cfg(desktop)]
 mod performance_environment;
@@ -52,6 +54,8 @@ mod android_exit;
 #[cfg(target_os = "android")]
 mod android_local;
 #[cfg(target_os = "android")]
+mod android_local_video;
+#[cfg(target_os = "android")]
 mod android_media;
 #[cfg(target_os = "android")]
 mod android_samples;
@@ -84,6 +88,8 @@ mod ios_fullscreen;
 mod ios_http;
 #[cfg(target_os = "ios")]
 mod ios_lifecycle;
+#[cfg(target_os = "ios")]
+mod ios_local_video;
 #[cfg(target_os = "ios")]
 mod ios_platform;
 #[cfg(target_os = "ios")]

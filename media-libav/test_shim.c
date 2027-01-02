@@ -1252,6 +1252,290 @@ BM_EXPORT uint32_t bm_test_l2_gpu_v1(uint32_t fault, uint32_t after) {
     return test_l2_seen.gpu_opened;
 }
 
+static void local_thumbnail_budget_tests(void) {
+    LvMiddle mid = {0};
+    AVCodecContext decoder = {0};
+    lv_frame_budget(&decoder, &mid);
+    assert(decoder.max_pixels == (BM_MOBILE_HOST ? 4096 * 2160 : 8192 * 4320));
+    assert(decoder.get_buffer2 == lv_frame_buffer && decoder.thread_count == 1);
+    assert(lv_frame_fits(4096, 2160, AV_PIX_FMT_YUV420P10LE, 4, 1));
+    assert(lv_frame_fits(2160, 4096, AV_PIX_FMT_YUV420P, 4, 1));
+    assert(!lv_frame_fits(4098, 2160, AV_PIX_FMT_YUV420P, 1, 1));
+    assert(!lv_frame_fits(2162, 4096, AV_PIX_FMT_YUV420P, 1, 1));
+    assert(!lv_frame_fits(4096, 2160, AV_PIX_FMT_YUV420P10LE, 16, 1));
+    assert(lv_frame_fits(8192, 4320, AV_PIX_FMT_YUV420P, 4, 0));
+    assert(!lv_frame_fits(8192, 4320, AV_PIX_FMT_YUV420P, 16, 0));
+    assert(!lv_frame_fits(8194, 64, AV_PIX_FMT_YUV420P, 1, 0));
+    assert(!lv_frame_fits(4320, 8192, AV_PIX_FMT_YUV420P10LE, INT_MAX, 0));
+    AVFrame frame = { .width = 8192, .height = 4320, .format = AV_PIX_FMT_YUV420P };
+    decoder.refs = 16;
+    assert(decoder.get_buffer2(&decoder, &frame, 0) < 0 && mid.over_budget);
+
+    /* A seek can land on a key picture hidden by the presentation edit. */
+    uint8_t y[4] = {64, 64, 64, 64}, uv = 128, rgb[12] = {0};
+    AVFrame key = { .width = 2, .height = 2, .format = AV_PIX_FMT_YUV420P,
+                    .flags = AV_FRAME_FLAG_KEY, .data = {y, &uv, &uv}, .linesize = {2, 1, 1} };
+    AVCodecParameters par = {0};
+    AVStream st = { .time_base = {1, 1000}, .codecpar = &par };
+    LvMiddle edit = { .best = &key, .start = 50, .pts = 49,
+                      .key = { .rgb = rgb, .capacity = sizeof(rgb) } };
+    lv_remember_key(&edit, &st, 90);
+    assert(!edit.key.end_us && !rgb[0]);
+    edit.pts = 50;
+    lv_remember_key(&edit, &st, 90);
+    assert(edit.key.pts_us == 50000 && edit.key.end_us == 90000 && rgb[0]);
+}
+
+static void local_hvcc_tests(void) {
+    assert(lv_hev1_open_status(0) == BM_OK);
+    assert(lv_hev1_open_status(-1) == BM_INVALID_MEDIA);
+    assert(lv_hev1_open_status(AVERROR_PATCHWELCOME) == BM_INVALID_MEDIA);
+    assert(lv_hev1_open_status(AVERROR(ENOMEM)) == BM_BACKEND_FAILURE);
+    assert(lv_hev1_open_status(AVERROR(EIO)) == BM_IO);
+    assert(error_status(AVERROR(EPERM)) == BM_IO);
+    assert(error_status(AVERROR_PATCHWELCOME) == BM_BACKEND_FAILURE);
+    uint8_t source[23 + 4 * 7] = {1}, sorted[sizeof(source)];
+    const unsigned types[] = {39, 32, 33, 34};
+    source[22] = 4;
+    for (int i = 0; i < 4; ++i) {
+        uint8_t *a = source + 23 + i * 7;
+        a[0] = types[i] | (i ? 0x80 : 0);
+        a[2] = 1; a[4] = 2;
+        a[5] = types[i] << 1; a[6] = 1;
+    }
+    memcpy(sorted, source, 23);
+    memcpy(sorted + 23, source + 30, 21);
+    memcpy(sorted + 44, source + 23, 7);
+    int complete;
+    assert(lv_hvcc(source, sizeof(source), sorted, &complete) && complete);
+    sorted[23] ^= 0x80;
+    assert(lv_hvcc(source, sizeof(source), sorted, &complete));
+    sorted[50] ^= 1;
+    assert(!lv_hvcc(source, sizeof(source), sorted, &complete)); /* SEI payload */
+    memcpy(sorted + 44, sorted + 23, 7);
+    assert(!lv_hvcc(source, sizeof(source), sorted, &complete)); /* duplicate output */
+    assert(!lv_hvcc(sorted, sizeof(sorted), NULL, &complete));   /* duplicate input */
+    source[22] = 3;
+    assert(!lv_hvcc(source, sizeof(source), NULL, &complete));   /* trailing bytes */
+    source[22] = 0;
+    assert(lv_hvcc(source, 23, NULL, &complete) && !complete);
+    assert(!lv_hvcc(source, 24, NULL, &complete));
+    source[22] = 1;
+    source[25] = 0;
+    assert(!lv_hvcc(source, 26, NULL, &complete)); /* empty array */
+
+    uint8_t sample[] = {0, 0, 0, 3, 64, 1, 0x80};
+    AVPacket p = { .data = sample, .size = sizeof(sample) };
+    LvNal nal = {0};
+    for (int width = 1; width <= 4; ++width) {
+        int pos = 4 - width;
+        assert(lv_hevc_nal(&p, width, &pos, &nal) == (width != 3));
+        if (width != 3) assert(pos == p.size && nal.size == 3 && nal.data == sample + 4);
+    }
+    for (int end = 0; end < (int)sizeof(sample); ++end) {
+        int pos = 0;
+        p.size = end;
+        assert(!lv_hevc_nal(&p, 4, &pos, &nal));
+    }
+    p.size = sizeof(sample);
+    int pos = 0;
+    sample[4] |= 0x80;
+    assert(!lv_hevc_nal(&p, 4, &pos, &nal));
+    sample[4] = 64; sample[5] = 0;
+    pos = 0;
+    assert(!lv_hevc_nal(&p, 4, &pos, &nal));
+    sample[5] = 1;
+    pos = 0;
+    memset(sample, 0xff, 4);
+    assert(!lv_hevc_nal(&p, 4, &pos, &nal));
+
+    uint8_t pps[] = {68, 1, 0, 0};
+    for (int code = 1, width = 1; code <= 65; ++code) {
+        if (code == 1 << width) ++width;
+        AV_WB16(pps + 2, code << (17 - 2 * width));
+        assert(lv_hev1_pps_id((LvNal){pps, 4}) == (code <= 64 ? code - 1 : -1));
+        assert(lv_hev1_pps_id((LvNal){pps, 3}) == (code < 16 ? code - 1 : -1));
+    }
+    pps[2] = pps[3] = 0;
+    assert(lv_hev1_pps_id((LvNal){pps, 4}) == -1);
+    assert(lv_hev1_pps_id((LvNal){pps, 2}) == -1);
+
+    uint8_t empty[23] = {1};
+    AVCodecParameters original = { .codec_id = AV_CODEC_ID_HEVC,
+                                   .extradata = empty, .extradata_size = sizeof(empty) };
+    LvHev1 h = { .config = source, .size = sizeof(source) };
+    LvMux mux = { .original = &original, .hev1 = &h };
+    source[22] = 4;
+    source[25] = 1;
+    memcpy(sorted, source, sizeof(source));
+    AVCodecParameters staged = original;
+    staged.extradata = sorted;
+    staged.extradata_size = sizeof(sorted);
+    staged.codec_tag = MKTAG('h','v','c','1');
+    assert(lv_staged_config_valid(&mux, &staged));
+    sorted[50] ^= 1;
+    assert(!lv_staged_config_valid(&mux, &staged));
+    sorted[50] ^= 1;
+    staged.codec_tag = MKTAG('h','e','v','1');
+    assert(!lv_staged_config_valid(&mux, &staged));
+
+    /* Missing key flag must fail before starting the configuration scan. */
+    int stop = 1;
+    BmVideoInput req = { .cancelled = cancelled, .opaque = &stop };
+    mux.write.request = &req;
+    assert(lv_hev1_config(&mux, &p, 4) == BM_INVALID_MEDIA);
+    p.flags = AV_PKT_FLAG_KEY;
+    assert(lv_hev1_config(&mux, &p, 4) == BM_CANCELLED);
+    stop = 0;
+    mux.received = 1;
+    uint8_t header_only[] = {3, 70, 1, 0x80, 2, 2, 1, 3, 76, 1, 0x80};
+    p.data = header_only;
+    p.size = sizeof(header_only);
+    assert(lv_hev1_packet(&mux, &p) == BM_INVALID_MEDIA);
+    header_only[8] = 2; /* The last NAL now has a slice payload. */
+    assert(lv_hev1_packet(&mux, &p) == BM_OK);
+}
+
+static void local_picture_packet_tests(void) {
+    /* Presentations earlier than the first must fail in both paths, even
+     * if the next layer would otherwise accept a new decode timestamp. */
+    AVStream st = { .time_base = {1, 1000} };
+    uint8_t byte = 1;
+    AVPacket packet = { .data = &byte, .size = 1, .pts = 99, .dts = 80, .duration = 40 };
+    LvMux reorder = { .received = 2, .step = 40, .first_pts = 100 };
+    assert(lv_mkv_decode_time(&reorder, &packet) == BM_UNSUPPORTED_LAYOUT);
+    packet.pts = 100;
+    assert(lv_mkv_decode_time(&reorder, &packet) == BM_OK);
+
+    int stop = 1;
+    BmVideoInput input = { .cancelled = cancelled, .opaque = &stop };
+    BmVideoOutput target = { .action = 1 };
+    BmVideoSummary summary = {0};
+    AVCodecParameters par = { .codec_id = AV_CODEC_ID_H264 };
+    st.codecpar = &par;
+    LvMux mux = { .received = 1, .step = 40, .first_pts = 100, .last_dts = AV_NOPTS_VALUE,
+                  .input = &st, .output = &st, .target = &target, .summary = &summary };
+    mux.write.request = &input;
+    packet.pts = 99;
+    packet.dts = 80;
+    assert(lv_accept(&mux, &packet) == BM_UNSUPPORTED_LAYOUT);
+    packet.pts = 101;
+    assert(lv_accept(&mux, &packet) == BM_CANCELLED); /* reached the write boundary */
+
+    /* The key check precedes committing a start time. The deliberately
+     * nonzero timestamp keeps the positive control out of av_write_frame. */
+    stop = 0;
+    packet.pts = packet.dts = 1;
+    assert(lv_mux_packet(&mux, &packet, st.time_base) == BM_UNSUPPORTED_LAYOUT);
+    assert(summary.start_us == 0);
+    packet.flags = AV_PKT_FLAG_KEY;
+    assert(lv_mux_packet(&mux, &packet, st.time_base) == BM_UNSUPPORTED_LAYOUT);
+    assert(summary.start_us == 1000);
+}
+
+static void local_aac_repair_tests(void) {
+    uint8_t asc[] = {0x11, 0x90}, trim[10] = {0};
+    AVCodecParameters par = {
+        .codec_type = AVMEDIA_TYPE_AUDIO, .codec_id = AV_CODEC_ID_AAC, .profile = AV_PROFILE_AAC_LOW,
+        .sample_rate = 48000, .frame_size = 1024, .ch_layout = AV_CHANNEL_LAYOUT_STEREO,
+        .extradata = asc, .extradata_size = sizeof(asc)
+    };
+    AVPacketSideData sd = { .type = AV_PKT_DATA_SKIP_SAMPLES, .data = trim, .size = sizeof(trim) };
+    AVStream st = { .time_base = {1, 48000} };
+    BmVideoOutput target = { .action = 2 };
+    LvMux m = { .input = &st, .original = &par, .target = &target, .received = 3 };
+    AVPacket p = { .pts = 2048, .dts = 2048, .duration = 1024 };
+    m.audio.received = 2048;
+    assert(lv_audio_error(&m, &p, AVERROR_INVALIDDATA, 2048) == BM_VIDEO_RETRY_AAC);
+    assert(lv_audio_error(&m, &p, AVERROR_PATCHWELCOME, 2048) == BM_VIDEO_RETRY_AAC);
+    assert(lv_audio_error(&m, &p, AVERROR(EINVAL), 2048) == BM_VIDEO_RETRY_AAC);
+    assert(lv_audio_error(&m, &p, AVERROR_EXIT, 2048) == BM_BACKEND_FAILURE);
+    assert(lv_audio_error(&m, &p, AVERROR(EIO), 2048) == BM_IO);
+    assert(lv_audio_error(&m, &p, AVERROR(ENOMEM), 2048) == BM_BACKEND_FAILURE);
+    par.codec_id = AV_CODEC_ID_FLAC;
+    assert(lv_audio_error(&m, &p, AVERROR_PATCHWELCOME, 2048) == BM_BACKEND_FAILURE);
+    par.codec_id = AV_CODEC_ID_AAC;
+    assert(lv_audio_error(&m, NULL, AVERROR_INVALIDDATA, 2048) == BM_INVALID_MEDIA);
+    assert(lv_audio_error(&m, &p, AVERROR_INVALIDDATA, 1024) == BM_INVALID_MEDIA);
+    target.start.skip_samples = 1024;
+    m.audio.received = 1024;
+    assert(lv_audio_error(&m, &p, AVERROR_INVALIDDATA, 1024) == BM_INVALID_MEDIA);
+    target.start.skip_samples = 0;
+    m.audio.received = 2048;
+    m.received = 4;
+    assert(lv_audio_error(&m, &p, AVERROR_INVALIDDATA, 2048) == BM_INVALID_MEDIA);
+    m.received = 3;
+    p.pts = p.dts = 2049;
+    assert(lv_audio_error(&m, &p, AVERROR_INVALIDDATA, 2048) == BM_INVALID_MEDIA);
+    p.pts = p.dts = 2048;
+    /* Exercise the real decoder, including its private ADTS parse error. */
+    int stop = 0;
+    BmVideoInput input = { .cancelled = cancelled, .opaque = &stop };
+    m.write.request = &input;
+    assert(lv_decoder_open(&m, NULL) == BM_OK);
+    uint8_t erased[4 + AV_INPUT_BUFFER_PADDING_SIZE] = {0xff, 0xff, 0xff, 0xff};
+    p.data = erased;
+    p.size = 4;
+    assert(lv_decode_audio(&m, &p) == BM_VIDEO_RETRY_AAC);
+    m.audio.short_repair = 1;
+    assert(lv_decode_audio(&m, &p) == BM_INVALID_MEDIA);
+    m.audio.short_repair = 0;
+    lv_audio_close(&m.audio);
+    asc[1] |= 4; /* 960 samples */
+    assert(lv_audio_error(&m, &p, AVERROR_INVALIDDATA, 2048) == BM_INVALID_MEDIA);
+    asc[1] = 0x90;
+    p.flags = AV_PKT_FLAG_CORRUPT;
+    assert(lv_audio_error(&m, &p, AVERROR_INVALIDDATA, 2048) == BM_INVALID_MEDIA);
+    p.flags = 0;
+    p.duration = 0;
+    assert(lv_audio_error(&m, &p, AVERROR_INVALIDDATA, 2048) == BM_INVALID_MEDIA);
+    p.duration = 512;
+    p.side_data_elems = 1;
+    p.side_data = &sd;
+    AV_WL32(trim + 4, 512);
+    assert(lv_audio_error(&m, &p, AVERROR_INVALIDDATA, 2048) == BM_VIDEO_RETRY_AAC);
+    AV_WL32(trim + 4, 511);
+    assert(lv_audio_error(&m, &p, AVERROR_INVALIDDATA, 2048) == BM_INVALID_MEDIA);
+
+    AVCodecParameters changed = par;
+    st.codecpar = &changed;
+    target.action = 3;
+    m.audio.repaired = 1;
+    assert(lv_input_config_valid(&m));
+    changed.extradata_size--;
+    assert(!lv_input_config_valid(&m));
+    m.audio.repaired = 0;
+    assert(lv_input_config_valid(&m));
+}
+
+static void local_audio_layout_tests(void) {
+    AVChannelLayout unknown = { .order = AV_CHANNEL_ORDER_UNSPEC, .nb_channels = 6 };
+    AVChannelLayout resolved = {0}, standard = {0};
+    av_channel_layout_default(&standard, 6);
+    assert(lv_layout(&unknown, &resolved));
+    assert(av_channel_layout_compare(&standard, &resolved) == 0);
+    AVChannelLayout side = AV_CHANNEL_LAYOUT_5POINT1;
+    assert(lv_layout(&side, &resolved));
+    assert(av_channel_layout_compare(&side, &resolved) == 0);
+    unknown.nb_channels = 63;
+    assert(!lv_layout(&unknown, &resolved));
+    AVCodecParameters audio = { .codec_id = AV_CODEC_ID_AAC, .sample_rate = 48000,
+                                .ch_layout = unknown };
+    LvMux mux = { .original = &audio };
+    assert(lv_audio_open(&mux) == BM_UNSUPPORTED_LAYOUT);
+    float left[] = { 1.5f, -0.75f }, right[] = { 0.75f, 0.0f };
+    uint8_t *planes[] = { (uint8_t *)left, (uint8_t *)right };
+    AVFrame out = { .extended_data = planes };
+    assert(lv_stereo_peak(&out, 2));
+    assert(fabs(left[0] - LV_HEADROOM) < 1e-6 && right[0] == left[0] * 0.5f);
+    assert(left[1] == -right[0] && right[1] == 0.0f);
+    left[0] = 0.5f; right[0] = -2.0f;
+    assert(lv_stereo_peak(&out, 2));
+    assert(right[0] < -0.90f && right[0] > -1.0f && left[0] == -right[0] / 4);
+    left[1] = NAN;
+    assert(!lv_stereo_peak(&out, 2));
+}
+
 int main(void) {
     BmEarInfo ear_info;
     assert(bm_ear_info_v1(sizeof(ear_info),&ear_info)==BM_OK);
@@ -1351,6 +1635,11 @@ int main(void) {
     assert(output.denied_open);
     avformat_free_context(context);
     live_parameter_set_tests();
+    local_aac_repair_tests();
+    local_audio_layout_tests();
+    local_hvcc_tests();
+    local_picture_packet_tests();
+    local_thumbnail_budget_tests();
     l1_history_tests();
     l2_layout_tests();
     l2_encoder_tests();

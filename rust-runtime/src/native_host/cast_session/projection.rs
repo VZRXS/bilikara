@@ -44,6 +44,7 @@ pub(super) fn public_error(code: &str) -> &str {
         | "cast_live_rejected"
         | "cast_live_unsupported"
         | "cast_retry_live"
+        | "cast_local_only"
         | "cast_media_unsupported_codec" => code,
         "cast_purek_qr_invalid" | "cast_purek_address_not_allowed" => "purek_qr_invalid",
         "cast_purek_authorization_rejected" | "cast_purek_authorization_required" => {
@@ -196,7 +197,7 @@ impl State {
         }
         let mut projection = json!({"schema_version":1,
             "target":if self.owns_playback {"cast"} else {"local"},
-            "requested_target":if self.output_enabled || self.self_test_owns_output() {"cast"} else {"local"},
+            "requested_target":if self.output_enabled || self.self_test_owns_output() || (self.connected && self.aside.is_some()) {"cast"} else {"local"},
             "status":status,"available":super::media::output_available(),
             "authorized":self.connected,"can_manage":host,"experimental":true,"qualified":false,
             "busy":self.phase != Phase::WaitingNetwork && (self.reconnect.is_some() || self.room_busy || self.pending.is_some() || self.control_busy || self.self_test_owns_output()),
@@ -537,7 +538,7 @@ pub(crate) fn output_command(
             }
             app.native().cast.offset_mode = mode;
             app.native().revision += 1;
-            app.native_snapshot(host)
+            app.native_snapshot_for_client(host, identity)
         });
     }
     with_app(|app| app.native_authorize(identity, true))?;

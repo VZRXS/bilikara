@@ -29,6 +29,7 @@ mod handoff;
 mod l1;
 mod machine;
 mod media;
+pub(super) use media::l1_track_ids;
 mod network_retry;
 pub(crate) mod overlay;
 pub(super) mod pipeline;
@@ -231,6 +232,9 @@ pub(crate) struct State {
     pub(super) network_retry: network_retry::Slot,
     // Local output failures do not revoke the receiver connection or room lease.
     pub output_failure: Option<(String, &'static str)>,
+    /// The output is off because of this song (its incarnation), which only
+    /// the Host can play. It goes on by itself with the next one it can take.
+    pub(super) aside: Option<String>,
     /// Nonterminal track-switch result for the current output.
     pub track_error: Option<&'static str>,
     pub(super) switching_track: bool,
@@ -954,6 +958,7 @@ impl State {
         self.room_error = None;
         self.room_failure = None;
         self.output_failure = None;
+        self.aside = None;
         self.track_error = None;
         self.switching_track = false;
         self.capability_probe_running = false;
@@ -1148,6 +1153,47 @@ impl State {
             // deadline or permit for a future recovery.
             wait.wake.notify_one();
         }
+    }
+
+    /// The next song may go to a receiver: one that plays, one that stands
+    /// aside for a song of the Host, or one that is just being tried again.
+    /// Whoever waits for a network can wait long, and prepares nothing.
+    pub(crate) fn needs_next_song(&self) -> bool {
+        self.connected && (self.output_enabled || self.aside.is_some())
+            || self.reconnect.as_ref().is_some_and(|r| r.wait.is_none())
+    }
+
+    /// The states between two outputs, for tests of the local preparation.
+    #[cfg(test)]
+    pub(crate) fn test_between_outputs(&mut self, state: &str) {
+        let now = std::time::Instant::now();
+        self.connected = state == "aside";
+        self.output_enabled = false;
+        self.aside = (state == "aside").then(|| "test".into());
+        self.reconnect = matches!(state, "retrying" | "waiting").then(|| Reconnect {
+            id: 1,
+            cause: "cast_receiver_unreachable".into(),
+            failure_context: self.failure_context(now),
+            generation: self.playback_generation,
+            room_generation: self.room_generation,
+            device: "tv".into(),
+            position: 0.0,
+            local_progress: None,
+            handback_position_observed: false,
+            was_paused: false,
+            replay: Replay::None,
+            attempt: 1,
+            stopped: false,
+            alive: false,
+            deadline: now + WAIT_NETWORK_LIMIT,
+            wait: (state == "waiting").then(|| WaitNetwork {
+                wake: Arc::default(),
+                attempts: 0,
+                last_attempt: now,
+                network_generation: 0,
+                route_lan_available: None,
+            }),
+        });
     }
 
     pub(crate) fn recovery(&self) -> Option<Value> {
@@ -1697,6 +1743,11 @@ pub(super) fn route(
                         "cast_renderer_unavailable",
                         "No connected receiver",
                     ));
+                }
+                if s.aside.take().is_some() && !enabled {
+                    // It stood aside for one song; now it stays off.
+                    s.output_failure = None;
+                    s.error_code = None;
                 }
                 if s.output_enabled != enabled {
                     if enabled && s.output_failure.take().is_some() {
@@ -2318,6 +2369,15 @@ pub(crate) fn recovery_action(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(super) fn test_pin_group(
+    item: &crate::app_state::PlaylistItem,
+    l1: bool,
+) -> Result<(), ApiError> {
+    let mut leases = media::Leases::default();
+    with_app(|app| leases.pin(app, item, l1))
+}
 
 fn ensure_worker(
     app: &mut crate::app_state::AppState,

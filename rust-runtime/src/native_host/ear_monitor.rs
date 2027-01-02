@@ -390,21 +390,37 @@ fn candidates(
         .chain(input.next_item.into_iter().map(|item| (item, "next")))
         .collect())
 }
-// Immutable native facts take precedence over the pre-inspection FLAC hint.
-fn needs_transcode(
+/// What is known before a track was inspected. Every track of a local video
+/// ends in `.m4a`, also a lossless one: its preparation recorded the codec.
+fn flac_hint(
     app: &AppState,
-    artifact: &str,
+    item: &crate::app_state::PlaylistItem,
     variant: &serde_json::Map<String, Value>,
 ) -> bool {
-    let key = transcode::Key::new(artifact, variant["id"].as_str().unwrap_or(""));
-    app.native_ear_transcode().facts(&key).map_or_else(
+    app.local_artifact(item).map_or_else(
         || {
             variant["audio_url"]
                 .as_str()
                 .is_some_and(|url| url.ends_with(".flac"))
         },
-        policy::needs_transcode,
+        |group| {
+            group
+                .audio
+                .iter()
+                .any(|track| variant["page"] == track.page && track.codec == "flac")
+        },
     )
+}
+// Immutable native facts take precedence over the pre-inspection FLAC hint.
+fn needs_transcode(
+    app: &AppState,
+    item: &crate::app_state::PlaylistItem,
+    variant: &serde_json::Map<String, Value>,
+) -> bool {
+    let key = transcode::Key::new(&item.artifact_set_id, variant["id"].as_str().unwrap_or(""));
+    app.native_ear_transcode()
+        .facts(&key)
+        .map_or_else(|| flac_hint(app, item, variant), policy::needs_transcode)
 }
 fn tracks(app: &AppState, query: &str) -> Result<Value, ApiError> {
     let mut requested = None;
@@ -423,6 +439,7 @@ fn tracks(app: &AppState, query: &str) -> Result<Value, ApiError> {
         }
     }
     let items = candidates(app)?;
+    let include_local = app.record_scope(false).includes_local();
     if requested
         .as_ref()
         .is_some_and(|id| !items.iter().any(|(item, _)| &item.id == id))
@@ -435,10 +452,17 @@ fn tracks(app: &AppState, query: &str) -> Result<Value, ApiError> {
             let tracks = item.audio_variants.iter().filter_map(|variant| {
                 let id = variant["id"].as_str()?;
                 if !identifier(id) || !identifier(&item.id) || !identifier(&item.artifact_set_id) { return None; }
-                let required = needs_transcode(app, &item.artifact_set_id, variant);
-                let flac = variant["audio_url"].as_str().is_some_and(|url| url.ends_with(".flac"));
-                let mut track = json!({"id":id,"label":variant["label"],"page":variant["page"],
-                    "mime":if flac {"audio/flac"} else {"audio/mp4"},"codec":if flac {json!("flac")} else {Value::Null},
+                let required = needs_transcode(app, &item, variant);
+                let flac = flac_hint(app, &item, variant);
+                // The container, which is MP4 for every track of a local video.
+                let raw_flac = variant["audio_url"].as_str().is_some_and(|url| url.ends_with(".flac"));
+                let label = if !include_local && item.media_source.is_local() {
+                    json!(variant["page"].to_string())
+                } else {
+                    variant["label"].clone()
+                };
+                let mut track = json!({"id":id,"label":label,"page":variant["page"],
+                    "mime":if raw_flac {"audio/flac"} else {"audio/mp4"},"codec":if flac {json!("flac")} else {Value::Null},
                     "delivery":"original","state":"ready","source_codec":if flac {json!("flac")} else {Value::Null},"source_rate":Value::Null,
                     "url":format!("/api/ear-monitor/audio/{}/{}/{}?v={}",item.id,item.artifact_set_id,id,policy::PARAMETERS_VERSION)});
                 app.native_ear_transcode().project(&transcode::Key::new(&item.artifact_set_id, id), &mut track);
@@ -486,7 +510,7 @@ fn select(app: &AppState, path: &str) -> Result<(String, String), ApiError> {
         .iter()
         .find(|variant| variant["id"] == pieces[3])
         .ok_or_else(|| ApiError::new(404, "not_current", "音轨不存在"))?;
-    if pieces[0] == "original" && !needs_transcode(app, &item.artifact_set_id, variant) {
+    if pieces[0] == "original" && !needs_transcode(app, &item, variant) {
         return Err(ApiError::new(
             404,
             "not_transcoded_track",
@@ -745,6 +769,12 @@ pub(super) async fn route(
         );
     }
     Ok(Response::from_parts(parts, body))
+}
+
+/// The one track of `item` as a phone sees it before anything was inspected.
+#[cfg(test)]
+pub(super) fn test_track(app: &AppState, item: &str) -> Value {
+    tracks(app, &format!("item_id={item}")).unwrap()["items"][0]["tracks"][0].clone()
 }
 
 #[cfg(test)]
@@ -1077,6 +1107,7 @@ mod tests {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             local_media: std::sync::Mutex::default(),
             desktop_installation: None,
+            cleanup: Default::default(),
             workers: Default::default(),
         })
     }
@@ -1086,6 +1117,60 @@ mod tests {
             request = request.header("range", range);
         }
         request.body(Body::empty()).unwrap()
+    }
+
+    #[test]
+    fn local_track_names_follow_lan_access_without_revoking_ear_audio() {
+        use crate::app_state::local_source::fixture as local;
+        let mut app = AppState::default();
+        let item = local::item(local::FILE);
+        app.native_execute(AppStateRequest::Initialize {
+            schema_version: 1,
+            state: Box::new(
+                serde_json::from_value(json!({
+                    "session_started_at":1,"session_played_file":"played.json","updated_at":2,"current_item":item
+                }))
+                .unwrap(),
+            ),
+        })
+        .unwrap();
+        let current = app.native_core_snapshot().unwrap().current_item.unwrap();
+        let group = app
+            .reserve_runtime_attempt(&item.id, &current.item_incarnation_id)
+            .unwrap();
+        app.native_execute(AppStateRequest::ApplyCacheEvent {
+            schema_version: 1,
+            item_id: item.id,
+            cache_attempt_token: group.cache_attempt_token,
+            event: local::ready(&group, &[1, 3]),
+            now: 3.,
+        })
+        .unwrap();
+        let open = tracks(&app, "").unwrap();
+        assert_eq!(open["items"][0]["tracks"][1]["label"], "PRIVATE-TRACK-3");
+        app.native().desktop = true;
+        let limited = tracks(&app, "").unwrap();
+        assert!(!limited.to_string().contains("PRIVATE-"));
+        assert_eq!(limited["items"][0]["tracks"][1]["label"], "3");
+        assert_eq!(
+            limited["items"][0]["tracks"][1]["url"],
+            open["items"][0]["tracks"][1]["url"]
+        );
+        app.native_execute(AppStateRequest::SetEarMonitorEnabled {
+            schema_version: 1,
+            enabled: true,
+            now: 4.,
+        })
+        .unwrap();
+        let lan = app.native_snapshot(false).unwrap();
+        assert_eq!(
+            lan["current_item"]["artifact_set_id"],
+            limited["items"][0]["artifact_set_id"]
+        );
+        let public = app
+            .native_snapshot_for(crate::app_state::native_session::RecordScope::Public)
+            .unwrap();
+        assert!(public["current_item"].get("artifact_set_id").is_none());
     }
 
     #[test]
@@ -1769,6 +1854,7 @@ mod tests {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             local_media: std::sync::Mutex::default(),
             desktop_installation: None,
+            cleanup: Default::default(),
             workers: Default::default(),
         });
         let runtime = tokio::runtime::Builder::new_current_thread()

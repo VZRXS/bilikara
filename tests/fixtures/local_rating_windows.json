@@ -1,0 +1,62 @@
+[
+  {
+    "case": "a local play ended and the next song has not started",
+    "played": ["A", "B", "local"],
+    "projection": {"current_item": {"id": "C"}, "session_played": []},
+    "previous": null
+  },
+  {
+    "case": "a local play ended with an empty queue",
+    "played": ["A", "B", "local"],
+    "projection": {"current_item": null, "session_played": []},
+    "previous": null
+  },
+  {
+    "case": "a local song is playing after a rateable song",
+    "played": ["A", "B", "local"],
+    "projection": {
+      "current_item": {"id": "local"},
+      "session_played": [{"item_id": "B", "bvid": "BV1z84y1p7oS", "threshold_reached": true}]
+    },
+    "previous": "B"
+  },
+  {
+    "case": "two consecutive local plays",
+    "played": ["B", "local", "local-2"],
+    "projection": {"current_item": {"id": "local-2"}, "session_played": []},
+    "previous": null
+  },
+  {
+    "case": "the following network song has started",
+    "played": ["B", "local", "C"],
+    "projection": {
+      "current_item": {"id": "C"},
+      "session_played": [{"item_id": "C", "bvid": "BV1z84y1p7oS", "threshold_reached": true}]
+    },
+    "previous": null
+  },
+  {
+    "case": "the network-only window retains the last two plays",
+    "played": ["A", "B", "C"],
+    "projection": {
+      "current_item": {"id": "C"},
+      "session_played": [
+        {"item_id": "B", "bvid": "BV1z84y1p7oS", "threshold_reached": true},
+        {"item_id": "C", "bvid": "BV1z84y1p7oS", "threshold_reached": true}
+      ]
+    },
+    "previous": "B"
+  },
+  {
+    "case": "an unrated YouTube play still occupies the previous slot",
+    "played": ["A", "B", "youtube"],
+    "projection": {
+      "current_item": null,
+      "session_played": [
+        {"item_id": "B", "bvid": "BV1z84y1p7oS", "threshold_reached": true},
+        {"item_id": "youtube", "bvid": "", "threshold_reached": true}
+      ]
+    },
+    "previous": null
+  }
+]

@@ -15,15 +15,18 @@ fn missing_urls(snapshot: &AppSnapshot) -> BTreeSet<String> {
         .current_item
         .iter()
         .chain(&snapshot.playlist)
+        .filter(|i| i.media_source.is_bilibili())
         .map(|i| (&i.owner_name, &i.resolved_url, &i.original_url));
     let history = snapshot
         .history
         .iter()
         .chain(&snapshot.session_history)
+        .filter(|i| i.source().is_bilibili())
         .map(|i| (&i.owner_name, &i.resolved_url, &i.original_url));
     let played = snapshot
         .session_played
         .iter()
+        .filter(|i| i.source().is_bilibili())
         .map(|i| (&i.owner_name, &i.resolved_url, &i.original_url));
     items
         .chain(history)
@@ -190,6 +193,7 @@ mod tests {
 
     #[test]
     fn startup_work_deduplicates_missing_owners_across_all_projections() {
+        use crate::app_state::local_source::fixture as local;
         let mut app = crate::app_state::AppState::default();
         let item = json!({"id":"song","original_url":"https://www.bilibili.com/video/BV1z84y1p7oS","resolved_url":"https://www.bilibili.com/video/BV1z84y1p7oS?p=1","bvid":"BV1z84y1p7oS","aid":1,"cid":2,"title":"Song","part_title":"Song","display_title":"Song","cover_url":"","embed_url":""});
         let seed = serde_json::from_value(json!({"current_item":item,"playlist":[],"session_started_at":1,"session_played_file":"played.json","updated_at":1})).unwrap();
@@ -197,8 +201,22 @@ mod tests {
             schema_version: 1,
             state: Box::new(seed),
         });
-        let urls = missing_urls(&app.native_core_snapshot().unwrap());
+        let mut snapshot = app.native_core_snapshot().unwrap();
+        let urls = missing_urls(&snapshot);
         assert_eq!(urls.len(), 1);
+        // Even a stale network URL cannot turn a local projection into a lookup.
+        let marker = "https://www.bilibili.com/video/BV1234567890?PRIVATE-LOOKUP";
+        let mut local_item = local::item(local::FILE);
+        local_item.original_url = marker.into();
+        snapshot.playlist.push(local_item);
+        let mut history = local::history(local::FILE);
+        history.resolved_url = marker.into();
+        snapshot.history.push(history.clone());
+        snapshot.session_history.push(history);
+        let mut played = local::play(local::FILE, "local-play", 1.0);
+        played.original_url = marker.into();
+        snapshot.session_played.push(played);
+        assert_eq!(missing_urls(&snapshot), urls);
         app.native_execute(AppStateRequest::UpdateOwnerInfo {
             schema_version: 1,
             source_url: urls.first().unwrap().clone(),

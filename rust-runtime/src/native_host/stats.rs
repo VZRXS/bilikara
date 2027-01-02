@@ -6,6 +6,7 @@ pub(crate) mod scoped;
 #[cfg(test)]
 mod tests;
 use super::*;
+use crate::app_state::native_session::RecordScope;
 use crate::{app_state::play_stats, shared_catalog::gatcha};
 use chrono::{Local, TimeZone};
 use std::sync::Mutex;
@@ -20,6 +21,8 @@ struct Key {
 }
 pub(super) struct Cached {
     key: Key,
+    // None preserves the same snapshot and timestamps for network-only libraries.
+    local_visibility: Option<bool>,
     created: f64,
     expires_after: f64,
     value: Value,
@@ -59,10 +62,39 @@ pub(super) fn http(context: &HostContext, id: &Identity, query: &str) -> Result<
     })? {
         return read.finish(context);
     }
-    read(context, query)
+    let scope = with_app(|app| Ok(app.record_scope(app.native_authorize(id, false)?)))?;
+    let report = device_summary(context, query, scope)?;
+    // A cache hit can also have waited behind another report. Recheck
+    // after leaving the cache lock, as for a rendered playlist export.
+    with_app(|app| publish_device(app, id, scope, report))
 }
 
-pub(super) fn read(context: &HostContext, query: &str) -> Result<Value, ApiError> {
+fn publish_device(
+    app: &crate::app_state::AppState,
+    id: &Identity,
+    scope: RecordScope,
+    (summary, has_local): (Value, bool),
+) -> Result<Value, ApiError> {
+    let current = app.record_scope(app.native_authorize(id, false)?);
+    if has_local && current != scope {
+        return Err(ApiError::new(409, "access_changed", "统计权限已变更"));
+    }
+    Ok(summary)
+}
+
+pub(super) fn read(
+    context: &HostContext,
+    query: &str,
+    scope: RecordScope,
+) -> Result<Value, ApiError> {
+    device_summary(context, query, scope).map(|(summary, _)| summary)
+}
+
+fn device_summary(
+    context: &HostContext,
+    query: &str,
+    scope: RecordScope,
+) -> Result<(Value, bool), ApiError> {
     let mut monthly = None;
     for (name, value) in url::form_urlencoded::parse(query.as_bytes()) {
         if name != "range" || monthly.is_some() {
@@ -97,13 +129,18 @@ pub(super) fn read(context: &HostContext, query: &str) -> Result<Value, ApiError
                 (name.to_owned(), v)
             }),
         };
-        let hit = slot
-            .as_ref()
-            .is_some_and(|v| v.key == key && now >= v.created && now <= v.expires_after);
-        Ok((key, (!hit).then(|| app.stats_events())))
+        let hit = slot.as_ref().is_some_and(|v| {
+            v.key == key
+                && v.local_visibility
+                    .is_none_or(|visible| visible == scope.includes_local())
+                && now >= v.created
+                && now <= v.expires_after
+        });
+        Ok((key, (!hit).then(|| app.stats_events_for(scope))))
     })?;
-    let Some(mut events) = events else {
-        return Ok(slot.as_ref().unwrap().value.clone());
+    let Some((mut events, has_local)) = events else {
+        let hit = slot.as_ref().unwrap();
+        return Ok((hit.value.clone(), hit.local_visibility.is_some()));
     };
     for e in &mut events {
         e.singer_key = play_stats::singer_key(&e.singer_name);
@@ -132,9 +169,10 @@ pub(super) fn read(context: &HostContext, query: &str) -> Result<Value, ApiError
         json!({"threshold_only":true,"merge_pages":true,"day_boundary_local":"05:00"});
     *slot = Some(Cached {
         key,
+        local_visibility: has_local.then_some(scope.includes_local()),
         created: now,
         expires_after: summary.expires_after,
         value: value.clone(),
     });
-    Ok(value)
+    Ok((value, has_local))
 }

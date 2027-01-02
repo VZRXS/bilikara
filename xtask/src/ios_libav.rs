@@ -63,6 +63,9 @@ pub(crate) fn run(args: Vec<OsString>) -> Result<()> {
         .arg(media::VERSION)
         .args(ios_cast_configure());
     media::execute(build, &work.path().join("build.log"), 3600)?;
+    crate::libav_cache::local_video_components(&fs::read_to_string(
+        prefix.join("records/config_components.h"),
+    )?)?;
 
     let framework = work.path().join("BilikaraMedia.framework");
     let licenses = framework.join("Licenses");
@@ -105,7 +108,9 @@ mod tests {
         assert!(ios.contains(&"--enable-encoder=aac,h264_videotoolbox,mpeg2video"));
         assert!(ios.contains(&"--enable-videotoolbox"));
         assert!(ios.contains(&"--enable-hwaccel=h264_videotoolbox"));
-        assert!(ios.contains(&"--enable-decoder=aac,flac,h264,eac3,ac3,mp3,opus"));
+        assert!(ios.contains(&"--enable-decoder=aac,flac,h264,eac3,ac3,mp3,opus,hevc"));
+        assert!(ios.contains(&"--enable-demuxer=mov,flac,mpegts,flv,matroska"));
+        assert!(ios.contains(&"--enable-parser=aac,flac,h264,eac3,ac3,mpegaudio,opus,hevc,av1"));
         assert_eq!(ios.len(), media::CAST_CONFIGURE.len() + 2);
     }
 }

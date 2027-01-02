@@ -238,6 +238,7 @@ const SESSION_CODES: &[&str] = &[
     "cast_media_unavailable",
     "cast_worker_unavailable",
     "cast_media_unsupported_codec",
+    "cast_local_only",
     "cast_platform_unavailable",
     "cast_platform_foreground_required",
     "cast_platform_already_installed",

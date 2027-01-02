@@ -111,6 +111,25 @@ test('a missing optional read answers empty and an optional action says it is un
   assert.deepEqual(reports, []);
 });
 
+test('a local video that has gone or a closed library leaves bundled search and requests usable', async () => {
+  const body = JSON.stringify({local_video:{device_id:'host', file_id:'a'}, position:'tail'});
+  for (const [method, route, init] of [['GET', '/api/local-videos/search'], ['POST', '/api/playlist/add', {body}]]) {
+    const {instance, reports, calls} = controller({
+      [method + ' ' + route]: [
+        json({ok:false, code:'lan_disabled'}, 403),
+        json({ok:false, code:'not_found'}, 404),
+        json({ok:true, data:{}}),
+      ],
+    });
+    const send = async () => (await instance.fetch(route, {method, ...init})).json();
+    assert.equal((await send()).code, 'lan_disabled');
+    assert.equal((await send()).code, 'not_found');
+    assert.equal((await send()).ok, true);
+    assert.equal(calls.length, 3);
+    assert.deepEqual(reports, []);
+  }
+});
+
 test('business 404 replies, media, ear monitoring and HEAD requests are never classified', async () => {
   const {instance, reports, calls} = controller({
     'GET /api/ear-monitor/tracks': [json({ok: false, code: 'not_current'}, 404), json({ok: true, data: {tracks: []}})],

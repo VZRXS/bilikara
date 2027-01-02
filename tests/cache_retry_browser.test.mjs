@@ -18,9 +18,10 @@ test('Host queue retry appears after five idle seconds without a new snapshot', 
   const page = await browser.newPage();
   await page.setContent('<style>.hidden{display:none}</style><button class="hidden">Retry</button>');
   await page.addScriptTag({content: [
+    'var localVideo = {isLocal: () => false};',
     section('const stalledRetrySeconds', '\n'),
     section('function setClassToggle(', 'function normalizeLanguage('),
-    section('function hasDownloadingItems(', 'async function searchGatchaCache('),
+    section('function hasDownloadingItems(', 'const localVideo = window.BilikaraLocalVideoPlayback'),
     section('function shouldShowRetryButton(', 'function renderHistory('),
     section('async function pollHostState(', 'async function restartHostPlaybackAfterBootstrap('),
     `const item = { id: 'song', item_incarnation_id: 'i-song', cache_status: 'downloading',
@@ -65,6 +66,7 @@ test('Remote queue retry wakes at the deadline without another SSE frame', async
   await page.clock.install({time: new Date(100_000)});
   await page.clock.pauseAt(new Date(101_000));
   await page.addScriptTag({content: [
+    'const localVideo = null;',
     section('function shouldShowRetryButton(', 'function syncCurrentCacheState(', remote),
     section('function renderQueueCacheStatus(', 'function syncQueueItemCacheStatus(', remote),
     `const item = {id: 'song', cache_status: 'downloading', cache_activity_at: 10};

@@ -77,6 +77,7 @@ pub(super) fn http_context(port: u16, assets: AssetSource) -> Arc<HostContext> {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         local_media: std::sync::Mutex::default(),
         desktop_installation: None,
+        cleanup: Default::default(),
         workers: Mutex::new(Vec::new()),
     })
 }

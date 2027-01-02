@@ -4,6 +4,29 @@ import path from 'node:path';
 import test from 'node:test';
 import { workspaceTempDirectory } from './desktop_construction_support.mjs';
 import { runTransportBrowser } from './run_native_transport.mjs';
+import { chromium, webkit } from 'playwright';
+import { checkLegacyStats, checkNetworkOnly, checkPairing, checkRegisteredWrites } from './local_video_pairing.mjs';
+
+test('mixed-library write replies exclude local records during track changes, retry and online additions', {
+  skip: process.platform !== 'linux' || !process.env.BILIKARA_TEST_LIBAV_COMPANION, timeout: 150000,
+}, checkRegisteredWrites);
+
+for (const engine of [chromium, webkit]) {
+  test(`network-only LAN keeps its visible export and statistics, ${engine.name()}`, {
+    skip: process.platform !== 'linux' || !process.env.BILIKARA_TEST_LIBAV_COMPANION, timeout: 90000,
+  }, t => checkNetworkOnly(t, engine));
+  const pairings = ['current'];
+  if (process.env.BILIKARA_COMPAT_REMOTE_ROOT && process.env.BILIKARA_COMPAT_ALPHA_BINARY) {
+    test(`legacy Host updates network play statistics without a mark, ${engine.name()}`, {
+      skip: process.platform !== 'linux', timeout: 90000,
+    }, t => checkLegacyStats(t, engine));
+  }
+  if (process.env.BILIKARA_COMPAT_REMOTE_ROOT) pairings.push('old-pages');
+  if (process.env.BILIKARA_COMPAT_REMOTE_ROOT && process.env.BILIKARA_COMPAT_HOST_BINARY) pairings.push('old-host');
+  for (const pairing of pairings) test(`LAN, public and Android page pairing ${pairing}, ${engine.name()}`, {
+    skip: process.platform !== 'linux' || !process.env.BILIKARA_TEST_LIBAV_COMPANION, timeout: 180000,
+  }, t => checkPairing(t, engine, pairing));
+}
 
 test('actual native HTTP/RTC browser consumes controls and preserves timeout/reconnect semantics', {
   skip: process.platform !== 'linux' && 'Linux Chromium and local verified TLS; no foreign GUI qualification', timeout: 200000,

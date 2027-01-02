@@ -134,6 +134,8 @@ pub(in crate::native_host::cast_session) struct View {
     /// The same for the song after it, whose first picture stands behind its
     /// announcement.
     next_leases: Option<Arc<Leases>>,
+    /// Only the Host can play that song.
+    pub next_host_only: bool,
     /// Where phones on this network open the Remote.
     pub address: Option<String>,
 }
@@ -149,6 +151,10 @@ impl View {
                 "Cache unavailable",
             )),
         }
+    }
+    /// Only the Host can play the current song.
+    pub fn host_only(&self) -> bool {
+        matches!(&self.leases, Some(Err((_, code, _))) if code == media::LOCAL_ONLY)
     }
     /// The cached files of the current song or of the one after it.
     pub fn leases_of(&self, item: &PlaylistItem) -> Result<Arc<Leases>, ApiError> {
@@ -264,6 +270,8 @@ impl Inner {
             let next = self.pin(app, queue.upcoming.first(), next);
             (leases, next.and_then(Result::ok))
         };
+        let next_host_only =
+            (queue.upcoming.first()).is_some_and(|item| media::host_only(app, item));
         let native = app.native();
         let address = native.remote_access["lan_urls"][0].as_str();
         let address = address.map(str::to_owned);
@@ -284,6 +292,7 @@ impl Inner {
             audio: facts.map(|facts| (facts, cast.offset_mode)),
             leases,
             next_leases,
+            next_host_only,
             address,
         })
     }
@@ -611,6 +620,25 @@ impl Link {
                     self.inner.work.notify_one();
                 }
                 false
+            }
+        }
+    }
+    /// Reads a copy made from now on, waiting for the state up to `wait`. For a
+    /// change that nothing announces and that the stream cannot go on without.
+    pub fn reread(&self, wait: Duration) {
+        let deadline = Instant::now() + wait;
+        while !self.inner.cancelled() {
+            match try_with_app(|app| self.inner.capture(app)) {
+                Ok(Ok(view)) => {
+                    self.adopt(Arc::new(view));
+                    return;
+                }
+                Ok(Err(error)) => {
+                    self.inner.desk().failure = Some(error);
+                    return;
+                }
+                Err(_) if Instant::now() >= deadline => return,
+                Err(_) => thread::sleep(Duration::from_millis(5)),
             }
         }
     }

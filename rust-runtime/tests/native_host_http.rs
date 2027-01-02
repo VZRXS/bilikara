@@ -98,6 +98,20 @@ fn standalone_host_http_preserves_auth_identity_queue_and_media_boundaries() {
         .next()
         .unwrap()
         .to_owned();
+    // This Host is embedded, without a desktop grant provider. Even a
+    // valid Host session may not read a private desktop cover through it.
+    for method in [reqwest::Method::GET, reqwest::Method::HEAD] {
+        let response = client
+            .request(
+                method,
+                format!("{base}/api/local-videos/covers/{}", "a".repeat(32)),
+            )
+            .header("cookie", &cookie)
+            .send()
+            .unwrap();
+        assert_eq!(response.status(), 403);
+        assert_eq!(response.headers()["cache-control"], "no-store");
+    }
     let mut streams = Vec::new();
     for _ in 0..13 {
         let response = client
@@ -1168,6 +1182,19 @@ fn standalone_host_http_preserves_auth_identity_queue_and_media_boundaries() {
             .clone()
     };
     let before_defer = read_queue();
+    // This embedded Host has no desktop grants. Loading the optional media
+    // companion alone must never enable local requests on it or its Remote.
+    assert!(before_defer["capabilities"].get("local_videos").is_none());
+    for client in [&cookie, &remote_cookie] {
+        let request = json!({"local_video":{"device_id":"host","file_id":"a".repeat(32)},
+            "position":"tail","allow_repeat":false});
+        let refused = post("/api/playlist/add", request, client);
+        assert_eq!(refused.status(), 404);
+        let error = refused.json::<Value>().unwrap();
+        assert_eq!(error["code"], "not_found");
+        assert_eq!(error["error"], "not_found");
+    }
+    assert_eq!(read_queue()["queue_version"], before_defer["queue_version"]);
     let audio_request = json!({"item_id":before_defer["current_item"]["id"],"expected_item_incarnation_id":before_defer["current_item"]["item_incarnation_id"],"page":999});
     assert_eq!(
         post("/api/cache/audio", audio_request.clone(), "").status(),

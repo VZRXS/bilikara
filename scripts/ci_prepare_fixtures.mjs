@@ -26,6 +26,7 @@ export function fixtureBuilders(suite, files = []) {
   builders.push(fixtures.buildNativeAlpha);
   if (portable) builders.push(fixtures.buildPortableLoudnessTests);
   builders.push(fixtures.buildNativeHost);
+  if (['native_host_local_cache', 'local_video_next_press_browser'].some(name => files.includes(`tests/${name}.test.mjs`))) builders.push(fixtures.buildNativeHostTests);
   if (files.includes('tests/app_update_startup_browser.test.mjs')) builders.push(fixtures.buildUpdatePreferences);
   return builders;
 }

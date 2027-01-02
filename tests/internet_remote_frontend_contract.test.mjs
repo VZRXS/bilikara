@@ -6,6 +6,24 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { root, runNative } from './desktop_construction_support.mjs';
 const ROOT = root;
+test('public queue keeps same-title controls and track gaps without a source link or a LAN grant', () => {
+  const scope = vm.createContext({window:{}, state:{}, identitySessionId:() => '', t:key => key});
+  vm.runInContext(publicRemoteProjectionSource(readFileSync(path.join(root, 'static/remote-transport-client.js'), 'utf8')), scope);
+  const song = id => ({id, item_incarnation_id:'active-' + id, display_title:'Duet', bvid:'', cache_status:'ready',
+    audio_variants:[1,3].map(page => ({id:`p${page}_track_${page}`, page, label:''})), selected_audio_variant_id:'p3_track_3'});
+  const data = scope.localState({current_item:song('one'), playlist:[song('two')], capabilities:{local_videos:1}});
+  assert.equal(data.capabilities.local_videos, undefined);
+  assert.deepEqual([data.current_item.id, data.playlist[0].id], ['one','two']);
+  for (const item of [data.current_item, data.playlist[0]]) {
+    assert.equal(item.display_title, 'Duet');
+    assert.equal(item.original_url, '');
+    assert.equal(item.resolved_url, '');
+    assert.equal(item.video_media_url, 'internet-remote://video');
+    assert.deepEqual([...item.selected_pages], [1,3]);
+    assert.equal(item.audio_variants[1].audio_url, 'internet-remote://audio/p3_track_3');
+  }
+});
+
 test('public remux enables a completed supplemental track only for its item incarnation', () => {
   const client = readFileSync(path.join(ROOT, 'static/remote-transport-client.js'), 'utf8');
   const scope = vm.createContext({window: {}, state: {}, identitySessionId: () => '', t: key => key});
@@ -968,7 +986,7 @@ assert.ok(contains("window.BilikaraRemoteTransport.disconnect()", source));
 },
 async test_worker_asset_sync_uses_the_product_remote_dependencies() {
 let asset;
-for (const asset of iterableValues(["accent-palette.css", "export-download.js", "export-guard.js", "first-paint.js", "remote.html", "remote.css", "remote.js", "media-list.js", "result-pagination.css", "result-pagination.js", "browse-search.js", "search-result-media.css", "search-result-media.js", "remote-queue.css", "remote-queue.js", "song-detail.css", "song-detail.js", "local-video-files.js", "local-videos.js", "local-videos.css", "i18n.json", "internet-remote-transport.js", "remote-transport-client.js", "qrcode-generator.js", "qrcode-generator.LICENSE", "remote-access.css", "gatcha-dice.js", "gatcha-dice.css"])) {
+for (const asset of iterableValues(["accent-palette.css", "export-download.js", "export-guard.js", "first-paint.js", "remote.html", "remote.css", "remote.js", "media-list.js", "result-pagination.css", "result-pagination.js", "browse-search.js", "local-video-playback.js", "search-result-media.css", "search-result-media.js", "remote-queue.css", "remote-queue.js", "song-detail.css", "song-detail.js", "local-video-files.js", "local-videos.js", "local-videos.css", "i18n.json", "internet-remote-transport.js", "remote-transport-client.js", "qrcode-generator.js", "qrcode-generator.LICENSE", "remote-access.css", "gatcha-dice.js", "gatcha-dice.css"])) {
 {
 assert.ok(contains(("\"" + String(asset) + "\""), this.asset_sync));
 }

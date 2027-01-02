@@ -165,6 +165,7 @@ impl History {
             .map(|key| mirror.lookup(current.access, key).ok_or_else(invalid))
             .transpose()?;
         Ok(Pending {
+            records: super::RecordScope::Host,
             viewer: Viewer::Host,
             version: Version {
                 generation: current.generation,

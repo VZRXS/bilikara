@@ -82,11 +82,14 @@ for(const engine of [chromium,webkit])for(const [platform,width] of [['desktop',
   await page.locator('#anchor').evaluate(anchor=>anchor.insertAdjacentHTML('afterend','<p id="audio-variant-cast-status" role="status" hidden></p>'));
   for(const file of ['accent-palette.css',remote?'remote.css':'styles.css',...(remote?[]:['host-layout.css']),'ui-surfaces.css'])await page.addStyleTag({content:source(file).replace(/@import[^;]+;/g,'')});
   await page.addStyleTag({content:'body{margin:0;padding:20px}#panel{position:relative;height:740px;max-width:640px;margin:auto}#body{padding-top:250px}#anchor{width:100%}#bar{margin:0}#popover{box-sizing:border-box}#media{display:none}#backdrop{pointer-events:none}'});
+  await page.addScriptTag({path:path.join(root,'static/local-video-playback.js')});
   await page.addScriptTag({path:path.join(root,'static/part-selector.js')});
   if(platform==='internet'){
     await page.addScriptTag({content:publicRemoteProjectionSource(source('remote-transport-client.js'))+'\nfunction identitySessionId(){return "fixture";}'});
   }
   await page.evaluate(({platform,remote})=>{
+    // The extracted partOptionsForItem uses this binding on both full pages.
+    window.localVideo=window.BilikaraLocalVideoPlayback;
     document.documentElement.dataset.hostPlatform=platform;
     document.documentElement.dataset.hostLayout=['android','ios'].includes(platform)?'portrait':'landscape';
     const el=id=>document.getElementById(id);

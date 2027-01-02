@@ -845,6 +845,84 @@ fn refresh_urgent_retry_and_clear_preserve_reader_and_program_protections() {
 }
 
 #[test]
+fn local_window_slot_is_never_a_network_job_or_a_retry_handoff() {
+    use crate::app_state::local_source::fixture as local;
+    let mut f = Fixture::new();
+    let online = f.add("before");
+    let song = local::item(local::FILE);
+    let id = song.id.clone();
+    assert!(
+        f.app
+            .execute(AppStateRequest::AddItem {
+                schema_version: 1,
+                item: song,
+                position: "tail".into(),
+                requester_user_id: None,
+                requester_name: "Alice".into(),
+                reset_av_delay: false,
+                allow_repeat: false,
+                now: 2.,
+            })
+            .error()
+            .is_none()
+    );
+    f.add("after");
+    let live = f.item(&id);
+    let mut forged = default_job(&online, &f.facts).unwrap();
+    forged.item_id.clone_from(&id);
+    forged
+        .item_incarnation_id
+        .clone_from(&live.item_incarnation_id);
+    assert!(local_target(&f.app, &forged));
+    #[cfg(feature = "native-host")]
+    assert_eq!(
+        retry_native_host_locked(&mut f.app, &mut f.state, forged.clone(), true)
+            .unwrap_err()
+            .kind,
+        "missing_component"
+    );
+    forged.media_source.clone_from(&live.media_source);
+    forged.display_title = local::TITLE.into();
+    assert_eq!(
+        validate_job_fields(&forged).unwrap_err().kind,
+        "missing_component"
+    );
+    assert!(!existing_artifacts_ready(&forged));
+    for source in ["native", "bbdown", "downkyi"] {
+        f.facts.download_source = source.into();
+        let err = default_job(&live, &f.facts).unwrap_err();
+        assert_eq!(err.kind, "missing_component");
+        assert_eq!(err.message, err.kind);
+    }
+    f.facts.download_source = "native".into();
+    f.run(Action::Reconcile).unwrap();
+    f.flush();
+    assert!(f.state.jobs.contains_key("before"));
+    assert!(f.state.jobs.contains_key("after"));
+    assert_eq!(f.state.jobs.len(), 2);
+    assert_eq!(f.item(&id).cache_status, "pending");
+    for force in [false, true] {
+        let err = f
+            .run(Action::Retry {
+                item_id: id.clone(),
+                incarnation: live.item_incarnation_id.clone(),
+                force,
+            })
+            .unwrap_err();
+        assert_eq!(err.kind, "missing_component");
+        assert_eq!(err.message, err.kind);
+    }
+    f.run(Action::Wake).unwrap();
+    assert!(!f.state.jobs.contains_key(&id));
+    assert!(
+        f.state
+            .events
+            .iter()
+            .all(|e| e.item_id != id && !e.payload.to_string().contains("PRIVATE-"))
+    );
+}
+
+#[test]
 fn malformed_item_fails_once_and_does_not_poison_the_other_jobs() {
     let mut f = Fixture::new();
     f.add_with_cid("bad", 0);

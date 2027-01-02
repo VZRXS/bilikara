@@ -371,6 +371,10 @@ It does not apply to third-party tools, platform content, downloaded media, cach
 - The native build disables programs and external-library autodetection, and
   does not enable GPL or nonfree components. The private dependency closure is
   checked for each platform and architecture before staging.
+- Local files use FFmpeg's own Matroska demuxer, bitstream parsers,
+  H.264/HEVC and audio decoders, swresample and native AAC encoder under
+  the same library license. No external codec library is added. Thumbnail
+  JPEG encoding uses the `image` crate covered by the Rust notices above.
 - Packaged `license/THIRD_PARTY_LICENSES/libav/` contains the upstream license
   texts. `libav-source.txt` identifies the library build and its source.
 - The corresponding source of the libraries in all packages, desktop, Android and

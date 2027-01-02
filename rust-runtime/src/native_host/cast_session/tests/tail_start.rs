@@ -24,13 +24,31 @@ impl Song {
     /// `jumps` holds from the first Play, or the whole file would be there
     /// already.
     pub(super) fn reading(mode: &str, l1: bool, jumps: Option<(f64, f64)>) -> Self {
-        Self::on(mode, l1, |tv| tv.jumps = jumps)
+        Self::with(mode, l1, |_| {}, |tv| tv.jumps = jumps)
+    }
+    /// `prepare` changes the songs before the receiver is connected.
+    pub(super) fn of(
+        mode: &str,
+        l1: bool,
+        jumps: Option<(f64, f64)>,
+        prepare: impl FnOnce(&Host),
+    ) -> Self {
+        Self::with(mode, l1, prepare, |tv| tv.jumps = jumps)
     }
     /// On a receiver that is as `prepare` leaves it before anything plays.
     pub(super) fn on(mode: &str, l1: bool, prepare: impl FnOnce(&mut ReceiverState)) -> Self {
+        Self::with(mode, l1, |_| {}, prepare)
+    }
+    fn with(
+        mode: &str,
+        l1: bool,
+        songs: impl FnOnce(&Host),
+        prepare: impl FnOnce(&mut ReceiverState),
+    ) -> Self {
         let plain = (!l1).then(WithoutL1::new);
         let host = Host::with_initial_storage(30, None, true);
         host.use_long_tracks();
+        songs(&host);
         if mode == "file" && l1 {
             // Any edit makes the file a render that grows while it plays.
             host.post("/api/player/key-shift", json!({"key_shift":2}))
@@ -108,19 +126,23 @@ impl Song {
         self.until(6.0, |s| s["cast"]["busy"] == false);
         self.until(20.0, |_| !self.tv(|tv| tv.loading.load(Ordering::Acquire)));
     }
-    fn command(&self, action: &str) {
+    pub(super) fn command(&self, action: &str) {
         self.try_command(action, None).unwrap();
         self.until(6.0, |s| s["cast"]["busy"] == false);
     }
     fn other_track(&self) {
+        self.track("alternate");
+    }
+    pub(super) fn track(&self, id: &str) {
+        self.try_track(id).unwrap();
+    }
+    pub(super) fn try_track(&self, id: &str) -> Result<Value, ApiError> {
         let item = self.host.snapshot()["current_item"].clone();
-        self.host
-            .post(
-                "/api/player/audio-variant",
-                json!({"item_id":item["id"],"expected_item_incarnation_id":item["item_incarnation_id"],
-                    "variant_id":"alternate"}),
-            )
-            .unwrap();
+        self.host.post(
+            "/api/player/audio-variant",
+            json!({"item_id":item["id"],"expected_item_incarnation_id":item["item_incarnation_id"],
+                "variant_id":id}),
+        )
     }
     /// The receiver gets `left` seconds before the end by playing there.
     pub(super) fn play_until(&self, left: f64) {
@@ -135,7 +157,7 @@ impl Song {
         self.tv(|tv| tv.set_uris.len())
     }
     /// The next song comes in time, once, and without another start of this one.
-    fn ends(&self, id: &str, next: &str, left: f64, restarts: usize) {
+    pub(super) fn ends(&self, id: &str, next: &str, left: f64, restarts: usize) {
         let (from, starts) = (Instant::now(), self.starts());
         self.until(left.max(4.0) + 3.5 + 14.0 * restarts as f64, |s| {
             s["current_item"]["id"] == next

@@ -795,8 +795,14 @@
       const sameItem = snapshot.state_epoch === this.snapshot?.state_epoch && snapshot.current_item?.id != null
         && snapshot.current_item.id === this.snapshot?.current_item?.id;
       const programKey = JSON.stringify([snapshot.state_epoch, snapshot.playback_generation, snapshot.current_item?.id]);
+      const namedLocal = snapshot.current_item?.media_source?.provider === "local";
+      if (sameItem && !namedLocal && this.snapshot.current_item.media_source?.provider === "local") {
+        // Permission to listen is independent. Keep the selected audio and
+        // erase the old names without waiting for the new catalog reply.
+        for (const track of [...this.sourceTracks, ...this.tracks]) track.label = String(track.page || "");
+      }
       const catalogKey = JSON.stringify([programKey, snapshot.current_item?.artifact_set_id, snapshot.current_item?.cache_status,
-        snapshot.playlist?.[0]?.id, snapshot.playlist?.[0]?.artifact_set_id, snapshot.playlist?.[0]?.cache_status]);
+        namedLocal, snapshot.playlist?.[0]?.id, snapshot.playlist?.[0]?.artifact_set_id, snapshot.playlist?.[0]?.cache_status]);
       if (snapshot.state_epoch !== this.snapshot?.state_epoch) {
         this.clearClockTimers(); this.activeClock = this.pendingClock = null;
         this.clockRetryAt = 0;

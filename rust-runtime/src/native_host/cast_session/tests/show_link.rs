@@ -352,6 +352,47 @@ fn transitions_are_few_and_saved_in_order_without_holding_the_show() {
     assert_eq!(played(), [("song-one".to_owned(), true)]);
 }
 
+/// Nothing announces a change of the track. One outside the opened pair ends
+/// the segment, and the next one has to open the new track.
+#[test]
+fn a_change_of_track_is_read_before_it_is_opened() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::with_initial_storage(30, None, true);
+    let show = open(&host);
+    with_app(|app| {
+        let cast = &mut app.native().cast;
+        (cast.l1, cast.delivered) = (true, true);
+        Ok(())
+    })
+    .unwrap();
+    let track = || {
+        let view = show.link.view();
+        let item = view.current.as_ref().unwrap();
+        item.selected_audio_variant_id.clone()
+    };
+    assert_ne!(track(), "alternate");
+    let item = host.snapshot()["current_item"].clone();
+    host.post(
+        "/api/player/audio-variant",
+        json!({"item_id":item["id"],"expected_item_incarnation_id":item["item_incarnation_id"],
+            "variant_id":"alternate"}),
+    )
+    .unwrap();
+    show.link.reread(Duration::from_secs(20));
+    assert_eq!(track(), "alternate");
+    // A commit on its way to the disk holds the stream up only for so long.
+    let busy = Busy::after(|_| {});
+    let read = show.link.view();
+    quickly("a copy that cannot be had", || {
+        show.link.reread(Duration::from_millis(50))
+    });
+    assert!(Arc::ptr_eq(&show.link.view(), &read));
+    busy.end();
+    assert!(!show.link.failed());
+}
+
 /// A chosen song usually gets an address of its own. The old stream may have
 /// begun to compose it by then, but nobody will see that.
 #[test]

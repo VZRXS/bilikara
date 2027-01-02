@@ -20,7 +20,7 @@ function fixture({url = 'http://127.0.0.1:12345/', frame = false, nativeFailure 
     }}}}});
   vm.runInContext(`globalThis.top = ${frame ? '{}' : 'globalThis'};`, context);
   vm.runInContext(source.replace('"__BILIKARA_IOS_ORIGIN__"', '"http://127.0.0.1:12345"').replace('"__BILIKARA_IOS_HTTP__"',JSON.stringify(http?'enabled':'disabled')), context);
-  return {api: context.BilikaraIosPlatform, sent, controls, timers, timerDelays, events, document,
+  return {context, api: context.BilikaraIosPlatform, sent, controls, timers, timerDelays, events, document,
     reply(request, changes = {}) {context.BilikaraIosPlatform._receive({...request, ok: true, data: {opened: true}, ...changes});}};
 }
 
@@ -138,6 +138,72 @@ test('native adapter validates actual frame/controller/view identity and retains
   const startup = JSON.parse(readFileSync(new URL('../src-tauri/capabilities/ios-startup.json', import.meta.url), 'utf8'));
   assert.equal(startup.remote, undefined);
   assert.deepEqual(startup.permissions, ['allow-ios-host-status']);
+});
+
+test('Files messages share the admitted iOS document and retire alongside platform calls', async () => {
+  const mobile = readFileSync(new URL('../static/local-video-picker.js', import.meta.url), 'utf8');
+  const load = page => {
+    vm.runInContext('globalThis.window = globalThis', page.context);
+    vm.runInContext(mobile, page.context);
+    return page.context.BilikaraLocalVideoPicker;
+  };
+  assert.equal(load(fixture()), undefined, 'no Files channel');
+  const frame = fixture({frame: true});
+  frame.context.webkit.messageHandlers.bilikaraLocalVideo = {postMessage: assert.fail};
+  assert.equal(load(frame), undefined);
+  const page = fixture(), messages = [];
+  page.context.webkit.messageHandlers.bilikaraLocalVideo = {
+    postMessage(text) { messages.push(JSON.parse(text)); },
+  };
+  const bridge = load(page);
+  assert.deepEqual(messages, [{op: 'document', id: 'document'}]);
+  const first = page.api.remoteMode.documentId();
+  page.document.dispatchEvent(new Event('DOMContentLoaded'));
+  assert.deepEqual(page.controls.map(r => r.document_id), [first, first]);
+  const choose = bridge.pick('file');
+  assert.deepEqual(messages[1], {id: 'video-1', op: 'pick', kind: 'file'});
+  assert.equal(page.timers.size, 0);
+  page.events.dispatchEvent(new Event('pagehide'));
+  assert.equal(await choose, null);
+  const restore = new Event('pageshow');
+  Object.defineProperty(restore, 'persisted', {value: true});
+  page.events.dispatchEvent(restore);
+  assert.deepEqual(messages.at(-1), messages[0]);
+  const current = page.api.remoteMode.documentId();
+  assert.notEqual(first, current);
+  const fresh = bridge.pick('folder'), id = messages.at(-1).id;
+  assert.notEqual(id, messages[1].id);
+  filesReply(page, {id: messages[1].id, ok: true, data: {grant:'late', name:'Old'}});
+  filesReply(page, {id, ok:true, data:{grant:'fresh', name:'New'}});
+  assert.equal((await fresh).grant, 'fresh');
+  assert.equal(page.timers.size, 0);
+  assert.equal(page.sent.length, 0, 'selection does not use platform or generic JSON requests');
+});
+
+function filesReply(page, answer) {
+  page.events.dispatchEvent(new CustomEvent('bilikara:local-video-reply', {detail: JSON.stringify(answer)}));
+}
+
+test('iOS Files waits for a person and exposes only translated picker failures', async t => {
+  const page = fixture(), {context} = page;
+  const read = name => readFileSync(new URL('../static/' + name, import.meta.url), 'utf8');
+  const {languages} = JSON.parse(read('i18n.json'));
+  let id;
+  t.mock.timers.enable({apis: ['setTimeout']});
+  Object.assign(context, {setTimeout, clearTimeout});
+  context.webkit.messageHandlers.bilikaraLocalVideo = {postMessage(text) { id = JSON.parse(text).id; }};
+  vm.runInContext('globalThis.window = globalThis', context);
+  vm.runInContext(read('local-video-picker.js'), context);
+  for (const [code, key] of Object.entries({permission:'permission', unavailable:'unavailable',
+    file_gone:'fileGone', invalid_file:'invalid', too_many_files:'limit'})) {
+    const choice = context.BilikaraLocalVideoPicker.pick('file');
+    t.mock.timers.tick(60000);
+    filesReply(page, {id, ok:false, code});
+    await assert.rejects(choice, {code});
+    for (const language of ['zh', 'en', 'ja']) {
+      assert.ok(languages[language]['localVideo.' + key]?.trim(), language + ' ' + code);
+    }
+  }
 });
 
 test('immersive fullscreen uses typed native replies and retires its document on pagehide', async () => {

@@ -20,7 +20,7 @@ struct Backup {
     pin: Option<String>,
 }
 
-fn piece(name: &str) -> bool {
+pub(super) fn piece(name: &str) -> bool {
     name.len() == 69
         && name.ends_with(".part")
         && name.as_bytes()[..64].iter().all(u8::is_ascii_hexdigit)
@@ -97,13 +97,10 @@ impl Retention {
                 .is_file()
                 .then(|| NativeHostStorage::read_backup(&entry.path()).ok())
                 .flatten()
-                .and_then(|bytes| serde_json::from_slice::<Checkpoint>(&bytes).ok())
-                .filter(|c| {
-                    matches!(c.schema_version, 2..=5)
-                        && c.records.len() == c.schema_version as usize + 4
-                        && c.records
-                            .values()
-                            .all(|v| !v.is_empty() && v.iter().all(|s| piece(s)))
+                .and_then(|bytes| {
+                    serde_json::from_slice::<Checkpoint>(&bytes)
+                        .ok()
+                        .filter(|c| c.schema_version >= 2 && c.valid_manifest(&bytes))
                 });
             let (names, pin) = if let Some(saved) = saved {
                 (saved.records.into_values().flatten().collect(), None)
@@ -121,7 +118,9 @@ impl Retention {
         // scan leaves the old pins in place. A missing pin is reconstructed
         // before collection can resume on the next open.
         for (key, path) in old_pins {
-            if !self.backups.values().any(|b| b.pin.as_ref() == Some(&key)) {
+            if !self.backups.values().any(|b| b.pin.as_ref() == Some(&key))
+                && originals::disposable(root, &path)
+            {
                 fs::remove_file(path)?;
             }
         }

@@ -467,7 +467,10 @@ pub fn fetch_native_video(
             })?);
         }
         Err(message) => return Err(NativeVideoError::invalid(message)),
-        _ => {}
+        Ok(Some(bilikara_rust::media_source::MediaSource::Local { .. })) => {
+            return Err(NativeVideoError::invalid("invalid_request"));
+        }
+        Ok(None | Some(bilikara_rust::media_source::MediaSource::Bilibili)) => {}
     }
     let mut aid = None;
     let mut result = fetch_native_video_with(request, cookie, |client, url| {
@@ -830,6 +833,10 @@ fn assemble(
             .finish()
     );
     Ok(PlaylistItem {
+        local_size: None,
+        artist: String::new(),
+        duration_ms: None,
+        preferred_audio_page: None,
         media_source: Default::default(),
         id,
         original_url: reference.original_url.clone(),

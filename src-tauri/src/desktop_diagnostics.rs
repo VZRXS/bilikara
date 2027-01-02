@@ -13,7 +13,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[cfg(any(target_os = "macos", windows))]
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 const MAX_BACKEND_OUTPUT_CHARS: usize = 2_048;
@@ -438,9 +437,9 @@ pub(crate) fn backend_failure_reason(
         .unwrap_or_else(|| sanitized_backend_stdout_line(fallback))
 }
 
-#[cfg(any(test, target_os = "macos", windows))]
 fn startup_failure_message(reason: &str, log_path: Option<&Path>) -> String {
     let reason = sanitized_backend_stdout_line(reason);
+    let reason = crate::desktop_import::display_reason(&reason);
     let guidance = if reason.starts_with("Legacy desktop records found at ") {
         "检测到旧版数据，旧文件未修改。请使用下方命令显式导入到新的绝对路径，或指定独立的数据目录开始使用；不要直接覆盖旧文件。\n\n"
     } else {
@@ -489,8 +488,7 @@ pub(crate) fn fail_desktop_startup(
         startup_log.append("desktop_failure", format!("reason={reason}"));
     }
 
-    #[cfg(any(target_os = "macos", windows))]
-    {
+    if cfg!(any(target_os = "macos", windows)) || reason == "possible_original" {
         let exit_handle = app_handle.clone();
         app_handle
             .dialog()
@@ -501,10 +499,9 @@ pub(crate) fn fail_desktop_startup(
             .title("bilikara 启动失败 / Startup failure")
             .kind(MessageDialogKind::Error)
             .show(move |_| exit_handle.exit(1));
+    } else {
+        app_handle.exit(1);
     }
-
-    #[cfg(not(any(target_os = "macos", windows)))]
-    app_handle.exit(1);
 }
 
 #[cfg(test)]
@@ -512,6 +509,22 @@ mod tests {
     use super::*;
     use std::thread;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn startup_explains_possible_original_without_displaying_a_raw_reason_or_backend_output() {
+        let tail = Arc::new(Mutex::new(BoundedOutputTail::default()));
+        push_backend_tail(
+            &tail,
+            "Native desktop startup failed: possible_original".into(),
+        );
+        push_backend_tail(&tail, "PRIVATE_VIDEO_FOLDER".into());
+        let reason = backend_failure_reason("exit", &tail);
+        assert_eq!(reason, "possible_original");
+        let message = startup_failure_message(&reason, None);
+        assert!(message.contains(crate::desktop_import::display_reason(&reason)));
+        assert!(!message.contains("possible_original"));
+        assert!(!message.contains("PRIVATE_VIDEO_FOLDER"));
+    }
 
     #[test]
     fn startup_failure_surfaces_native_cause_without_private_pipe_output() {

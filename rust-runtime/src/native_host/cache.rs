@@ -7,11 +7,13 @@
 use super::preferences::{CachePolicy, MediaSelection};
 use super::*;
 use crate::PlaylistItem;
+use crate::cache_runtime::local;
 use crate::cache_runtime::{
     CacheJobSpec, CacheRuntimeCommand, excluded_from_cache_usage, execute_cache_runtime,
 };
-use bilikara_rust::{CacheItem, CachePlanRequest, plan_cache_window};
-use std::collections::HashMap;
+use bilikara_rust::media_source::MediaSource;
+use bilikara_rust::{CacheItem, CachePlanRequest, plan_mixed_cache_window};
+use std::collections::{HashMap, HashSet};
 
 pub(super) fn start_pump(context: Arc<HostContext>) -> Result<(), ApiError> {
     execute_cache_runtime(CacheRuntimeCommand::Start {}).map_err(cache_error)?;
@@ -43,7 +45,7 @@ pub(super) fn start_pump(context: Arc<HostContext>) -> Result<(), ApiError> {
                 last_error=error.to_string();let _=with_app(|app|{app.native_diagnostic(&json!({"event":"native-cache-error","kind":error.code,"message":error.message}),now());Ok(())});
             }
             if last_cleanup.elapsed() >= Duration::from_secs(10) {
-                if maintenance::collect(&context.cache_root, false).is_err() {
+                if maintenance::collect_checked(&context.cache_root, false, &context.cleanup).is_err() {
                     let _=with_app(|app|{app.native_diagnostic(&json!({"event":"native-cache-cleanup-failed"}),now());Ok(())});
                 }
                 last_cleanup=std::time::Instant::now();
@@ -102,7 +104,7 @@ fn cache_error(error: crate::CacheRuntimeError) -> ApiError {
     ApiError::new(503, "cache", format!("Rust 缓存服务：{}", error.message))
 }
 
-fn tick(
+pub(super) fn tick(
     context: &HostContext,
     last_fingerprint: &mut String,
     selections: &mut HashMap<String, (String, MediaSelection, bool)>,
@@ -136,24 +138,22 @@ fn tick(
             })?;
         }
     }
-    let (snapshot, cookie, policy, player, cast_avc) = with_app(|app| {
+    let (snapshot, cookie, policy, player, cast_avc, library_ready, window) = with_app(|app| {
         Ok((
             app.native_core_snapshot()?,
             app.native().cookie.clone(),
             app.native().cache_policy.clone(),
             app.native().player_media.clone(),
             app.native().cast.connected,
+            app.local_video.is_some(),
+            app.local_cache_window(),
         ))
     })?;
+    // Admission responds to output observations even if no queue entry
+    // changed. The runtime lock is never nested inside AppState here.
+    local::update(window).map_err(cache_error)?;
     let effective = MediaSelection::for_output(&policy, &player, context.desktop, cast_avc);
     let youtube_effective = MediaSelection::for_youtube(&policy, &player, context.desktop);
-    let effective_for = |item: &PlaylistItem| {
-        if item.media_source.is_bilibili() {
-            &effective
-        } else {
-            &youtube_effective
-        }
-    };
     let usable = policy.available_with(
         context.desktop && context.bbdown.is_some(),
         context.desktop && context.aria2().is_some(),
@@ -161,12 +161,10 @@ fn tick(
         || (player.usable()
             || policy.download_source == "downkyi" && player.details["hevc_supported"] == true));
     let youtube_usable = !context.desktop || player.usable();
-    let usable_for = |item: &PlaylistItem| {
-        if item.media_source.is_bilibili() {
-            usable
-        } else {
-            youtube_usable
-        }
+    let effective_for = |item: &PlaylistItem| match item.media_source {
+        MediaSource::Bilibili => usable.then_some(&effective),
+        MediaSource::YouTube { .. } => youtube_usable.then_some(&youtube_effective),
+        MediaSource::Local { .. } => None,
     };
     let items: Vec<_> = snapshot
         .current_item
@@ -176,7 +174,7 @@ fn tick(
     // Do not resubmit on every progress/status observation. Failure stays failed
     // until explicit retry, avoiding an unbounded Bilibili request loop.
     let fingerprint = format!(
-        "{}:{effective:?}:{youtube_effective:?}:{usable}:{youtube_usable}:{}",
+        "{}:{effective:?}:{youtube_effective:?}:{usable}:{youtube_usable}:{library_ready}:{}",
         policy.snapshot(),
         items
             .iter()
@@ -192,44 +190,69 @@ fn tick(
     if fingerprint == *last_fingerprint {
         return Ok(());
     }
-    if usable || youtube_usable {
-        let mut invalidated = false;
-        for item in items.iter().filter(|item| usable_for(item)) {
-            let effective = effective_for(item);
-            let ready = if item.cache_status == "ready" {
-                match job(context, item, &cookie, &policy, effective) {
-                    Ok(job) => crate::cache_runtime::existing_artifacts_ready(&job),
-                    Err(error) => {
-                        project_problem(item, &error.message, true)?;
-                        invalidated = true;
-                        continue;
-                    }
-                }
-            } else {
-                true
-            };
-            if !ready {
+    // Keep the window intact. A stale or unbuildable item must never suppress
+    // reconciliation of its neighbours (including already running downloads).
+    let mut skipped = HashSet::new();
+    for item in &items {
+        if item.media_source.is_local() {
+            if item.cache_status != "ready" {
+                continue;
+            }
+            // Copy just the lengths, then do all filesystem checks off the
+            // state lock. No registry access or probe for an offline source.
+            let lengths = with_app(|app| {
+                Ok(app.local_artifact(item).map(|group| {
+                    std::iter::once(group.video.file_bytes)
+                        .chain(group.audio.iter().map(|track| track.file_bytes))
+                        .collect::<Vec<_>>()
+                }))
+            })?;
+            if !crate::cache_runtime::local_group_intact(
+                &context.cache_root,
+                item,
+                lengths.as_deref(),
+            ) {
                 execute_cache_runtime(CacheRuntimeCommand::Cancel {
                     item_id: item.id.clone(),
-                    reason: "缓存文件已清空，等待重新缓存".into(),
+                    reason: String::new(),
                 })
                 .map_err(cache_error)?;
-                project_problem(item, "缓存文件已清空，等待重新缓存", false)?;
-                selections.insert(
-                    item.id.clone(),
-                    (item.item_incarnation_id.clone(), effective.clone(), false),
-                );
-                invalidated = true;
-            } else if item.cache_status == "failed"
-                && item.cache_message.starts_with("缓存不可用: ")
-            {
-                project_problem(item, "等待缓存", false)?;
-                invalidated = true;
+                project_problem(item, "", false)?;
+                skipped.insert(item.id.clone());
             }
+            continue;
         }
-        if invalidated {
-            last_fingerprint.clear();
-            return Ok(());
+        let Some(effective) = effective_for(item) else {
+            continue;
+        };
+        let ready = if item.cache_status == "ready" {
+            match job(context, item, &cookie, &policy, effective) {
+                Ok(job) => crate::cache_runtime::existing_artifacts_ready(&job),
+                Err(error) => {
+                    project_problem(item, &error.message, true)?;
+                    skipped.insert(item.id.clone());
+                    continue;
+                }
+            }
+        } else {
+            true
+        };
+        if !ready {
+            execute_cache_runtime(CacheRuntimeCommand::Cancel {
+                item_id: item.id.clone(),
+                reason: "缓存文件已清空，等待重新缓存".into(),
+            })
+            .map_err(cache_error)?;
+            project_problem(item, "缓存文件已清空，等待重新缓存", false)?;
+            selections.insert(
+                item.id.clone(),
+                (item.item_incarnation_id.clone(), effective.clone(), false),
+            );
+            skipped.insert(item.id.clone());
+        } else if item.cache_status == "failed" && item.cache_message.starts_with("缓存不可用: ")
+        {
+            project_problem(item, "等待缓存", false)?;
+            skipped.insert(item.id.clone());
         }
     }
     let runtime = execute_cache_runtime(CacheRuntimeCommand::Snapshot {}).map_err(cache_error)?;
@@ -247,8 +270,10 @@ fn tick(
     // What already runs goes on when the order changes, also behind the window.
     // Only removing the song ends its download.
     let running = ids("active_item_ids");
+    let pending = ids("pending_ids");
     let going_on = |item: &PlaylistItem| {
         policy.max_cache_items > 0
+            && !item.media_source.is_local()
             && (running.contains(&item.id) || item.cache_status == "downloading")
     };
     // The order holds only items that can run now. A failed
@@ -256,25 +281,40 @@ fn tick(
     // downloader or decoder; both keep their window and retention slots but
     // are blocked, so nothing makes room for them. Items
     // resubmitted below (compatibility replacement) are unblocked again.
-    let blocked = |item: &PlaylistItem| item.cache_status == "failed" || !usable_for(item);
+    let local_ids = items
+        .iter()
+        .filter(|item| item.media_source.is_local())
+        .map(|item| item.id.as_str())
+        .collect::<HashSet<_>>();
+    let blocked = |item: &PlaylistItem| {
+        item.cache_status == "failed"
+            || (if item.media_source.is_local() {
+                !library_ready
+            } else {
+                effective_for(item).is_none()
+            })
+    };
     let plan_for = |unblocked: &[String]| {
-        plan_cache_window(CachePlanRequest {
-            items: items
-                .iter()
-                .enumerate()
-                .map(|(index, item)| CacheItem {
-                    original_index: index,
-                    item_id: item.id.clone(),
-                    cache_ready: item.cache_status == "ready",
-                    cache_blocked: blocked(item) && !unblocked.contains(&item.id),
-                })
-                .collect(),
-            max_items: policy.max_cache_items,
-            retention_limit: 3,
-            active_item_ids: Vec::new(),
-            primary_active_item_id: None,
-            urgent_item_ids: Vec::new(),
-        })
+        plan_mixed_cache_window(
+            CachePlanRequest {
+                items: items
+                    .iter()
+                    .enumerate()
+                    .map(|(index, item)| CacheItem {
+                        original_index: index,
+                        item_id: item.id.clone(),
+                        cache_ready: item.cache_status == "ready",
+                        cache_blocked: blocked(item) && !unblocked.contains(&item.id),
+                    })
+                    .collect(),
+                max_items: policy.max_cache_items,
+                retention_limit: 3,
+                active_item_ids: Vec::new(),
+                primary_active_item_id: None,
+                urgent_item_ids: Vec::new(),
+            },
+            &local_ids,
+        )
         .map_err(|_| ApiError::new(500, "cache_plan", "Rust 缓存规划失败"))
     };
     let mut plan = plan_for(&[])?;
@@ -305,18 +345,34 @@ fn tick(
     if context.desktop {
         for item in items
             .iter()
-            .filter(|item| usable_for(item) && plan.desired_ids.contains(&item.id))
+            .filter(|item| plan.desired_ids.contains(&item.id))
         {
-            let effective = effective_for(item);
+            let Some(effective) = effective_for(item) else {
+                continue;
+            };
+            if skipped.contains(&item.id) {
+                continue;
+            }
             let replace = selections
                 .get(&item.id)
                 .is_some_and(|(_, old, retained)| !retained || effective.requires_replacement(old));
             if replace {
-                execute_cache_runtime(CacheRuntimeCommand::Retry {
-                    job: job(context, item, &cookie, &policy, effective)?,
+                let spec = match checked_job(context, item, &cookie, &policy, effective) {
+                    Ok(job) => job,
+                    Err(error) => {
+                        project_problem(item, &error.message, true)?;
+                        skipped.insert(item.id.clone());
+                        continue;
+                    }
+                };
+                if let Err(error) = execute_cache_runtime(CacheRuntimeCommand::Retry {
+                    job: spec,
                     urgent: false,
-                })
-                .map_err(cache_error)?;
+                }) {
+                    project_problem(item, &cache_error(error).message, true)?;
+                    skipped.insert(item.id.clone());
+                    continue;
+                }
                 replaced.push(item.id.clone());
                 selections.insert(
                     item.id.clone(),
@@ -334,15 +390,48 @@ fn tick(
     {
         plan = plan_for(&replaced)?;
     }
-    let jobs = items
-        .iter()
-        .filter(|item| {
-            usable_for(item)
-                && (plan.desired_ids.contains(&item.id) || running.contains(&item.id))
-                && (item.cache_status != "failed" || replaced.contains(&item.id))
-        })
-        .map(|item| job(context, item, &cookie, &policy, effective_for(item)))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut jobs = Vec::new();
+    for item in &items {
+        if item.media_source.is_local() {
+            if !library_ready
+                || !plan.desired_ids.contains(&item.id)
+                || skipped.contains(&item.id)
+                || running.contains(&item.id)
+                || pending.contains(&item.id)
+                || matches!(item.cache_status.as_str(), "ready" | "failed")
+                || with_app(|app| {
+                    Ok(app.local_attempt_pending(&item.id, &item.item_incarnation_id))
+                })?
+            {
+                continue;
+            }
+            match local_job(context, item) {
+                Ok(job) => jobs.push(job),
+                Err(error) => {
+                    project_problem(item, &error.code, true)?;
+                    skipped.insert(item.id.clone());
+                }
+            }
+            continue;
+        }
+        let Some(effective) = effective_for(item) else {
+            continue;
+        };
+        if skipped.contains(&item.id)
+            || !(plan.desired_ids.contains(&item.id) || running.contains(&item.id))
+            || (item.cache_status == "failed" && !replaced.contains(&item.id))
+        {
+            continue;
+        }
+        match checked_job(context, item, &cookie, &policy, effective) {
+            Ok(spec) => jobs.push(spec),
+            Err(error) => {
+                project_problem(item, &error.message, true)?;
+                skipped.insert(item.id.clone());
+            }
+        }
+    }
+    plan.pending_order.retain(|id| !skipped.contains(id));
     execute_cache_runtime(CacheRuntimeCommand::Sync {
         cache_root: context.cache_root.clone(),
         current_ids: items.iter().map(|item| item.id.clone()).collect(),
@@ -372,11 +461,12 @@ fn tick(
                 "Host 播放器不支持所需的视频解码，请检查媒体能力".into()
             }
         );
-        for item in items
-            .iter()
-            .take(policy.max_cache_items)
-            .filter(|item| !usable_for(item) && item.cache_status != "ready")
-        {
+        for item in items.iter().filter(|item| {
+            plan.desired_ids.contains(&item.id)
+                && !item.media_source.is_local()
+                && effective_for(item).is_none()
+                && item.cache_status != "ready"
+        }) {
             if item.cache_status != "failed" || item.cache_message != message {
                 project_problem(item, &message, true)?;
             }
@@ -388,6 +478,12 @@ fn tick(
 
 fn project_problem(item: &PlaylistItem, message: &str, failed: bool) -> Result<(), ApiError> {
     with_app(|app| {
+        if failed
+            && item.media_source.is_local()
+            && app.local_attempt_pending(&item.id, &item.item_incarnation_id)
+        {
+            return Ok(());
+        }
         let snapshot = app.native_core_snapshot()?;
         // Disk inspection happens off-lock. Never clear a newly published
         // replacement or a different incarnation based on that stale inspection.
@@ -433,7 +529,8 @@ fn project_problem(item: &PlaylistItem, message: &str, failed: bool) -> Result<(
 /// then whatever nothing references any more is deleted. The pump caches the
 /// upcoming window again when it needs it. Returns the evicted songs.
 pub(super) fn clear(context: &HostContext) -> Result<usize, ApiError> {
-    let cleared = with_app(|app| {
+    let (cleared, local_cleared) = with_app(|app| {
+        let mut local_cleared = Vec::new();
         let snapshot = app.native_core_snapshot()?;
         let mut cleared = 0;
         for item in snapshot
@@ -454,15 +551,21 @@ pub(super) fn clear(context: &HostContext) -> Result<usize, ApiError> {
                 now: now(),
             })?;
             app.settle_artifact_reservation(&reservation);
+            if item.media_source.is_local() {
+                local_cleared.push((item.id.clone(), reservation.cache_attempt_token));
+            }
             cleared += 1;
         }
-        Ok(cleared)
+        Ok((cleared, local_cleared))
     })?;
+    local::clear_before(local_cleared).map_err(cache_error)?;
     context.stats.display.clear(&context.cache_root);
-    super::maintenance::collect(&context.cache_root, false)
+    super::maintenance::collect_checked(&context.cache_root, false, &context.cleanup)
         .map_err(|e| ApiError::io("cache_storage", "无法清理缓存", e))?;
     Ok(cleared)
 }
+
+const LOG_SOURCES: [&str; 4] = ["native", "bbdown", "downkyi", "local_split"];
 
 // Song logs stay for the whole Host run, including songs that already left the
 // queue, so failed or slow downloads can still be diagnosed. Only shutdown
@@ -472,12 +575,11 @@ fn visit_song_logs(
     mut visit: impl FnMut(&Path, &str) -> Result<(), ApiError>,
 ) -> Result<(), ApiError> {
     let root = directory.join("logs");
-    for folder in std::iter::once(root.clone())
-        .chain(["native", "bbdown", "downkyi"].map(|source| root.join(source)))
-    {
+    for folder in std::iter::once(root.clone()).chain(LOG_SOURCES.map(|source| root.join(source))) {
         match std::fs::symlink_metadata(&folder) {
             Ok(metadata) if metadata.is_dir() => {}
-            Ok(_) => return Ok(()),
+            Ok(_) if folder == root => return Ok(()),
+            Ok(_) => continue,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => return Err(ApiError::new(503, "cache_log", "无法读取缓存日志目录")),
         }
@@ -500,10 +602,32 @@ fn visit_song_logs(
     Ok(())
 }
 
-pub(super) fn clear_song_logs(directory: &Path) -> Result<(), ApiError> {
+pub(super) fn clear_song_logs(
+    directory: &Path,
+    cleanup: &local_video::protection::Cleanup,
+) -> Result<(), ApiError> {
     visit_song_logs(directory, |path, _| {
+        if !cleanup.permits(path) {
+            return Ok(());
+        }
         std::fs::remove_file(path).map_err(|_| ApiError::new(503, "cache_log", "无法清理缓存日志"))
     })
+}
+
+fn checked_log_path(
+    context: &HostContext,
+    source: &str,
+    item_id: &str,
+) -> Result<PathBuf, ApiError> {
+    let path = context
+        .directory
+        .join("logs")
+        .join(source)
+        .join(format!("{item_id}.log"));
+    if !context.cleanup.permits(&path) {
+        return Err(local_video::Reason::Overlap.into());
+    }
+    item_log_path(&context.directory, source, item_id)
 }
 
 fn item_log_path(directory: &Path, source: &str, item_id: &str) -> Result<PathBuf, ApiError> {
@@ -516,13 +640,59 @@ fn item_log_path(directory: &Path, source: &str, item_id: &str) -> Result<PathBu
     {
         return Err(ApiError::invalid("缓存歌曲标识无效"));
     }
-    if !["native", "bbdown", "downkyi"].contains(&source) {
+    if !LOG_SOURCES.contains(&source) {
         return Err(ApiError::invalid("缓存下载源无效"));
     }
-    let root = directory.join("logs").join(source);
-    std::fs::create_dir_all(&root)
+    std::fs::create_dir_all(directory)
         .map_err(|_| ApiError::new(503, "cache_log", "无法创建缓存日志目录"))?;
+    let root = directory.join("logs").join(source);
+    for folder in [directory.join("logs"), root.clone()] {
+        match std::fs::create_dir(&folder) {
+            Ok(()) => {}
+            Err(e)
+                if e.kind() == std::io::ErrorKind::AlreadyExists
+                    && std::fs::symlink_metadata(&folder)
+                        .is_ok_and(|m| m.is_dir() && !local_video::protection::redirect(&m)) => {}
+            Err(_) => return Err(ApiError::new(503, "cache_log", "无法创建缓存日志目录")),
+        }
+    }
     Ok(root.join(format!("{item_id}.log")))
+}
+
+fn local_job(context: &HostContext, item: &PlaylistItem) -> Result<CacheJobSpec, ApiError> {
+    use local_video::Reason;
+    let MediaSource::Local { file_id, .. } = &item.media_source else {
+        return Err(Reason::InvalidRequest.into());
+    };
+    let revision = with_app(|app| {
+        let offered = context.desktop || local_video::source::installed();
+        if !offered || !app.native().local_split_ready {
+            return Err(local_unavailable());
+        }
+        Ok(app.local_library()?.input(file_id)?.revision())
+    })?;
+    let path = checked_log_path(context, "local_split", &item.id).map_err(|error| {
+        if error.code == "overlap" {
+            Reason::Overlap
+        } else {
+            Reason::WriteFailed
+        }
+    })?;
+    let job = local::job(item, revision, &context.cache_root, path)?;
+    crate::cache_runtime::validate_job_fields(&job).map_err(|_| Reason::InvalidRequest)?;
+    Ok(job)
+}
+
+fn checked_job(
+    context: &HostContext,
+    item: &PlaylistItem,
+    cookie: &str,
+    policy: &CachePolicy,
+    effective: &MediaSelection,
+) -> Result<CacheJobSpec, ApiError> {
+    let spec = job(context, item, cookie, policy, effective)?;
+    crate::cache_runtime::validate_job_fields(&spec).map_err(cache_error)?;
+    Ok(spec)
 }
 
 fn job(
@@ -532,10 +702,10 @@ fn job(
     policy: &CachePolicy,
     effective: &MediaSelection,
 ) -> Result<CacheJobSpec, ApiError> {
-    let source = if item.media_source.is_bilibili() {
-        policy.download_source.as_str()
-    } else {
-        "native"
+    let source = match item.media_source {
+        MediaSource::Bilibili => policy.download_source.as_str(),
+        MediaSource::YouTube { .. } => "native",
+        MediaSource::Local { .. } => return Err(local_unavailable()),
     };
     let executor = match source {
         "native" => crate::cache_runtime::Executor::Native,
@@ -568,7 +738,7 @@ fn job(
         item,
         crate::cache_runtime::orchestration::JobInputs {
             cache_root: context.cache_root.clone(),
-            log_file: item_log_path(&context.directory, source, &item.id)?,
+            log_file: checked_log_path(context, source, &item.id)?,
             cookie: cookie.into(),
             user_agent: crate::native_video::USER_AGENT.into(),
             referer: "https://www.bilibili.com/".into(),
@@ -592,12 +762,19 @@ fn job(
     Ok(job)
 }
 
+fn local_unavailable() -> ApiError {
+    ApiError::new(503, "missing_component", "missing_component")
+}
+
 pub(super) fn supplement(
     context: &HostContext,
     item: &PlaylistItem,
     cookie: &str,
     page: u32,
 ) -> Result<(), ApiError> {
+    if !matches!(item.media_source, MediaSource::Bilibili) {
+        return Err(ApiError::invalid("invalid_request"));
+    }
     let (policy, player, cast_avc) = with_app(|app| {
         Ok((
             app.native().cache_policy.clone(),
@@ -640,30 +817,66 @@ pub(super) fn retry(
             .position(|live| {
                 live.id == item.id && live.item_incarnation_id == item.item_incarnation_id
             })
-            .ok_or_else(|| ApiError::new(409, "stale_item", "此歌曲已更换"))?;
+            .ok_or_else(|| {
+                let message = if item.media_source.is_local() {
+                    "stale_item"
+                } else {
+                    "此歌曲已更换"
+                };
+                ApiError::new(409, "stale_item", message)
+            })?;
         crate::cache_runtime::orchestration::validate_manual_retry(
             &items[position].cache_status,
             force,
             position < policy.max_cache_items,
         )
-        .map_err(|error| ApiError::new(409, &error.kind, error.message))?;
+        .map_err(|error| {
+            let message = if item.media_source.is_local() {
+                error.kind.clone()
+            } else {
+                error.message
+            };
+            ApiError::new(409, &error.kind, message)
+        })?;
         Ok((
             app.native().cache_policy.clone(),
             app.native().player_media.clone(),
             app.native().cast.connected,
         ))
     })?;
-    if item.media_source.is_bilibili()
+    let effective = match item.media_source {
+        MediaSource::Bilibili => {
+            MediaSelection::for_output(&policy, &player, context.desktop, cast_avc)
+        }
+        MediaSource::YouTube { .. } => {
+            MediaSelection::for_youtube(&policy, &player, context.desktop)
+        }
+        MediaSource::Local { .. } => {
+            return crate::cache_runtime::orchestration::retry_native_host(
+                local_job(context, item)?,
+                force,
+            )
+            .map_err(|error| match error.kind.as_str() {
+                "retry_not_allowed" | "item_incarnation_mismatch" => {
+                    ApiError::new(409, &error.kind, error.kind.clone())
+                }
+                _ => serde_json::from_value::<local_video::Reason>(json!(error.kind))
+                    .unwrap_or(local_video::Reason::BackendFailure)
+                    .into(),
+            });
+        }
+    };
+    if matches!(item.media_source, MediaSource::Bilibili)
         && let Some(message) =
             crate::desktop_login::download_login_error(&policy.download_source, cookie)
     {
         crate::cache_runtime::append_log(
-            &item_log_path(&context.directory, &policy.download_source, &item.id)?,
+            &checked_log_path(context, &policy.download_source, &item.id)?,
             &format!("download_login_required source={}", policy.download_source),
         );
         return Err(ApiError::new(403, "download_login_required", message));
     }
-    if item.media_source.is_bilibili()
+    if matches!(item.media_source, MediaSource::Bilibili)
         && !policy.available_with(
             context.desktop && context.bbdown.is_some(),
             context.desktop && context.aria2().is_some(),
@@ -677,7 +890,7 @@ pub(super) fn retry(
     }
     if context.desktop
         && !(player.usable()
-            || item.media_source.is_bilibili()
+            || matches!(item.media_source, MediaSource::Bilibili)
                 && policy.download_source == "downkyi"
                 && player.details["hevc_supported"] == true)
     {
@@ -687,11 +900,6 @@ pub(super) fn retry(
             "Host player reports no AVC decode support; this media backend requires AVC",
         ));
     }
-    let effective = if item.media_source.is_bilibili() {
-        MediaSelection::for_output(&policy, &player, context.desktop, cast_avc)
-    } else {
-        MediaSelection::for_youtube(&policy, &player, context.desktop)
-    };
     crate::cache_runtime::orchestration::retry_native_host(
         job(context, item, cookie, &policy, &effective)?,
         force,
@@ -710,6 +918,9 @@ pub(super) fn retry(
 mod log_tests {
     use super::*;
     use crate::cache_runtime::download_hook;
+
+    mod local_source;
+    mod local_split;
 
     #[test]
     fn cache_usage_ignores_private_roots_during_snapshot_refresh() {
@@ -768,6 +979,7 @@ mod log_tests {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             local_media: std::sync::Mutex::default(),
             desktop_installation: None,
+            cleanup: Default::default(),
             bbdown: None,
             aria2: std::sync::Mutex::new(None),
             aria2_prepare: std::sync::Mutex::new(()),
@@ -916,7 +1128,7 @@ schema_version:1,item,position:"tail".into(),requester_name:"Alice".into(),reset
     // again only after that cleanup.
     fn host_scenario(
         hook: impl Fn(&download_hook::Download<'_>) -> download_hook::Outcome + Send + Sync + 'static,
-        body: impl FnOnce(&HostContext),
+        body: impl FnOnce(&mut HostContext),
     ) {
         use crate::app_state::AppStateRequest;
         use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -926,8 +1138,8 @@ schema_version:1,item,position:"tail".into(),requester_name:"Alice".into(),reset
         let global = crate::app_state::native_session::GLOBAL_APP_TEST_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let context = catch_unwind(|| ready_fixture(0));
-        let outcome = match &context {
+        let mut context = catch_unwind(|| ready_fixture(0));
+        let outcome = match &mut context {
             Ok(context) => {
                 let installed = download_hook::install(context.cache_root.clone(), hook);
                 let outcome = catch_unwind(AssertUnwindSafe(|| body(context)));
@@ -1400,7 +1612,7 @@ schema_version:1,item,position:"tail".into(),requester_name:"Alice".into(),reset
         assert_eq!(item_log_path(&root, "native", "first").unwrap(), first);
         assert_eq!(std::fs::read(first).unwrap(), content);
         assert_eq!(std::fs::read(second).unwrap(), b"second task");
-        for source in ["native", "bbdown", "downkyi"] {
+        for source in LOG_SOURCES {
             let old = item_log_path(&root, source, "obsolete").unwrap();
             assert_eq!(old, root.join(format!("logs/{source}/obsolete.log")));
             std::fs::write(old, b"old task").unwrap();
@@ -1420,7 +1632,7 @@ schema_version:1,item,position:"tail".into(),requester_name:"Alice".into(),reset
             Ok(())
         })
         .unwrap();
-        for source in ["native", "bbdown", "downkyi"] {
+        for source in LOG_SOURCES {
             assert!(!root.join(format!("logs/{source}/obsolete.log")).exists());
         }
         assert!(diagnostic.exists());

@@ -116,6 +116,14 @@ impl Controller {
         self.anchor = self.position;
         self.clock = None;
     }
+    /// Another song: nothing of the last one's place is left.
+    fn start_over(&mut self) {
+        self.position = 0.0;
+        self.anchor = 0.0;
+        self.duration = 0.0;
+        self.clock = None;
+        self.completed = false;
+    }
     pub(super) fn fail(&mut self, code: &str) {
         self.freeze(Instant::now());
         self.version = self.version.wrapping_add(1);
@@ -265,11 +273,22 @@ pub(crate) fn command(identity: &Identity, body: &Value) -> Result<Value, ApiErr
             }
         }
         app.native().revision += 1;
-        app.native_snapshot(host)
+        app.native_snapshot_for_client(host, identity)
     })
 }
 
+/// The current song is a prepared local video that only the player shows.
+fn beyond_pipeline(app: &AppState) -> bool {
+    app.current_program()
+        .ok()
+        .and_then(|input| input.current_item)
+        .is_some_and(|item| output::beyond_pipeline(app, &item))
+}
+
 fn request_native(app: &mut AppState) -> Result<(), ApiError> {
+    if beyond_pipeline(app) {
+        return Err(output::local_format());
+    }
     let observation = app.native_snapshot(true)?["player_status"].clone();
     let program = output::signature(app, true).ok();
     let c = &mut app.native().local_output.controller;
@@ -641,10 +660,27 @@ struct Plan {
 fn plan(app: &mut AppState, instant: Instant, paint: bool) -> Result<Option<Plan>, ApiError> {
     let mut c = app.native().local_output.controller.clone();
     if !c.owns_playback && !c.selected {
+        // The note why the check ended belongs to the song that ended it.
+        if let Some(song) = app.native().local_output.output.declined.take()
+            && output::signature(app, true).ok().as_deref() == Some(&song)
+        {
+            app.native().local_output.output.declined = Some(song);
+        }
         return Ok(None);
     }
     if app.native().local_output.busy {
         return Ok(None);
+    }
+    // The queue reached a local video beyond this pipeline: the ordinary player
+    // goes on with it instead of an error that only a person could leave.
+    if c.selected
+        && c.background.is_none()
+        && c.transition.is_none_or(|end| instant >= end)
+        && beyond_pipeline(app)
+    {
+        request_local(app);
+        app.native().local_output.output.declined = output::signature(app, true).ok();
+        c = app.native().local_output.controller.clone();
     }
     let facts = match app.native_output_audio_facts() {
         Ok(f) => Some(f),
@@ -657,11 +693,7 @@ fn plan(app: &mut AppState, instant: Instant, paint: bool) -> Result<Option<Plan
         .transpose()?;
     if program != c.program {
         c.program = program.clone();
-        c.position = 0.0;
-        c.anchor = 0.0;
-        c.duration = 0.0;
-        c.clock = None;
-        c.completed = false;
+        c.start_over();
         c.restart = false;
     }
     if c.selected && facts.is_some() {
@@ -669,6 +701,22 @@ fn plan(app: &mut AppState, instant: Instant, paint: bool) -> Result<Option<Plan
     }
     let program = output::signature(app, true).ok();
     let facts = app.native_output_audio_facts().ok();
+    // Only a local video has tracks that the running pipeline did not open.
+    if c.selected
+        && c.background.is_none()
+        && c.started == program
+        && !c.restart
+        && let Some(facts) = &facts
+        && let Some(running) = &app.native().local_output.output.running
+        && running
+            .tracks
+            .get()
+            .is_some_and(|tracks| !tracks.contains(&facts.track))
+    {
+        c.freeze(instant);
+        c.restart = true;
+        c.bump();
+    }
     if c.transition.is_some_and(|t| instant >= t) {
         c.transition = None;
     }
@@ -1059,6 +1107,95 @@ pub(crate) fn test_background_playback(app: &mut AppState) {
     c.anchor = c.position;
     background_sound(app, &program, BackgroundSound::Started(120.));
     plan(app, Instant::now() + Duration::from_secs(5), true).unwrap();
+}
+
+#[cfg(test)]
+fn run_at(app: &mut AppState, position: f64, tracks: &[&str]) {
+    request_native(app).unwrap();
+    output::test_running(app, tracks);
+    let program = output::signature(app, true).ok();
+    let c = &mut app.native().local_output.controller;
+    c.position = position;
+    c.duration = 60.0;
+    c.program = program.clone();
+    c.started = program;
+    c.restart = false;
+    c.pending = false;
+}
+
+/// `opened` holds the selected track, and only a choice outside it restarts.
+#[cfg(test)]
+pub(crate) fn test_unopened_track(opened: &[&str]) {
+    with_app(|app| {
+        run_at(app, 7.0, opened);
+        assert_eq!(
+            plan(app, Instant::now(), false)?.unwrap().action,
+            Action::Keep
+        );
+        run_at(app, 7.0, &["another"]);
+        let stop = plan(app, Instant::now(), false)?.unwrap();
+        assert_eq!(stop.action, Action::Stop);
+        assert!(stop.program.is_some());
+        app.native().local_output.output.end(2, false, None);
+        let c = &mut app.native().local_output.controller;
+        assert!(c.selected && c.playing && c.error.is_none());
+        c.restart = false;
+        let start = plan(app, Instant::now(), false)?.unwrap();
+        assert_eq!((start.action, start.position), (Action::Start, 7.0));
+        app.native().local_output.controller = Controller::default();
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// The current song is a prepared local video beyond the pipeline.
+#[cfg(test)]
+pub(crate) fn test_local_format_returns_to_the_player() {
+    with_app(|app| {
+        let error = request_native(app).unwrap_err();
+        assert_eq!(
+            (error.status, error.code.as_str()),
+            (409, "cast_output_local_format")
+        );
+        assert!(!app.native().local_output.controller.owns_playback);
+        // The queue brought the song while the check was running.
+        output::test_running(app, &["before"]);
+        app.native().local_output.controller = Controller {
+            selected: true,
+            owns_playback: true,
+            local_preview: true,
+            playing: true,
+            position: 41.0,
+            program: Some("the song before".into()),
+            started: Some("the song before".into()),
+            transition: Some(Instant::now() + Duration::from_secs(5)),
+            ..Controller::default()
+        };
+        plan(app, Instant::now(), false)?;
+        assert!(
+            app.native().local_output.controller.selected,
+            "not during the break between two songs"
+        );
+        app.native().local_output.controller.transition = None;
+        assert_eq!(
+            plan(app, Instant::now(), false)?.unwrap().action,
+            Action::Stop
+        );
+        let c = &app.native().local_output.controller;
+        assert!(!c.selected && c.playing && c.error.is_none());
+        assert_eq!(c.position, 0.0, "the song starts at its beginning");
+        app.native().local_output.output.end(2, false, None);
+        app.native().local_output.controller = Controller::default();
+        assert!(plan(app, Instant::now(), false)?.is_none());
+        let note =
+            |app: &mut AppState| app.native().local_output.output.snapshot()["last_error"].clone();
+        assert_eq!(note(app), "cast_output_local_format");
+        app.native().local_output.output.declined = Some("the song before".into());
+        plan(app, Instant::now(), false)?;
+        assert!(note(app).is_null());
+        Ok(())
+    })
+    .unwrap();
 }
 
 #[cfg(test)]

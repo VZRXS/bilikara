@@ -78,20 +78,25 @@ pub(crate) fn run() {
     let startup_log_for_setup = startup_log.clone();
     let builder = tauri::Builder::default();
     #[cfg(target_os = "linux")]
-    let builder = builder
-        .manage(crate::native_media::NativeMedia::default())
-        .on_page_load(|webview, payload| {
-            // A reloaded or navigated Host document cannot leave its program
-            // playing under the next one.
-            if webview.label() == "main"
-                && payload.event() == tauri::webview::PageLoadEvent::Started
+    let builder = builder.manage(crate::native_media::NativeMedia::default());
+    let builder = builder.on_page_load(|webview, payload| {
+        // A reloaded or navigated Host document cannot leave its program
+        // playing under the next one.
+        if webview.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started {
+            crate::local_video::retire_document(
+                webview
+                    .try_state::<backend_process::BackendProcess>()
+                    .map(|state| state.inner().clone()),
+            );
+            #[cfg(target_os = "linux")]
             {
                 use tauri::Manager;
                 let app = webview.app_handle();
                 app.state::<crate::native_media::NativeMedia>()
                     .retire_document(app);
             }
-        });
+        }
+    });
     let run_result = builder
         .manage(presentation::PresentationState::default())
         .manage(crate::bilibili_login::LoginWindows::default())
@@ -112,6 +117,7 @@ pub(crate) fn run() {
             window_lifecycle::set_host_update_preferences,
             backend_process::start_desktop_update,
             backend_process::cancel_desktop_update,
+            crate::local_video::local_video,
             platform::open_external_web_url,
             platform::open_location_settings,
             crate::bilibili_login::open_bilibili_login,

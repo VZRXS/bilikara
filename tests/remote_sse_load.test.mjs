@@ -10,6 +10,7 @@ import { parseOptions, runLoad, summary } from '../tools/load_test_remote_sse.mj
 import { runNative, root } from './desktop_construction_support.mjs';
 import { buildNativeHost } from './native_runtime_artifacts.mjs';
 import { RunningHost } from './native_host_support.mjs';
+import {allowLocal, localLibrary, playedRecords, states} from './local_video_records_support.mjs';
 
 // Keep socket deadlines real while Node's test clock controls only the load
 // duration and reconnect delay. A fixed wall window cannot prove two timeouts.
@@ -124,6 +125,33 @@ test('HTTP, wrong content type, interrupted and quiet timed-out streams fail and
         registeredReconnects: reconnects.mock.callCount(), openSockets: service.sockets.size}));
       throw error;
     } finally {t.mock.timers.tick(800); await run; t.mock.reset(); t.mock.timers.reset(); syncBuiltinESMExports(); await service.close();}
+  }
+});
+
+test('concurrent LAN readers share only their scope across repeated switches and reconnects', async t => {
+  const {host, remote} = await localLibrary(t, await buildNativeHost(), playedRecords(true));
+  await remote.api('/api/remote-identity/register', {name:'Guest'});
+  const readers = Array.from({length:6}, (_, i) => states(i % 3 ? remote : host));
+  try {
+    const first = await Promise.all(readers.map(stream => stream.next()));
+    const version = first[0].value.queue_version;
+    for (const enabled of [false, true, false, true]) {
+      await allowLocal(host, enabled);
+      const revision = (await host.api('/api/state')).state_revision;
+      await readers[1].return();
+      readers[1] = states(remote);
+      await Promise.all(readers.map(async (stream, index) => {
+        let next;
+        do { next = (await stream.next()).value; } while (next.state_revision < revision);
+        const allowed = enabled || index % 3 === 0;
+        assert.equal(next.queue_version, version);
+        assert.equal(next.session_history.length, allowed ? 1 : 0);
+        assert.equal(next.played_export_preview?.count, allowed ? undefined : 4);
+        assert.equal(JSON.stringify(next).includes('PRIVATE-PAST'), allowed);
+      }));
+    }
+  } finally {
+    await Promise.all(readers.map(stream => stream.return()));
   }
 });
 

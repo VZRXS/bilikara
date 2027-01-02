@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-local-video"
+description = "Enables the local_video command without any pre-configured scope."
+commands.allow = ["local_video"]
+
+[[permission]]
+identifier = "deny-local-video"
+description = "Denies the local_video command without any pre-configured scope."
+commands.deny = ["local_video"]

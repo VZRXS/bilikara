@@ -34,6 +34,7 @@
     "allow-set-host-update-preferences",
     "allow-start-desktop-update",
     "allow-cancel-desktop-update",
+    "allow-local-video",
     "allow-open-external-web-url",
     "allow-open-location-settings",
     "allow-open-bilibili-login",
