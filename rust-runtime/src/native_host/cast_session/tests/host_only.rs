@@ -363,6 +363,48 @@ fn l2_stands_aside_for_a_song_only_the_host_plays() {
     }
 }
 
+/// The pause belonged to the song before.
+#[test]
+#[ignore = "real composited cast that a paused receiver leaves"]
+fn l2_a_song_chosen_out_of_a_pause_is_sung_by_the_host_at_once() {
+    let _serial = serial();
+    let _small = SmallShow::new();
+    for (way, settles) in [
+        ("next", false),
+        ("next", true),
+        ("play-now", true),
+        ("remove", false),
+    ] {
+        let host = Host::with_duration(30);
+        host.use_long_media();
+        localize(&host, "song-two", &[1], BLOCK, true);
+        let (_receiver, _) = start_l2(&host, false, false);
+        seek(&host, 9.0);
+        host.wait(|s| {
+            // Before or after the receiver plays from the new place.
+            s["cast"]["busy"] == false
+                && s["cast"]["position"].as_f64() > Some(if settles { 9.5 } else { 8.0 })
+        });
+        assert_eq!(host.command("pause")["cast"]["is_paused"], true);
+        match way {
+            "next" => drop(host.command("next")),
+            "play-now" => drop(
+                host.post("/api/playlist/play-now", json!({"item_id":"song-two"}))
+                    .unwrap(),
+            ),
+            _ => drop(
+                host.post("/api/playlist/remove", json!({"item_id":"song-one"}))
+                    .unwrap(),
+            ),
+        }
+        let snapshot = host.wait(|s| aside(s, "song-two"));
+        stands_aside(&snapshot);
+        let resume = &snapshot["cast"]["resume"];
+        assert_eq!(resume["position"], 0.0, "{way} {settles}");
+        assert_eq!(resume["is_paused"], false, "{way} {settles}");
+    }
+}
+
 /// Local songs follow each other in the one stream like any others.
 #[test]
 #[ignore = "real composited cast of local songs"]
@@ -465,6 +507,12 @@ fn a_second_end_of_a_local_song_changes_nothing() {
 #[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real reconnect"]
 fn a_reconnect_to_a_song_only_the_host_plays_keeps_the_connection() {
     let _serial = serial();
+    for singing in [false, true] {
+        reconnects_to_a_song_only_the_host_plays(singing);
+    }
+}
+/// `singing`: the page already plays what it got back when the receiver was lost.
+fn reconnects_to_a_song_only_the_host_plays(singing: bool) {
     let song = Song::of("file", false, None, |host| {
         localize(host, "song-one", &[1], None, true)
     });
@@ -472,6 +520,25 @@ fn a_reconnect_to_a_song_only_the_host_plays_keeps_the_connection() {
     song.tv(|tv| tv.offline = true);
     song.until(30.0, |s| !s["cast"]["auto_reconnect"].is_null());
     localize(&song.host, "song-one", &[1], BLOCK, true);
+    if singing {
+        played_by_the_host(&song.host);
+        for _ in 0..2 {
+            let seq = song.host.snapshot()["player_control_command"]["seq"].clone();
+            (song.host)
+                .post("/api/player/control-ack", json!({"seq":seq}))
+                .unwrap();
+        }
+        let s = song.host.snapshot();
+        (song.host)
+            .post(
+                "/api/player/status",
+                json!({"playback_generation":s["playback_generation"],
+                    "item_id":s["current_item"]["id"],"status_sequence":2,
+                    "observed_phase":"playing","is_paused":false,"play_intent":true,
+                    "current_time":27.0,"duration":30.0}),
+            )
+            .unwrap();
+    }
     let starts = song.starts();
     song.tv(|tv| {
         tv.state = "STOPPED";
@@ -480,7 +547,22 @@ fn a_reconnect_to_a_song_only_the_host_plays_keeps_the_connection() {
     let snapshot = song.until(20.0, |s| aside(s, "song-one"));
     stands_aside(&snapshot);
     assert_eq!(song.starts(), starts);
+    assert_eq!(snapshot["cast"]["is_paused"], false);
+    if singing {
+        // Nobody stops the singer or sets the song back, now or at the end of
+        // the connection.
+        assert!(snapshot["player_control_command"].is_null());
+        assert!(snapshot["cast"]["resume"].is_null());
+        assert_eq!(snapshot["cast"]["resume_pending"], false);
+        assert_eq!(snapshot["cast"]["position"], 27.0);
+        song.host.post("/api/cast/disconnect", json!({})).unwrap();
+        let after = song.until(20.0, |s| s["cast"]["connected"] == false);
+        assert!(after["player_control_command"].is_null());
+        assert!(after["cast"]["resume"].is_null());
+        return;
+    }
     assert!(snapshot["cast"]["resume"]["position"].as_f64().unwrap() > 5.0);
+    assert_eq!(snapshot["cast"]["resume"]["is_paused"], false);
     next(&song.host);
     song.sings("song-two");
 }

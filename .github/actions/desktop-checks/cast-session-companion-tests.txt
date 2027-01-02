@@ -171,6 +171,7 @@ native_host::cast_session::tests::host_only::a_receiver_connected_during_a_song_
 native_host::cast_session::tests::host_only::a_reconnect_to_a_song_only_the_host_plays_keeps_the_connection
 native_host::cast_session::tests::host_only::a_second_end_of_a_local_song_changes_nothing
 native_host::cast_session::tests::host_only::a_song_only_the_host_plays_chosen_by_hand_silences_the_receiver
+native_host::cast_session::tests::host_only::l2_a_song_chosen_out_of_a_pause_is_sung_by_the_host_at_once
 native_host::cast_session::tests::host_only::l2_local_songs_share_one_stream_with_the_others
 native_host::cast_session::tests::host_only::l2_stands_aside_for_a_song_only_the_host_plays
 native_host::cast_session::tests::host_only::local_songs_end_and_reconnect_near_their_end_like_others

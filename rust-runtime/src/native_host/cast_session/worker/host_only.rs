@@ -9,19 +9,38 @@ use super::*;
 
 /// Whether a composited cast has to end for the current song. Its stream runs
 /// ahead: if the song before ended by itself, the receiver first shows the rest
-/// of it. A song that somebody chose waits for nothing.
-pub(super) fn ends_show(id: u64, shared: Option<&show::Shared>) -> Result<bool, ApiError> {
+/// of it. A song that somebody chose waits for nothing. Without a show one is
+/// about to begin; `before` is the song that the receiver showed last.
+pub(super) fn ends_show(
+    id: u64,
+    shared: Option<&show::Shared>,
+    before: Option<&(String, String)>,
+) -> Result<bool, ApiError> {
     with_app(|app| {
         let s = &app.native().cast;
         if s.operation != id || !s.output_enabled || s.handoff.blocked() {
             return Ok(false);
         }
         let input = app.current_program()?;
-        if !(input.current_item.as_ref()).is_some_and(|item| media::host_only(app, item)) {
+        let Some(item) = (input.current_item.as_ref()).filter(|item| media::host_only(app, item))
+        else {
+            return Ok(false);
+        };
+        let (on, program) = (shared.map(|s| s.on()), input.program_epoch);
+        if let (Some(shared), Some(on)) = (shared, &on)
+            && on.program == program
+            && !shared.passed(program)
+        {
             return Ok(false);
         }
-        let program = input.program_epoch;
-        Ok(shared.is_none_or(|s| s.on().program != program || s.passed(program)))
+        let before = on.as_ref().map(|on| &on.song).or(before);
+        if before.is_some_and(|(id, inc)| *id != item.id || *inc != item.item_incarnation_id) {
+            // Somebody chose it out of another song. Neither the place nor the
+            // pause of that one goes with it.
+            let s = &mut app.native().cast;
+            (s.position, s.paused, s.held_show) = (0.0, false, None);
+        }
+        Ok(true)
     })
 }
 

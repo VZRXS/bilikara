@@ -1361,6 +1361,7 @@ fn suspend_failed_output(
         if state.operation != id || state.cancel.is_cancelled() {
             return Err(error("cancelled"));
         }
+        let mut plays_on = false;
         if let Some(retry) = state.reconnect.clone() {
             if !end_recovery || Instant::now() >= retry.deadline || !reconnect_current(app, &retry)
             {
@@ -1370,7 +1371,19 @@ fn suspend_failed_output(
             s.reconnect = None;
             s.position = retry.position;
             s.paused = true;
+            if failure.code == media::LOCAL_ONLY {
+                // The Host got the song back when the receiver was lost. What it
+                // plays since then goes on and is neither stopped nor set back.
+                s.position = retry.local_progress.unwrap_or(retry.position);
+                s.paused = retry.was_paused;
+                plays_on =
+                    !s.owns_playback && !s.resume_status_pending && retry.local_progress.is_some();
+            }
             s.clear_published_resume();
+            if plays_on {
+                // Or the end of this connection would hand it back once more.
+                s.resume = None;
+            }
         }
         let aside = (app.current_program()?.current_item)
             .filter(|_| failure.code == media::LOCAL_ONLY)
@@ -1393,7 +1406,9 @@ fn suspend_failed_output(
         s.control_busy = false;
         s.delivered = false;
         s.receiver_state = None;
-        hand_back_local(app, id)?;
+        if !plays_on {
+            hand_back_local(app, id)?;
+        }
         app.native().revision += 1;
         Ok(())
     })
@@ -4602,7 +4617,8 @@ async fn play_show(
             }
             // Before anybody's choice leads the receiver to a new address.
             let shared = running.as_ref().map(|r| r.show.shared.clone());
-            if host_only::ends_show(id, shared.as_deref())? {
+            let before = opening.as_ref().map(|next| &next.before);
+            if host_only::ends_show(id, shared.as_deref(), before)? {
                 return Ok(ShowExit::HostOnly);
             }
             if let Some(r) = &mut running && leaving.is_none() {
@@ -4724,6 +4740,10 @@ async fn play_show(
             }
             if let Some(next) = &mut opening {
                 with_app(|app| next.take(app))?;
+                // What was pressed just now can have led to such a song.
+                if host_only::ends_show(id, None, Some(&next.before))? {
+                    return Ok(ShowExit::HostOnly);
+                }
                 if next.parked {
                     tokio::time::sleep(Duration::from_millis(30)).await;
                     continue;
