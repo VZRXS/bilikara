@@ -224,6 +224,7 @@ const state = {
   },
   remoteIdentityChecking: true,
   remoteIdentitySaving: false,
+  remoteAwaySaving: false,
   remoteSessionReentering: false,
   remoteIdentityModalMode: "register",
   remoteIdentityError: "",
@@ -410,6 +411,7 @@ const elements = {
   remoteSourcesModePanels: document.querySelectorAll("[data-remote-sources-panel]"),
   remoteRequestSourcesPanel: document.getElementById("remote-request-sources-panel"),
   remoteIdentityName: document.getElementById("remote-identity-name"),
+  remoteIdentityAway: document.getElementById("remote-identity-away"),
   remoteIdentityRename: document.getElementById("remote-identity-rename"),
   remoteIdentityModal: document.getElementById("remote-identity-modal"),
   remoteIdentityBackdrop: document.getElementById("remote-identity-backdrop"),
@@ -684,10 +686,10 @@ function requesterBadgeText(requesterName) {
   return normalized ? t("request.requesterBadge", { name: normalized }) : "";
 }
 
-function renderListRequester(node, name, userId) {
+function renderListRequester(node, name, userId, away) {
   if (!node) return;
   if (window.BilikaraMediaList) {
-    window.BilikaraMediaList.renderRequester(node, name, t, userId);
+    window.BilikaraMediaList.renderRequester(node, name, t, userId, away);
   } else {
     const label = requesterBadgeText(name);
     node.textContent = label;
@@ -1990,6 +1992,30 @@ function syncPastNames(snapshot) {
     });
 }
 
+function ownSessionEntry() {
+  const { registered, userId } = state.remoteIdentity;
+  const entries = registered && state.data?.session_user_entries;
+  return Array.isArray(entries) ? entries.find((entry) => entry.id === userId) : undefined;
+}
+
+async function toggleRemoteAway() {
+  const entry = ownSessionEntry();
+  if (typeof entry?.away !== "boolean" || state.remoteAwaySaving) return;
+  const away = !entry.away;
+  state.remoteAwaySaving = true;
+  renderRemoteIdentity();
+  try {
+    await apiPostExactStateCommand("/api/session-users/away", { away });
+    setAppMessage(t(!away ? "remoteIdentity.markedBack"
+      : state.data.session_user_entries.every((user) => user.away) ? "session.allAway" : "remoteIdentity.markedAway"));
+  } catch (error) {
+    setAppMessage(error?.message || t("error.requestFailed"), true);
+  } finally {
+    state.remoteAwaySaving = false;
+    renderRemoteIdentity();
+  }
+}
+
 function renderRemoteIdentity() {
   const identity = state.remoteIdentity;
   const registered = Boolean(identity.registered && identity.name);
@@ -2003,6 +2029,16 @@ function renderRemoteIdentity() {
     const unavailable = window.BilikaraRemoteTransport?.mode === "internet" && !(state.data?.session_user_edit_version >= 1);
     elements.remoteIdentityRename.disabled = !registered || state.remoteIdentitySaving || unavailable;
     elements.remoteIdentityRename.title = unavailable ? t("remoteIdentity.upgradeRequired") : t("remoteIdentity.rename");
+  }
+  const away = elements.remoteIdentityAway;
+  if (away) {
+    const entry = ownSessionEntry();
+    // Neither an older Host nor a public room says whether somebody is away.
+    away.hidden = typeof entry?.away !== "boolean";
+    away.disabled = state.remoteIdentitySaving || state.remoteAwaySaving;
+    if (state.remoteAwaySaving) away.setAttribute("aria-busy", "true");
+    else away.removeAttribute("aria-busy");
+    write(away, t(entry?.away ? "remoteIdentity.back" : "remoteIdentity.away"));
   }
   if (pastNamesSelect) {
     const anchor = modalOpen ? elements.remoteIdentityInput : document.getElementById("remote-requester-row");
@@ -9046,6 +9082,7 @@ function queueRenderSignatureForItem(item, index) {
     incarnation: String(item?.item_incarnation_id || ""),
     title: String(item?.display_title || ""),
     requester: String(item?.requester_name || ""),
+    away: Boolean(globalThis.BilikaraMediaList?.isAway?.(item?.requester_user_id)),
     cacheStatus: String(item?.cache_status || ""),
   };
 }
@@ -9090,7 +9127,8 @@ function renderQueue(playlist) {
     node.querySelector(".queue-badge-label").textContent = String(index + 1);
     node.querySelector(".queue-title").textContent = item.display_title;
     const requesterNode = node.querySelector(".queue-requester");
-    renderListRequester(requesterNode, item.requester_name, item.requester_user_id);
+    const away = Boolean(globalThis.BilikaraMediaList?.isAway?.(item.requester_user_id));
+    renderListRequester(requesterNode, item.requester_name, item.requester_user_id, away);
     syncQueueItemCacheStatus(node, item);
     elements.queueList.appendChild(node);
   });
@@ -11252,6 +11290,7 @@ elements.remoteKeyShiftInput?.addEventListener("keydown", async (event) => {
   await setRemoteKeyShift(event.target.value);
 });
 
+elements.remoteIdentityAway?.addEventListener("click", toggleRemoteAway);
 elements.remoteIdentityRename?.addEventListener("click", openRemoteIdentityRename);
 elements.remoteIdentityCancel?.addEventListener("click", closeRemoteIdentityRename);
 elements.remoteIdentityClose?.addEventListener("click", closeRemoteIdentityRename);

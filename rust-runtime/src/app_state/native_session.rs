@@ -3142,6 +3142,45 @@ impl AppState {
         Ok(())
     }
 
+    /// The song waits once the last one leaves. This is the pause of every pause
+    /// button, so that it reaches a TV too. It comes before the change: a player
+    /// that is busy for a moment refuses both, and the press can be repeated.
+    pub(crate) fn native_pause_for_last(
+        &mut self,
+        identity: &Identity,
+        user_id: &str,
+        now: f64,
+    ) -> Result<(), ApiError> {
+        let Some(data) = self
+            .data
+            .as_ref()
+            .filter(|data| data.last_to_leave(user_id))
+        else {
+            return Ok(());
+        };
+        let Some(item) = &data.current_item else {
+            return Ok(());
+        };
+        let pause = json!({"action":"pause","item_id":item.id,
+            "playback_generation":data.playback_generation});
+        let cast = &self.native_session.cast;
+        if cast.owns_playback && cast.paused {
+            return Ok(());
+        }
+        match self.native_control(identity, &pause, now) {
+            Err(error)
+                if matches!(
+                    error.code.as_ref(),
+                    "cast_busy" | "cast_not_active" | "player_busy"
+                ) =>
+            {
+                Err(error)
+            }
+            // A cast that lost its receiver stands still already.
+            _ => Ok(()),
+        }
+    }
+
     pub(crate) fn native_ack(&mut self, identity: &Identity, body: &Value) -> Result<(), ApiError> {
         self.native_authorize(identity, true)?;
         if self.native_session.cast.owns_playback

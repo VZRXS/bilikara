@@ -40,7 +40,7 @@
   // hue, adjacent joiners by at least 63deg); a ninth member starts over.
   const JOIN_TONES = ["0", "5", "2", "3", "6", "4", "1", "7"];
   const memberKey = name => name.normalize("NFC").trim();
-  let members = { byId: new Map(), byName: new Map(), signature: "" };
+  let members = { byId: new Map(), byName: new Map(), away: new Set(), signature: "" };
   // Each toned node remembers whom it names, so a roster change can re-tone it.
   const toneSources = new WeakMap();
 
@@ -83,16 +83,17 @@
   // Every snapshot carries the roster; only a changed roster re-tones the
   // nodes already on screen.
   function setMembers(entries) {
-    const byId = new Map(), byName = new Map();
+    const byId = new Map(), byName = new Map(), away = new Set();
     for (const entry of Array.isArray(entries) ? entries : []) {
       const order = entry?.join_order;
       if (typeof entry?.id !== "string" || !Number.isInteger(order) || order < 0) continue;
       byId.set(entry.id, order);
+      if (entry.away === true) away.add(entry.id);
       if (typeof entry.name === "string") byName.set(memberKey(entry.name), order);
     }
-    const signature = JSON.stringify([[...byId], [...byName]]);
+    const signature = JSON.stringify([[...byId], [...byName], [...away]]);
     if (signature === members.signature) return;
-    members = { byId, byName, signature };
+    members = { byId, byName, away, signature };
     for (const node of document.querySelectorAll("[data-requester-tone]")) {
       const source = toneSources.get(node);
       if (source) applyNameTone(node, source.name, source.id);
@@ -101,19 +102,26 @@
 
   const rendered = new WeakMap();
 
-  function renderRequester(node, requesterName, translate, requesterUserId) {
+  // Only a member has this state: no older label and no name alone.
+  function isAway(userId) {
+    return typeof userId === "string" && members.away.has(userId);
+  }
+
+  function renderRequester(node, requesterName, translate, requesterUserId, away = false) {
     if (!node) return;
     const name = String(requesterName || "").trim();
     const pattern = translate("request.requesterBadge", { name: "\uFFFC" });
     const label = pattern.includes("\uFFFC") ? pattern : "Requester \uFFFC";
+    const state = name && away ? translate("session.away") : "";
     const prior = rendered.get(node);
-    if (prior?.name === name && prior.label === label) {
+    if (prior?.name === name && prior.label === label && prior.state === state) {
       // The label is unchanged; the member it names may not be.
       if (name) applyNameTone(node, name, requesterUserId);
       return;
     }
-    rendered.set(node, { name, label });
+    rendered.set(node, { name, label, state });
     node.classList.toggle("hidden", !name);
+    node.classList.toggle("is-away", Boolean(state));
     if (!name) {
       node.replaceChildren();
       node.removeAttribute("title");
@@ -130,9 +138,16 @@
     before.textContent = label.slice(0, marker);
     after.textContent = label.slice(marker + 1);
     value.textContent = name;
-    node.title = label.replace("\uFFFC", () => name);
+    node.title = label.replace("\uFFFC", () => name) + (state && ` · ${state}`);
     applyNameTone(node, name, requesterUserId);
     node.replaceChildren(before, value, after);
+    if (state) {
+      // A long name ends before this does.
+      const note = document.createElement("span");
+      note.className = "requester-away";
+      note.textContent = ` · ${state}`;
+      node.append(note);
+    }
   }
 
   let openMenu = null;
@@ -356,5 +371,5 @@
     };
   }
 
-  window.BilikaraMediaList = Object.freeze({ additions, renderRequester, requestedSong, showRequested, applyNameTone, setMembers, toneFor, trackActions, trashIcon });
+  window.BilikaraMediaList = Object.freeze({ additions, isAway, renderRequester, requestedSong, showRequested, applyNameTone, setMembers, toneFor, trackActions, trashIcon });
 })();

@@ -1308,9 +1308,9 @@ function requesterBadgeText(requesterName) {
   return normalized ? t("request.requesterBadge", { name: normalized }) : "";
 }
 
-function renderListRequester(node, name, userId) {
+function renderListRequester(node, name, userId, away) {
   if (window.BilikaraMediaList) {
-    window.BilikaraMediaList.renderRequester(node, name, t, userId);
+    window.BilikaraMediaList.renderRequester(node, name, t, userId, away);
   } else {
     const label = requesterBadgeText(name);
     setTextContent(node, label);
@@ -21018,6 +21018,7 @@ function renderPlaylist(playlist, currentItem, cachePolicy) {
     const sizeText = cacheSizeLabelForItem(item);
     const ownerTooltip = ownerTooltipForEntry(item);
     const requesterText = requesterBadgeText(item.requester_name);
+    const requesterAway = Boolean(window.BilikaraMediaList?.isAway(item.requester_user_id));
     const noteText = noteForItem(item);
     const cover = songCoverUrl(item);
     const staticSignature = JSON.stringify({
@@ -21041,7 +21042,7 @@ function renderPlaylist(playlist, currentItem, cachePolicy) {
     }
     // The label may stay while its member changes (a departed owner becomes
     // null); an unchanged label only refreshes the tone.
-    renderListRequester(requesterNode, item.requester_name, item.requester_user_id);
+    renderListRequester(requesterNode, item.requester_name, item.requester_user_id, requesterAway);
 
     const badgeDelay = badgeAnimationDelay(item.id);
     const dynamicSignature = JSON.stringify({

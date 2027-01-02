@@ -603,6 +603,7 @@ pub(super) fn dispatch(
             _ => {}
         }
         let shared = [
+            "/api/session-users/away",
             "/api/player/next",
             "/api/player/audio-variant",
             "/api/player/volume",
@@ -653,6 +654,31 @@ pub(super) fn dispatch(
                 command["command"] = json!("edit_session_users");
                 command["expected_version"] = json!(text(&body, "expected_version")?);
                 command["edit"] = body["edit"].clone();
+            }
+            "/api/session-users/away" => {
+                let is_host = app.native_authorize(identity, false)?;
+                let away = body["away"]
+                    .as_bool()
+                    .ok_or_else(|| ApiError::invalid("暂离状态无效"))?;
+                let snapshot = app.native_core_snapshot()?;
+                let remote_identity = if is_host {
+                    None
+                } else {
+                    Some(app.native_identity(identity)?)
+                };
+                let target_user_id = resolve_away_target(
+                    is_host,
+                    &body,
+                    &snapshot.session_user_entries,
+                    remote_identity.as_ref(),
+                )?;
+                command["command"] = json!("edit_session_users");
+                command["expected_version"] = json!(snapshot.session_users_version);
+                command["edit"] = json!({
+                    "action": "set_away",
+                    "user_id": target_user_id,
+                    "away": away,
+                });
             }
             "/api/session-users/reorder" => {
                 command["command"] = json!("move_session_user_to_index");
@@ -833,6 +859,14 @@ pub(super) fn dispatch(
         ) {
             command["expected_queue_version"] = body["expected_queue_version"].clone();
         }
+        let edit = &command["edit"];
+        if edit["action"] == "set_away"
+            && edit["away"] == true
+            && let Some(user) = edit["user_id"].as_str()
+            && command["expected_version"] == app.native_core_snapshot()?.session_users_version
+        {
+            app.native_pause_for_last(identity, user, now)?;
+        }
         let request: AppStateRequest = serde_json::from_value(command)
             .map_err(|_| ApiError::invalid("操作参数不完整或格式无效"))?;
         let result = app
@@ -872,6 +906,93 @@ pub(super) fn dispatch(
     })
 }
 
+fn resolve_away_target(
+    is_host: bool,
+    body: &Value,
+    entries: &[crate::app_state::SessionUserEntry],
+    remote_identity: Option<&Value>,
+) -> Result<String, ApiError> {
+    if is_host {
+        let requested = text(body, "user_id")?;
+        if !entries.iter().any(|entry| entry.id == requested) {
+            return Err(ApiError::new(404, "session_user_not_found", "用户已移除"));
+        }
+        return Ok(requested);
+    }
+    let remote_id =
+        remote_identity.ok_or_else(|| ApiError::new(403, "identity_required", "请先登记点歌人"))?;
+    if remote_id["registered"] != true {
+        return Err(ApiError::new(403, "identity_required", "请先登记点歌人"));
+    }
+    let own_id = remote_id["user_id"].as_str().unwrap_or_default().to_owned();
+    if let Some(requested) = body.get("user_id").and_then(Value::as_str)
+        && !requested.is_empty()
+        && requested != own_id
+    {
+        return Err(ApiError::new(
+            403,
+            "forbidden",
+            "手机端只能切换自己的暂离状态",
+        ));
+    }
+    Ok(own_id)
+}
+
 fn unavailable() -> ApiError {
     ApiError::new(501, "native_unavailable", "当前 Rust Host 尚不支持此接口")
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_state::SessionUserEntry;
+
+    #[test]
+    fn away_target_enforces_remote_self_only_and_host_any_user() {
+        let entries = vec![
+            SessionUserEntry {
+                id: "u-alice".into(),
+                name: "Alice".into(),
+                join_order: 0,
+                away: false,
+            },
+            SessionUserEntry {
+                id: "u-bob".into(),
+                name: "Bob".into(),
+                join_order: 1,
+                away: false,
+            },
+        ];
+        assert_eq!(
+            resolve_away_target(true, &json!({"user_id":"u-bob"}), &entries, None).unwrap(),
+            "u-bob"
+        );
+        assert_eq!(
+            resolve_away_target(true, &json!({"user_id":"missing"}), &entries, None)
+                .unwrap_err()
+                .status,
+            404
+        );
+        let unregistered = json!({"registered": false});
+        assert_eq!(
+            resolve_away_target(false, &json!({}), &entries, Some(&unregistered))
+                .unwrap_err()
+                .status,
+            403
+        );
+        let bob = json!({"registered": true, "user_id": "u-bob"});
+        assert_eq!(
+            resolve_away_target(false, &json!({}), &entries, Some(&bob)).unwrap(),
+            "u-bob"
+        );
+        assert_eq!(
+            resolve_away_target(false, &json!({"user_id":"u-bob"}), &entries, Some(&bob)).unwrap(),
+            "u-bob"
+        );
+        assert_eq!(
+            resolve_away_target(false, &json!({"user_id":"u-alice"}), &entries, Some(&bob))
+                .unwrap_err()
+                .status,
+            403
+        );
+    }
 }

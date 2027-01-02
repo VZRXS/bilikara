@@ -43,6 +43,8 @@ pub struct PlaylistOrderRequest {
     /// The wire name is retained for version-1 compatibility, not an instruction
     /// to derive the anchor from whichever priority/manual item is playing.
     pub current_requester: Option<String>,
+    /// Songs that wait behind all others while their singer is away.
+    pub away_items: Vec<String>,
     pub items: Vec<PlaylistOrderItem>,
     pub candidate: Option<PlaylistOrderItem>,
 }
@@ -131,6 +133,9 @@ fn validate_order_request(request: &PlaylistOrderRequest) -> Result<(), Playlist
             return Err(PlaylistPlanError::DuplicateSessionUser);
         }
     }
+    if request.away_items.len() > request.items.len() + 1 {
+        return Err(PlaylistPlanError::TooManyItems);
+    }
     if request
         .current_requester
         .as_deref()
@@ -218,12 +223,19 @@ fn cycle_state(request: &PlaylistOrderRequest) -> PlaylistCycleState<'_> {
     }
 }
 
+/// Songs whose singer is away come after all others, in their own order.
+fn away_last(away: &HashSet<&str>, mut ordered_ids: Vec<String>) -> Vec<String> {
+    ordered_ids.sort_by_key(|id| away.contains(id.as_str()));
+    ordered_ids
+}
+
 pub fn plan_playlist_order(
     request: PlaylistOrderRequest,
 ) -> Result<PlaylistOrderPlan, PlaylistPlanError> {
     validate_order_request(&request)?;
     let cycle_state = cycle_state(&request);
-    match request.operation {
+    let away: HashSet<&str> = request.away_items.iter().map(String::as_str).collect();
+    let ordered_ids = match request.operation {
         PlaylistOrderOperation::InsertCycle => {
             let candidate = request
                 .candidate
@@ -235,38 +247,42 @@ pub fn plan_playlist_order(
                 .map(|item| item.item_id.clone())
                 .collect();
             if ordered_ids.is_empty() {
-                return Ok(PlaylistOrderPlan {
-                    ordered_ids: vec![candidate.item_id.clone()],
-                });
-            }
-            let Some(candidate_order) = cycle_state
+                ordered_ids.push(candidate.item_id.clone());
+                ordered_ids
+            } else if let Some(candidate_order) = cycle_state
                 .order_index
                 .get(candidate.requester_name.as_str())
-            else {
+            {
+                let new_key = (
+                    *cycle_state
+                        .counts
+                        .get(candidate.requester_name.as_str())
+                        .unwrap_or(&0),
+                    *candidate_order,
+                );
+                let waits = away.contains(candidate.item_id.as_str());
+                let mut insert_index = 0;
+                for (index, existing) in request.items.iter().enumerate() {
+                    // Only songs of its own part of the queue say where it goes.
+                    if away.contains(existing.item_id.as_str()) != waits {
+                        continue;
+                    }
+                    if existing.slot_type != PlaylistSlotType::Cycle {
+                        insert_index = index + 1;
+                        continue;
+                    }
+                    match cycle_state.keys.get(existing.item_id.as_str()) {
+                        None => insert_index = index + 1,
+                        Some(existing_key) if *existing_key <= new_key => insert_index = index + 1,
+                        Some(_) => {}
+                    }
+                }
+                ordered_ids.insert(insert_index, candidate.item_id.clone());
+                ordered_ids
+            } else {
                 ordered_ids.push(candidate.item_id.clone());
-                return Ok(PlaylistOrderPlan { ordered_ids });
-            };
-            let new_key = (
-                *cycle_state
-                    .counts
-                    .get(candidate.requester_name.as_str())
-                    .unwrap_or(&0),
-                *candidate_order,
-            );
-            let mut insert_index = 0;
-            for (index, existing) in request.items.iter().enumerate() {
-                if existing.slot_type != PlaylistSlotType::Cycle {
-                    insert_index = index + 1;
-                    continue;
-                }
-                match cycle_state.keys.get(existing.item_id.as_str()) {
-                    None => insert_index = index + 1,
-                    Some(existing_key) if *existing_key <= new_key => insert_index = index + 1,
-                    Some(_) => {}
-                }
+                ordered_ids
             }
-            ordered_ids.insert(insert_index, candidate.item_id.clone());
-            Ok(PlaylistOrderPlan { ordered_ids })
         }
         PlaylistOrderOperation::Rebuild => {
             let mut positions = Vec::new();
@@ -287,9 +303,12 @@ pub fn plan_playlist_order(
             for (position, (_, _, item_id)) in positions.into_iter().zip(sortable) {
                 ordered_ids[position] = item_id;
             }
-            Ok(PlaylistOrderPlan { ordered_ids })
+            ordered_ids
         }
-    }
+    };
+    Ok(PlaylistOrderPlan {
+        ordered_ids: away_last(&away, ordered_ids),
+    })
 }
 
 fn validate_identity(identity: &PlaylistIdentity) -> Result<(), PlaylistPlanError> {
@@ -438,6 +457,8 @@ struct PlaylistOrderRequestWire {
     operation: PlaylistOrderOperationWire,
     session_users: Vec<String>,
     current_requester: Option<String>,
+    #[serde(default)]
+    away_items: Vec<String>,
     items: Vec<PlaylistOrderItemWire>,
     candidate: Option<PlaylistOrderItemWire>,
 }
@@ -475,6 +496,7 @@ pub(crate) fn plan_playlist_order_json(request_json: &str) -> Option<String> {
         },
         session_users: wire.session_users,
         current_requester: wire.current_requester,
+        away_items: wire.away_items,
         items: wire.items.into_iter().map(Into::into).collect(),
         candidate: wire.candidate.map(Into::into),
     };
@@ -652,9 +674,49 @@ mod tests {
             operation: PlaylistOrderOperation::Rebuild,
             session_users: vec!["A".into(), "B".into(), "C".into()],
             current_requester: Some("A".into()),
+            away_items: vec![],
             items,
             candidate: None,
         }
+    }
+
+    #[test]
+    fn songs_of_away_singers_wait_behind_all_others() {
+        let mut req = rebuild(vec![
+            item(0, "a_pri", "A", PlaylistSlotType::Priority),
+            item(1, "b1", "B", PlaylistSlotType::Cycle),
+            item(2, "a_man", "A", PlaylistSlotType::Manual),
+            item(3, "c1", "C", PlaylistSlotType::Cycle),
+            item(4, "a1", "A", PlaylistSlotType::Cycle),
+            item(5, "b2", "B", PlaylistSlotType::Cycle),
+        ]);
+        let order = |req: &PlaylistOrderRequest| plan_playlist_order(req.clone()).unwrap();
+        req.away_items = ["a_pri", "a_man", "a1"].map(String::from).into();
+        let waiting = ["b1", "c1", "b2", "a_pri", "a_man", "a1"];
+        assert_eq!(order(&req).ordered_ids, waiting);
+
+        // A new song takes its turn among the others: what waits behind them,
+        // also with a place of its own, does not push it back.
+        let mut insert = rebuild(vec![
+            item(0, "b1", "B", PlaylistSlotType::Cycle),
+            item(1, "b2", "B", PlaylistSlotType::Cycle),
+            item(2, "a_pri", "A", PlaylistSlotType::Priority),
+            item(3, "a1", "A", PlaylistSlotType::Cycle),
+        ]);
+        insert.operation = PlaylistOrderOperation::InsertCycle;
+        insert.away_items = vec!["a_pri".into(), "a1".into()];
+        insert.candidate = Some(item(4, "c1", "C", PlaylistSlotType::Cycle));
+        assert_eq!(
+            order(&insert).ordered_ids,
+            ["b1", "c1", "b2", "a_pri", "a1"]
+        );
+        // One of somebody away waits at once.
+        insert.candidate = Some(item(4, "a2", "A", PlaylistSlotType::Cycle));
+        insert.away_items.push("a2".into());
+        assert_eq!(
+            order(&insert).ordered_ids,
+            ["b1", "b2", "a_pri", "a1", "a2"]
+        );
     }
 
     fn identity(bvid: &str, aid: u64, page: usize, audio: &[i64]) -> PlaylistIdentity {

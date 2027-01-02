@@ -247,11 +247,14 @@
           data-remote-request-panel="quick" aria-labelledby="remote-request-quick-tab" aria-hidden="false">
           <form id="request-form" class="request-form">
             <div class="requester-row remote-identity-row" id="remote-requester-row">
-              <p class="remote-identity-summary">
-                <span data-i18n="remoteIdentity.myId">用户名：</span>
-                <strong id="remote-identity-name">—</strong>
-              </p>
-              <button type="button" id="remote-identity-rename" class="secondary-button" data-i18n="remoteIdentity.rename">重命名</button>
+              <div class="remote-identity-summary">
+                <p class="remote-identity-text">
+                  <span data-i18n="remoteIdentity.myId">用户名：</span>
+                  <strong id="remote-identity-name">—</strong>
+                </p>
+                <button type="button" id="remote-identity-rename" aria-label="重命名" data-i18n-aria-label="remoteIdentity.rename"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6Z"></path><path d="m14 5 5 5"></path></svg></button>
+              </div>
+              <button type="button" id="remote-identity-away" class="secondary-button" data-i18n="remoteIdentity.away" hidden>暂离</button>
             </div>
             <input
               id="url-input"

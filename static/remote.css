@@ -2283,33 +2283,58 @@ button[data-control-action="next-track"] {
 }
 
 .request-panel .remote-identity-row {
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
 }
 
+/* Who this phone requests for. Only the pencil in it is a button. */
 .remote-identity-summary {
+  box-sizing: border-box;
+  width: 100%;
   min-width: 0;
-  min-height: var(--remote-form-control-height);
+  height: var(--remote-form-control-height);
   margin: 0;
-  padding: 0 15px;
+  padding: 0 0 0 15px;
   display: flex;
   align-items: center;
-  gap: 6px;
-  overflow: hidden;
   border: var(--input-border);
   border-radius: var(--remote-form-control-radius);
   background: var(--input-bg);
   color: var(--muted);
 }
-
-/* A long name yields the width; the short label never breaks. */
-.remote-identity-summary > span { flex: none; white-space: nowrap; }
-
-.remote-identity-summary strong {
+#remote-identity-rename {
+  flex: none;
+  width: 42px;
+  height: 42px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: calc(var(--remote-form-control-radius) - 1px);
+  background: transparent;
+  color: var(--ink);
+}
+#remote-identity-rename svg { display: block; width: 18px; height: 18px; margin: auto; }
+/* Without room for both the label moves out of sight, below the name. */
+.remote-identity-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  height: var(--text-body-line);
+  height: 1lh;
+  line-height: var(--text-body-line);
+  display: flex;
+  flex-wrap: wrap-reverse;
+  align-content: flex-end;
+  column-gap: 6px;
+  overflow: hidden;
+}
+.remote-identity-text > * { white-space: nowrap; }
+.remote-identity-text strong {
+  max-width: 100%;
   min-width: 0;
   overflow: hidden;
   color: var(--ink);
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 textarea {
@@ -2452,6 +2477,8 @@ select:disabled {
   border: var(--btn-border);
   color: var(--remote-secondary-button-color);
 }
+
+#remote-identity-away[hidden] { display: none; }
 
 .remote-identity-row .secondary-button {
   width: auto;

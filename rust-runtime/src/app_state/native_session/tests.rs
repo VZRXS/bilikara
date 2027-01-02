@@ -2257,3 +2257,57 @@ fn remote_mode_retains_idle_diagnostics_but_rejects_inflight_room_and_output_wor
         );
     }
 }
+
+#[test]
+fn the_song_waits_when_the_last_singer_leaves_also_on_a_receiver() {
+    use crate::native_host::cast_session::{Control, Phase};
+    let (mut app, host) = setup();
+    let (snapshot, _) = ready(&mut app);
+    let first = snapshot.session_user_entries[0].id.clone();
+    app.native_execute(
+        serde_json::from_value(
+            json!({"schema_version":1,"command":"add_session_user","name":"Bob","now":3.0}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let users = app.native_core_snapshot().unwrap().session_user_entries;
+    let leave = |app: &mut AppState, user: &str| {
+        let version = app.native_core_snapshot().unwrap().session_users_version;
+        let request = json!({"schema_version":1,"command":"edit_session_users","expected_version":version,
+            "edit":{"action":"set_away","user_id":user,"away":true},"now":5.0});
+        app.native_execute(serde_json::from_value(request).unwrap())
+            .unwrap();
+    };
+    // Somebody is still there.
+    for user in &users {
+        app.native_pause_for_last(&host, &user.id, 4.0).unwrap();
+    }
+    assert!(app.player_control_head().is_none());
+    for user in users.iter().filter(|user| user.id != first) {
+        leave(&mut app, &user.id);
+    }
+
+    let cast = &mut app.native().cast;
+    (cast.owns_playback, cast.phase, cast.paused) = (true, Phase::Active, false);
+    cast.control_busy = true;
+    // A press that cannot pause now is refused and can be repeated.
+    let busy = app.native_pause_for_last(&host, &first, 4.0).unwrap_err();
+    assert_eq!(busy.code, "cast_busy");
+    app.native().cast.control_busy = false;
+    app.native_pause_for_last(&host, &first, 4.0).unwrap();
+    assert!(matches!(
+        app.native().cast.control.take(),
+        Some(Control::Pause)
+    ));
+    // One that stands still already needs nothing.
+    let cast = &mut app.native().cast;
+    (cast.control_busy, cast.paused) = (false, true);
+    app.native_pause_for_last(&host, &first, 4.0).unwrap();
+    assert!(app.native().cast.control.is_none());
+    assert!(app.player_control_head().is_none());
+
+    app.native().cast.owns_playback = false;
+    app.native_pause_for_last(&host, &first, 4.0).unwrap();
+    assert_eq!(app.player_control_head().unwrap()["action"], "pause");
+}

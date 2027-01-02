@@ -12605,12 +12605,15 @@ html .volume-adjust-popover::backdrop {
 }
 .session-user-tools [hidden], .session-user-order-number [hidden] { display: none !important; }
 .session-user-badge.is-selected { border-color: var(--accent); }
+/* Only whoever is away says so; a long name ends before this does. */
+.session-user-away { flex: none; margin-inline-start: 6px; font-size: var(--text-caption); }
+.session-user-away:empty { display: none; }
 .session-user-stage[data-edit-mode="select"] .session-user-badge,
 .session-user-stage[data-edit-mode="select"] .session-user-name { cursor: grab; touch-action: none; }
 .session-user-stage[data-edit-mode="select"] .session-user-order-number,
 .session-user-checkbox { cursor: pointer; touch-action: manipulation; }
 .session-user-stage[data-edit-mode="select"] .session-user-badge:active .session-user-name { cursor: grabbing; }
-.session-user-stage[data-edit-mode="rename"] .session-user-badge { cursor: pointer; }
+.session-user-stage:is([data-edit-mode="rename"], [data-edit-mode="away"]) .session-user-badge { cursor: pointer; }
 .session-user-tools button:disabled { opacity: .5; }
 .session-user-rename-panel {
   position: fixed; margin: 0;

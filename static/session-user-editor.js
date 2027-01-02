@@ -7,6 +7,8 @@
 
   const icon = paths => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
   const pencil = icon('<path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/>');
+  // Somebody walks out of an open door, as on an exit sign.
+  const leaving = icon('<path d="M11.2 1.9H2v17.8l5.8 2.4V4.3L2 1.9" stroke-width="1.8"/><circle cx="16.7" cy="4.3" r="2" fill="currentColor" stroke="none"/><path d="M16.4 8.2 15.3 13.1 18.3 15.5 18.8 20.6M15.3 13.1 14.1 16.6 11.2 19.7M16.4 8.2 13 9.5 12.1 12.8M16.4 8.2 18.6 11.2 21.6 12.1" stroke-width="2.2"/>');
   const checklist = icon('<path d="m3 6 2 2 3-3m-5 9 2 2 3-3M12 7h9M12 15h9"/>');
   const trash = icon('<path d="M3 6h18M19 6v14H5V6m4 0V3h6v3M10 10v7M14 10v7"/>');
 
@@ -47,6 +49,7 @@
       this.footer.className = "session-user-tools";
       this.footer.innerHTML = `<button type="button" class="toolbar-button settings-tool-button session-user-select-all" hidden></button>
         <span class="session-user-selection-count" role="status"></span>
+        <button type="button" class="session-user-mode-button" data-mode="away" aria-pressed="false">${leaving}</button>
         <button type="button" class="session-user-mode-button" data-mode="rename" aria-pressed="false">${pencil}</button>
         <button type="button" class="session-user-mode-button" data-mode="select" aria-pressed="false">${checklist}</button>
         <span class="session-user-trash-slot cache-advanced-info" tabindex="0" aria-describedby="session-user-trash-help"><button type="button" id="session-user-trash" class="session-user-trash" data-contextual-info-anchor>${trash}</button><span id="session-user-trash-help" class="cache-advanced-tooltip" role="tooltip"></span></span>`;
@@ -74,7 +77,7 @@
       list.addEventListener("keydown", event => {
         if (event.altKey && ["ArrowUp", "ArrowDown"].includes(event.key) && event.target.matches(".session-user-name")) {
           event.preventDefault();
-          if (this.busy || this.mode === "rename") return;
+          if (this.busy || this.pressing) return;
           const badge = event.target.closest(".session-user-badge");
           const index = this.entries.findIndex(user => user.id === badge?.dataset.userId);
           const up = event.key === "ArrowUp";
@@ -154,6 +157,9 @@
       return true;
     }
 
+    // A press on a tag answers the tool, so that a tag is no longer dragged.
+    get pressing() { return this.mode === "rename" || this.mode === "away"; }
+
     setMode(mode) {
       this.closeEditor();
       this.finishDrag();
@@ -192,9 +198,10 @@
             badge = document.createElement("div");
             badge.className = "session-user-badge";
             badge.dataset.userId = user.id;
-            badge.innerHTML = '<span class="session-user-order-number"><span class="session-user-number"></span><input type="checkbox" class="session-user-checkbox" hidden></span><span class="session-user-name" role="button" tabindex="0" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"></span>';
+            badge.innerHTML = '<span class="session-user-order-number"><span class="session-user-number"></span><input type="checkbox" class="session-user-checkbox" hidden></span><span class="session-user-name" role="button" tabindex="0" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"></span><span class="session-user-away" aria-hidden="true"></span>';
           }
           badge.dataset.name = user.name;
+          badge.dataset.away = String(user.away === true);
           badge.dataset.index = String(index);
           badge.querySelector(".session-user-number").textContent = String(index + 1);
           badge.querySelector(".session-user-name").textContent = user.name;
@@ -244,8 +251,10 @@
       this.count.textContent = this.mode === "select" ? this.t("session.selectedCount", { count: this.selected.size }) : "";
       for (const button of this.footer.querySelectorAll("[data-mode]")) {
         button.disabled = this.busy || !this.version;
+        // "Select all" needs its room on a narrow phone, and no other tool moves.
+        if (button.dataset.mode === "away") button.hidden = this.mode === "select";
         button.setAttribute("aria-pressed", String(button.dataset.mode === this.mode));
-        button.setAttribute("aria-label", this.t(button.dataset.mode === "rename" ? "session.renameMode" : "session.selectMode"));
+        button.setAttribute("aria-label", this.t(`session.${button.dataset.mode}Mode`));
         button.title = button.getAttribute("aria-label");
       }
       this.trash.disabled = this.busy || (!this.drag && (this.mode !== "select" || !this.selected.size));
@@ -254,7 +263,7 @@
       this.trashSlot.tabIndex = this.trash.disabled ? 0 : -1;
       for (const [button, syncHelp] of this.help) syncHelp(button === this.trash && button.disabled ? this.t("session.dragToDelete")
         : button.getAttribute("aria-pressed") === "true" && button.dataset.mode ? this.t("sources.doneSelecting")
-        : button.getAttribute("aria-label") || button.textContent);
+        : button.dataset.mode === "away" ? this.t("session.awayHelp") : button.getAttribute("aria-label") || button.textContent);
       if (this.busy) this.footer.setAttribute("aria-busy", "true"); else this.footer.removeAttribute("aria-busy");
       if (this.editor) {
         this.editor.node.setAttribute("aria-label", this.t("remoteIdentity.renameTitle"));
@@ -266,13 +275,16 @@
       }
       for (const badge of this.list.querySelectorAll(".session-user-badge")) {
         const selected = this.selected.has(badge.dataset.userId);
-        badge.draggable = !this.coarse && !this.pointer && !this.busy && this.mode !== "rename";
+        badge.draggable = !this.coarse && !this.pointer && !this.busy && !this.pressing;
         badge.classList.toggle("is-selected", selected);
         const checkbox = badge.querySelector(".session-user-checkbox");
         checkbox.setAttribute("aria-label", this.t("session.selectUser", { name: badge.dataset.name }));
         checkbox.hidden = this.mode !== "select"; checkbox.checked = selected; checkbox.disabled = this.busy;
         badge.querySelector(".session-user-number").hidden = this.mode === "select";
-        badge.querySelector(".session-user-name").setAttribute("aria-label", this.mode === "rename" ? this.t("session.renameUser", { name: badge.dataset.name }) : badge.dataset.name);
+        const name = badge.dataset.name, away = badge.dataset.away === "true", state = away ? this.t("session.away") : "";
+        global.BilikaraExportGuard.writeLabel(badge.querySelector(".session-user-away"), state);
+        badge.querySelector(".session-user-name").setAttribute("aria-label", this.mode === "rename" ? this.t("session.renameUser", { name })
+          : this.mode === "away" ? this.t(away ? "session.markBack" : "session.markAway", { name }) : [name, state].filter(Boolean).join(" · "));
       }
     }
 
@@ -285,6 +297,7 @@
       const badge = event.target.closest(".session-user-badge");
       if (!badge) return;
       if (this.mode === "rename") this.openEditor(badge);
+      else if (this.mode === "away") void this.commit({ action: "set_away", user_id: badge.dataset.userId, away: badge.dataset.away !== "true" });
       else if (this.mode === "select") {
         const id = badge.dataset.userId;
         if (this.selected.has(id)) this.selected.delete(id); else this.selected.add(id);
@@ -296,13 +309,16 @@
       if (this.busy) return;
       this.finishDrag();
       this.busy = true; this.sync();
+      const name = this.entries.find(user => user.id === edit.user_id)?.name;
       const editor = this.editor;
       if (editor) { editor.input.disabled = true; for (const button of editor.node.querySelectorAll("button")) button.disabled = true; editor.submit.setAttribute("aria-busy", "true"); }
       try {
         await this.post("/api/session-users/edit", { expected_version: version, edit });
         if (edit.action === "remove") this.selected.clear();
         if (edit.action === "rename") this.closeEditor();
-        this.message(this.t(edit.action === "rename" ? "session.renamed" : edit.action === "remove" ? "session.usersRemoved" : "session.orderUpdated"));
+        this.message(edit.action === "set_away" ? this.t(!edit.away ? "session.markedBack"
+          : this.entries.every(user => user.away) ? "session.allAway" : "session.markedAway", { name })
+          : this.t(edit.action === "rename" ? "session.renamed" : edit.action === "remove" ? "session.usersRemoved" : "session.orderUpdated"));
       } catch (error) {
         this.message(error.code === "session_users_changed" ? this.t("session.changed") : error.message, true);
       } finally {
@@ -399,7 +415,7 @@
 
     dragStart(event) {
       const badge = event.target.closest(".session-user-badge");
-      if (!badge || this.busy || this.mode === "rename" || this.checkboxPress) { event.preventDefault(); return; }
+      if (!badge || this.busy || this.pressing || this.checkboxPress) { event.preventDefault(); return; }
       this.beginDrag(badge);
       event.dataTransfer.effectAllowed = "move";
       event.dataTransfer.setData("text/plain", this.drag.ids.join(","));
@@ -474,7 +490,7 @@
 
     pointerDown(event) {
       this.checkboxPress = this.mode === "select" && Boolean(event.target.closest(".session-user-order-number"));
-      if (event.pointerType === "mouse" || this.busy || this.mode === "rename") return;
+      if (event.pointerType === "mouse" || this.busy || this.pressing) return;
       if (this.pointer) { this.finishDrag(); return; }
       const badge = event.target.closest(".session-user-badge");
       if (!badge || this.checkboxPress || !this.version) return;

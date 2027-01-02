@@ -114,7 +114,8 @@
         const rows = new Map([...elements.queueList.children].map((node) => [node.dataset.id, node]));
         for (const item of playlist) {
           const requesterNode = rows.get(item.id)?.querySelector(".queue-requester");
-          if (requesterNode) renderListRequester(requesterNode, item.requester_name, item.requester_user_id);
+          if (requesterNode) renderListRequester(requesterNode, item.requester_name, item.requester_user_id,
+            Boolean(globalThis.BilikaraMediaList?.isAway?.(item.requester_user_id)));
         }
       }
       renderQueueCacheStatus(playlist);
@@ -161,7 +162,8 @@
       if (requesterNode) {
         // Pass the member ID as given: null (owner left) and an omitted field
         // (older Host) resolve differently.
-        if (typeof renderListRequester === "function") renderListRequester(requesterNode, item.requester_name, item.requester_user_id);
+        const away = Boolean(globalThis.BilikaraMediaList?.isAway?.(item.requester_user_id));
+        if (typeof renderListRequester === "function") renderListRequester(requesterNode, item.requester_name, item.requester_user_id, away);
         else {
           const name = String(item.requester_name || "").trim();
           requesterNode.textContent = name;

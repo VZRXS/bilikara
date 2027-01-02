@@ -947,3 +947,31 @@ fn a_backup_only_private_grant_survives_until_the_queue_decision() {
         assert!(!Library::load(&dir).unwrap().has_private());
     }
 }
+
+#[test]
+fn local_songs_wait_like_others_while_their_singer_is_away() {
+    let mut f = Fixture::new();
+    for name in ["Alice", "Alice", "Bob"] {
+        let mut request = f.request();
+        request["requester_name"] = json!(name);
+        request["allow_repeat"] = json!(true);
+        f.add(request).unwrap();
+    }
+    let order = |f: &Fixture| -> Vec<String> {
+        let songs = f.app.native_core_snapshot().unwrap().playlist;
+        assert!(songs.iter().all(|item| item.media_source.is_local()));
+        songs.into_iter().map(|item| item.requester_name).collect()
+    };
+    assert_eq!(order(&f), ["Bob", "Alice"]);
+    for (away, expected) in [(true, ["Alice", "Bob"]), (false, ["Bob", "Alice"])] {
+        let users = f.app.native_core_snapshot().unwrap();
+        let bob = users.session_user_entries.iter().find(|u| u.name == "Bob");
+        let request = json!({"schema_version":1,"command":"edit_session_users",
+            "expected_version":users.session_users_version,
+            "edit":{"action":"set_away","user_id":bob.unwrap().id,"away":away},"now":20.0});
+        f.app
+            .native_execute(serde_json::from_value(request).unwrap())
+            .unwrap();
+        assert_eq!(order(&f), expected);
+    }
+}
