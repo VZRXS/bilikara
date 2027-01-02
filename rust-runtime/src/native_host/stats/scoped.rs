@@ -5,6 +5,7 @@
 //! The peer relay is a transport, never a Host principal. Freeze a read under
 //! AppState, aggregate outside it and check the same lease even on cache hits.
 use super::super::*;
+use super::RecordScope;
 use crate::{
     app_state::{
         AppState,
@@ -180,7 +181,16 @@ impl From<&access::Context<'_>> for Version {
         }
     }
 }
+fn record_scope(app: &AppState, viewer: Viewer) -> RecordScope {
+    match viewer {
+        Viewer::Host => RecordScope::Host,
+        Viewer::Lan => app.record_scope(false),
+        Viewer::Peer | Viewer::Unadmitted | Viewer::Audience => RecordScope::Public,
+    }
+}
+
 struct Pending {
+    records: RecordScope,
     mirror: Option<history::Mirror>,
     local_revision: Option<u64>,
     viewer: Viewer,
@@ -197,6 +207,16 @@ impl Pending {
             return history.check(app, self.version.access);
         }
         let viewer = self.viewer;
+        if self.records != record_scope(app, viewer)
+            && self.view == View::Session
+            && self.room.as_ref().is_some_and(|room| {
+                room.rows
+                    .values()
+                    .any(|r| bilikara_rust::media_source::is_local_key(&r.key))
+            })
+        {
+            return Err(changed());
+        }
         let c = app.stats_context(viewer)?;
         c.access
             .authorize(self.view, self.version.access)
@@ -273,6 +293,7 @@ fn prepare_read(
         }
     };
     Ok(Pending {
+        records: record_scope(app, viewer),
         mirror,
         local_revision,
         viewer,
@@ -287,6 +308,7 @@ fn prepare_read(
 
 #[derive(PartialEq)]
 struct Key {
+    include_local: bool,
     local_revision: Option<u64>,
     version: Version,
     uid: Option<String>,
@@ -314,6 +336,7 @@ fn render(cache: &Cache, pending: Pending) -> Result<Rendered, ApiError> {
     let now = clock.timestamp_millis() as u64;
     let catalog = gatcha::local_snapshot();
     let key = Key {
+        include_local: pending.view == View::Session && pending.records.includes_local(),
         local_revision: pending.local_revision,
         version: pending.version.clone(),
         history_token: pending.history.as_ref().map(|h| h.token.clone()),

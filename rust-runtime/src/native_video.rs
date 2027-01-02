@@ -467,7 +467,10 @@ pub fn fetch_native_video(
             })?);
         }
         Err(message) => return Err(NativeVideoError::invalid(message)),
-        _ => {}
+        Ok(Some(bilikara_rust::media_source::MediaSource::Local { .. })) => {
+            return Err(NativeVideoError::invalid("invalid_request"));
+        }
+        Ok(None | Some(bilikara_rust::media_source::MediaSource::Bilibili)) => {}
     }
     let mut aid = None;
     let mut result = fetch_native_video_with(request, cookie, |client, url| {
@@ -830,6 +833,10 @@ fn assemble(
             .finish()
     );
     Ok(PlaylistItem {
+        local_size: None,
+        artist: String::new(),
+        duration_ms: None,
+        preferred_audio_page: None,
         media_source: Default::default(),
         id,
         original_url: reference.original_url.clone(),
@@ -946,7 +953,8 @@ mod tests {
                 bytes.push(byte[0]);
             }
             let request = String::from_utf8(bytes).unwrap().to_lowercase();
-            assert!(request.contains("cookie: sessdata=synthetic"));
+            assert!(!request.contains("cookie:"));
+            assert!(!request.contains("sessdata=synthetic"));
             let payload = json!({"code":0,"data":{
                 "aid":123,"bvid":"BV1xx411c7mD","title":" 歌曲 ","pic":"http://example.invalid/pic",
                 "owner":{"mid":42,"name":" UP "},
@@ -968,6 +976,8 @@ mod tests {
                 url,
                 "https://api.bilibili.com/x/web-interface/wbi/view?bvid=BV1xx411c7mD"
             );
+            let outgoing = client.build_get(url).unwrap();
+            assert_eq!(outgoing.headers()["cookie"], "SESSDATA=synthetic");
             client.get_video_json(&endpoint)
         })
         .unwrap();

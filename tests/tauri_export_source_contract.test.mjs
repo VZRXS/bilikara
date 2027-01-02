@@ -37,10 +37,12 @@ async test_native_download_requests_backend_before_dialog_and_writes_off_thread(
 let command, command_end, command_start;
 assert.ok(contains(".blocking_save_file()", this.download_source));
 assert.ok(contains("final_download_target_path(", this.download_source));
-assert.ok(contains("write_backend_download(&final_target_path, &response.body, !extension_corrected)", this.download_source));
+assert.ok(contains("Some(false) => return write_backend_download(target, bytes, !corrected)", this.download_source));
 command_start = sourceIndex(this.download_source, "async fn save_backend_download");
 command_end = sourceIndex(this.download_source, "#[cfg(test)]", command_start);
 command = this.download_source.slice(command_start, command_end);
+assert.ok(contains("save_with_host(&backend, &target_path, &final_target_path, &response.body)", command));
+assert.ok(!contains("write_backend_download(", command));
 assert.ok(sourceIndex(command, "\"validate_request\"") < sourceIndex(command, "\"authorize_window\""));
 assert.ok(sourceIndex(command, "\"authorize_window\"") < sourceIndex(command, "\"request_backend\""));
 assert.ok(sourceIndex(command, "\"request_backend\"") < sourceIndex(command, "\"validate_response\""));

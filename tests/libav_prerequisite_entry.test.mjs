@@ -5,6 +5,46 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSyn
 import path from 'node:path';
 import { asciiString, companionName, json, ownedDirectory, root, runNative } from './libav_prerequisite_support.mjs';
 import { executableOnPath } from './desktop_construction_support.mjs';
+import { checkLocalVideoTests } from './local_video_prerequisite.mjs';
+
+test('real local video gate rejects missing, skipped or duplicated ignored tests', () => {
+  const gate = readFileSync(new URL('./libav_prerequisite_contract.test.mjs', import.meta.url), 'utf8');
+  assert.match(gate, /await runLocalVideoTests\(await buildMediaTests\(\), inputs\)/);
+  const names = readFileSync(new URL('./local_video_companion_tests.txt', import.meta.url), 'utf8')
+    .trim().split(/\r?\n/).map(name => 'experimental_libav::local_video::tests::' + name);
+  assert.ok(names.some(name => name.endsWith('::measure_split_and_cancel')));
+  assert.equal(names.length, new Set(names).size);
+  const list = names.map(name => name + ': test').join('\r\n');
+  const result = names.map(name => `test ${name} ... ok`).join('\r\n') +
+    `\r\ntest result: ok. ${names.length} passed; 0 failed; 0 ignored;\r\n`;
+  checkLocalVideoTests(list, result);
+  assert.throws(() => checkLocalVideoTests(''));
+  assert.throws(() => checkLocalVideoTests(list + '\nnew_case: test'));
+  assert.throws(() => checkLocalVideoTests(list, result.replace('... ok', '... ignored')));
+  assert.throws(() => checkLocalVideoTests(list, result.replace(names[0], names[1])));
+  assert.throws(() => checkLocalVideoTests(list, result.replace('0 ignored', '1 ignored')));
+});
+
+test('desktop, Android and iOS require the same local video components', () => {
+  // Read the actual independent verifier loops. The iOS kit additionally
+  // requires three cast components in the same loop.
+  const components = (file, loop) => {
+    const body = readFileSync(path.join(root, file), 'utf8').match(loop)?.[1];
+    assert.ok(body, `missing component check in ${file}`);
+    const names = [...body.matchAll(/['"]([A-Z0-9_]+)['"]/g)].map(match => match[1]);
+    assert.equal(names.length, new Set(names).size, `duplicate component in ${file}`);
+    return names.sort();
+  };
+  const desktop = components('xtask/src/libav_cache.rs',
+    /fn local_video_components\b[^{}]+\{\s*for feature in \[([^\]]+)\]/);
+  const android = components('scripts/android_media_check.mjs',
+    /for \(const name of \[([^\]]+)\]\)\s*\{\s*if \(!components\.has/);
+  const ios = components('scripts/verify_ios_unsigned.py',
+    /for feature in \(([^)]+)\):\s*require\(f'#define CONFIG_/);
+  assert.equal(desktop.length, 17);
+  assert.deepEqual(android, desktop);
+  assert.deepEqual(ios, [...desktop, 'H264_VIDEOTOOLBOX_ENCODER', 'MPEG2VIDEO_ENCODER', 'MPEGTS_MUXER'].sort());
+});
 
 test('independent ASCII header expectation preserves quotes, controls, Unicode and surrogate pairs', () => {
   assert.equal(asciiString('a"\\\b\f\n\r\t\u0000中文😀'), '"a\\"\\\\\\b\\f\\n\\r\\t\\u0000\\u4e2d\\u6587\\ud83d\\ude00"');

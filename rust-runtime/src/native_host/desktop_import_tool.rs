@@ -4,6 +4,7 @@
 
 //! Explicit offline desktop import: narrowly discover legacy roots, then stage,
 //! validate and install using the existing reader. No Host, media or networking.
+use super::local_video::importing::{guard, guard_source, native_tree, retain_local};
 use super::{desktop, desktop_import};
 use crate::native_host_storage::{NativeHostStorage, import_guard_path};
 use serde::{Deserialize, Serialize};
@@ -454,6 +455,11 @@ fn recover_locked(destination: &Path) -> Result<Value, String> {
     real(&backup)?;
     let stage = work.join("new-data");
     real(&stage)?;
+    // During the gap between the two directory renames, only the backup
+    // still holds the owner's grants.
+    for data in [destination, backup.as_path()] {
+        guard(data, &[destination, &work, &stage, &backup])?;
+    }
     if plan.replaced_native && format(destination)? == Format::Native && !backup.exists() {
         // Before the switch, the destination is still the original native
         // library. An interrupted preparation must not report import success.
@@ -522,18 +528,15 @@ struct Options {
     start_fresh: bool,
 }
 
-// Copy only a validated native data directory, retaining bytes and permissions.
-// Links/devices are never followed; runtime/WebView/application files are not
-// selected. The transient storage lock is acquired locally rather than copied.
-fn native_tree(data: &Path, copy_to: Option<&Path>) -> Result<Vec<u8>, String> {
-    data_tree(data, copy_to, true)
-}
-
 // A confirmed legacy source that failed conversion is preserved as raw data,
 // outside every discovery root. This never parses, repairs or executes it.
 // Fresh native initialization has already succeeded, so a backup error must
 // report the retained source without preventing normal startup.
-fn quarantine_failed_source(selected: &Path, destination: &Path, report: &mut Value) {
+fn quarantine_failed_source(
+    selected: &Path,
+    destination: &Path,
+    report: &mut Value,
+) -> Result<(), String> {
     let backup = (|| -> Result<Option<PathBuf>, String> {
         let source = source_root(selected)?;
         let destination = destination
@@ -553,11 +556,12 @@ fn quarantine_failed_source(selected: &Path, destination: &Path, report: &mut Va
                     .into(),
             );
         }
+        let root = destination.parent().unwrap().join("legacy-backup");
+        guard(&destination, &[&source.data, &root])?;
         let _destination_lock = lock(&destination)?;
         desktop_import::validate_for_tool(&destination)?;
         let _source_lock = lock(&source.data)?;
         let stamp = data_tree(&source.data, None, false)?;
-        let root = destination.parent().unwrap().join("legacy-backup");
         real(&root)?;
         if !root.exists() {
             directory(&root)?;
@@ -569,6 +573,7 @@ fn quarantine_failed_source(selected: &Path, destination: &Path, report: &mut Va
         getrandom::fill(&mut random).map_err(|_| "Cannot create legacy backup identity")?;
         let nonce: String = random.iter().map(|b| format!("{b:02x}")).collect();
         let work = root.join(&nonce);
+        guard(&destination, &[&source.data, &work])?;
         directory(&work)?;
         let saved = work.join("data");
         if fs::rename(&source.data, &saved).is_err() {
@@ -589,6 +594,7 @@ fn quarantine_failed_source(selected: &Path, destination: &Path, report: &mut Va
                 .parent()
                 .unwrap()
                 .join(format!(".bilikara-imported-{nonce}"));
+            guard(&destination, &[&source.data, &recovery])?;
             directory(&recovery)?;
             fs::rename(&source.data, recovery.join("data"))
                 .map_err(|_| "Legacy backup copied, but old data is occupied or cannot be moved; original path retained")?;
@@ -605,8 +611,17 @@ fn quarantine_failed_source(selected: &Path, destination: &Path, report: &mut Va
     match backup {
         Ok(Some(path)) => report["source_backup"] = json!(path),
         Ok(None) => {}
+        Err(error)
+            if matches!(
+                error.as_str(),
+                "overlap" | "possible_original" | "read_failed"
+            ) =>
+        {
+            return Err(error);
+        }
         Err(error) => report["cleanup_warning"] = json!(error),
     }
+    Ok(())
 }
 
 fn source_stamp(source: &Source) -> Result<Vec<u8>, String> {
@@ -617,11 +632,72 @@ fn source_stamp(source: &Source) -> Result<Vec<u8>, String> {
     }
 }
 
+// No directories, marker files or locks may be created before this check.
+fn preflight(requested: &Path, source: Option<&Path>, options: &Options) -> Result<(), String> {
+    if !requested.is_absolute() || requested.components().any(|c| c == Component::ParentDir) {
+        return Ok(()); // destination() owns existing validation and messages.
+    }
+    let Ok(pending) = import_guard_path(requested, "json") else {
+        return Ok(());
+    };
+    let lock_path = import_guard_path(requested, "lock")?;
+    guard(requested, &[&pending, &lock_path])?;
+    if source.is_some() || options.start_fresh || pending.exists() {
+        guard(requested, &[requested])?;
+    }
+    if fs::symlink_metadata(&pending).is_ok_and(|m| m.is_file())
+        && let Ok(plan) = read_plan(requested)
+    {
+        let work = requested.parent().unwrap().join(plan.work);
+        let backup = work.join("legacy/data");
+        if real(&work)
+            .and_then(|_| real(&work.join("legacy")))
+            .and_then(|_| real(&backup))
+            .is_ok()
+        {
+            guard(
+                &backup,
+                &[
+                    requested,
+                    &work,
+                    &pending,
+                    &lock_path,
+                    &work.join("new-data"),
+                ],
+            )?;
+        }
+    }
+    if let Some(selected) = source {
+        if let Ok(actual) = source_root(selected) {
+            guard_source(
+                requested,
+                &actual.data,
+                options.remove_source || options.start_fresh,
+            )?;
+            guard(requested, &[&import_guard_path(&actual.data, "lock")?])?;
+        } else {
+            guard_source(
+                requested,
+                selected,
+                options.remove_source || options.start_fresh,
+            )?;
+        }
+        if options.start_fresh {
+            guard(
+                requested,
+                &[&requested.parent().unwrap().join("legacy-backup")],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn install_selected(
     source: Option<&Path>,
     requested: &Path,
     options: Options,
 ) -> Result<Value, String> {
+    preflight(requested, source, &options)?;
     let destination = destination(requested)?;
     let _lock = lock(&destination)?;
     let pending = import_guard_path(&destination, "json")?;
@@ -716,6 +792,7 @@ fn install_selected(
         replaced_native: original_native.is_some(),
     };
     let work = destination.parent().unwrap().join(&plan.work);
+    guard(&destination, &[&destination, &work, &pending])?;
     directory(&work)?;
     let stage = work.join("new-data");
     let backup = work.join("legacy/data");
@@ -744,6 +821,7 @@ fn install_selected(
                 return Err("Native data changed while copying; source unchanged".into());
             }
         }
+        retain_local(&destination, &stage)?;
         desktop_import::validate_for_tool(&stage)?;
         sync(&work)?;
         #[cfg(test)]
@@ -756,6 +834,14 @@ fn install_selected(
             && fs::read(destination.join("host-state.json")).ok().as_ref() != Some(original)
         {
             return Err("Native data changed during import; data preserved".into());
+        }
+        guard(&destination, &[&destination, &stage, &backup])?;
+        if let Some(ref source) = source {
+            guard_source(
+                &destination,
+                &source.data,
+                options.remove_source || options.start_fresh,
+            )?;
         }
         if plan.had_data {
             directory(&work.join("legacy"))?;
@@ -818,6 +904,7 @@ fn install_selected(
                 .unwrap()
                 .join(format!(".bilikara-imported-{nonce}"));
             let archived = saved.join("data");
+            guard(&destination, &[&source.data, &saved, &archived])?;
             let cleanup = (|| {
                 if source_stamp(&source)? != stamp.unwrap() {
                     return Err("Source changed after import; original data retained".to_owned());
@@ -907,7 +994,7 @@ pub(super) fn run(arguments: &[String]) -> Result<bool, String> {
         }
     };
     if start_fresh && let Some(source) = source {
-        quarantine_failed_source(&source, &target, &mut report);
+        quarantine_failed_source(&source, &target, &mut report)?;
     }
     println!(
         "{}",

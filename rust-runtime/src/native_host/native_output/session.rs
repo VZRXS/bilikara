@@ -30,6 +30,8 @@ pub(super) struct OutputSession {
     generation: u64,
     status: Status,
     last_error: Option<String>,
+    /// The song that this pipeline handed back to the ordinary player.
+    pub declined: Option<String>,
     pub running: Option<Arc<stream::Running>>,
 }
 impl OutputSession {
@@ -37,6 +39,7 @@ impl OutputSession {
         self.generation = generation;
         self.status = Status::Starting;
         self.last_error = None;
+        self.declined = None;
         self.running = Some(running);
     }
     pub(super) fn streaming(&mut self, generation: u64) -> bool {
@@ -74,6 +77,6 @@ impl OutputSession {
     pub fn snapshot(&self) -> Value {
         json!({"schema_version":1,"generation":self.generation,
  "status":self.status.as_str(),"pipeline_level":self.running.as_ref().map(|_|"L1"),
- "offset_mode":match self.mode {bilikara_rust::output_audio::OffsetMode::Splice=>"splice",bilikara_rust::output_audio::OffsetMode::Gradual=>"gradual"},"last_error":self.last_error,"measured_adjust_latency_ms":null})
+ "offset_mode":match self.mode {bilikara_rust::output_audio::OffsetMode::Splice=>"splice",bilikara_rust::output_audio::OffsetMode::Gradual=>"gradual"},"last_error":self.last_error.as_deref().or(self.declined.as_ref().map(|_|"cast_output_local_format")),"measured_adjust_latency_ms":null})
     }
 }

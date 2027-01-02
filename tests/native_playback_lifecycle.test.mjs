@@ -344,3 +344,35 @@ test('an Android stop that cannot confirm its sink release is confirmed through 
   assert.equal(done, true);
   assert.deepEqual(commands.slice(0, 2), ['load', 'stop']);
 });
+
+test('a song that the native engine cannot decode costs a network song the session and a local one only itself', () => {
+  const app = readFileSync(new URL('../static/app.js', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  const part = name => { const from = app.indexOf(`function ${name}(`); return app.slice(from, app.indexOf('\n}\n', from) + 3); };
+  const functions = ['activeMediaEngineFallback', 'selectedMediaEngine', 'failNativeHostPlayback', 'mediaEngineFailureKind'];
+  const after = (provider, reason) => {
+    const session = { native: {} };
+    const song = id => ({ id, item_incarnation_id: id, media_source: { provider } });
+    const state = { hostPlaybackSession: session, data: { current_item: song('one') },
+      mediaEngineStatus: { configured: 'gstreamer', gstreamer: { available: true } } };
+    const nothing = () => {};
+    const api = vm.runInNewContext(functions.map(part).join('') + ';({ fail: failNativeHostPlayback, engine: selectedMediaEngine })', {
+      state, localVideo: { isLocal: item => item?.media_source?.provider === 'local' }, t: key => key,
+      nativePlaybackModule: () => ({ available: () => true }), networkOutputOwnsPlayback: () => false,
+      recordPlaybackTrace: nothing, setAppMessage: nothing, remountCurrentHostPlaybackSession: nothing, renderMediaEngineSettings: nothing });
+    assert.equal(api.engine(), 'gstreamer');
+    api.fail(session, reason);
+    const same = api.engine();
+    state.data.current_item = song('two');
+    return [same, api.engine()];
+  };
+  for (const reason of ['video-decode', 'audio-decode', 'something-else', 'position-stalled', 'worker-unavailable']) {
+    assert.deepEqual(after('bilibili', reason), ['legacy', 'legacy'], reason);
+  }
+  for (const reason of ['video-decode', 'audio-decode', 'something-else']) {
+    assert.deepEqual(after('local', reason), ['legacy', 'gstreamer'], reason);
+  }
+  // An engine that is missing or hangs says nothing about the song.
+  for (const reason of ['position-stalled', 'worker-unavailable']) {
+    assert.deepEqual(after('local', reason), ['legacy', 'legacy'], reason);
+  }
+});

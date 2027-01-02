@@ -127,7 +127,10 @@ def verify_cast_source(ipa, licenses):
             'iOS cast source kit is not named')
     components = ipa.read(licenses + 'config_components.h').splitlines()
     for feature in ('AAC_ENCODER', 'H264_VIDEOTOOLBOX_ENCODER', 'MPEG2VIDEO_ENCODER',
-                    'H264_DECODER', 'MOV_DEMUXER', 'MPEGTS_MUXER', 'FLAC_DECODER'):
+                    'H264_DECODER', 'MOV_DEMUXER', 'MPEGTS_MUXER', 'FLAC_DECODER',
+                    'MATROSKA_DEMUXER', 'FLV_DEMUXER', 'MP4_MUXER', 'AAC_DECODER',
+                    'H264_PARSER', 'HEVC_PARSER', 'AV1_PARSER', 'FLAC_PARSER', 'HEVC_DECODER',
+                    'MP3_DECODER', 'AC3_DECODER', 'EAC3_DECODER', 'OPUS_DECODER'):
         require(f'#define CONFIG_{feature} 1'.encode() in components,
                 f'Missing native iOS cast build capability: {feature}')
 

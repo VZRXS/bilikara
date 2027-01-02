@@ -219,6 +219,13 @@ body.is-presentation-control-host .stage-context:not(.is-song-gap) > .stage-cont
 
 /* Phone Hosts reuse the same idle QR and menu; fit the 16:9 stage without
    adding another media/QR lifecycle. Tablets retain the ordinary invitation. */
+/* The sizes and the speed of a download fit into the small picture of a phone. */
+:root[data-host-layout="portrait"] .player-frame > .empty-state:not(.is-idle) {
+  padding: 8px 12px;
+  font-size: var(--text-help);
+  line-height: var(--text-help-line);
+}
+
 :root[data-host-layout="portrait"] .player-frame > .empty-state.is-idle {
   width: 100%;
   min-width: 0;

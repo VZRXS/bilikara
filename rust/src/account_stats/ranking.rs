@@ -73,6 +73,8 @@ pub struct Rankings<'a> {
     pub top_songs: Vec<SongRank<'a>>,
     pub karaoke_king: Vec<SingerRank<'a>>,
     pub top_tags: Vec<TagRank<'a>>,
+    /// The plays that could have tags. Local videos never do.
+    pub tag_plays: usize,
     pub tag_coverage: f64,
     /// LowCoverage projects as partial. NoCatalog projects as no_catalog.
     pub tag_unavailable: Option<TagUnavailable>,
@@ -255,7 +257,12 @@ fn tag_metrics<'a>(songs: &Counts<'a>, catalog: Option<&Catalog<'a>>, stats: &mu
     let mut totals = Counts::new();
     let mut by_tag = BTreeMap::<_, Counts>::new();
     let mut covered = 0;
+    let mut eligible = 0;
     for (&song, &hits) in songs {
+        if crate::media_source::is_local_key(song) {
+            continue;
+        }
+        eligible += hits.n;
         let Some(tags) = catalog.get(song) else {
             continue;
         };
@@ -271,7 +278,8 @@ fn tag_metrics<'a>(songs: &Counts<'a>, catalog: Option<&Catalog<'a>>, stats: &mu
             covered += hits.n;
         }
     }
-    stats.tag_coverage = covered as f64 / stats.plays.max(1) as f64;
+    stats.tag_plays = eligible;
+    stats.tag_coverage = covered as f64 / eligible.max(1) as f64;
     if stats.tag_coverage < 0.5 {
         stats.tag_unavailable = Some(TagUnavailable::LowCoverage);
         return;
@@ -283,7 +291,7 @@ fn tag_metrics<'a>(songs: &Counts<'a>, catalog: Option<&Catalog<'a>>, stats: &mu
             count: c.n,
             distinct_songs: tracks.len(),
             covers: ranked(tracks, 3).into_iter().map(|(k, _)| k).collect(),
-            share: c.n as f64 / stats.plays as f64,
+            share: c.n as f64 / eligible.max(1) as f64,
         });
     }
 }

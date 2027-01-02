@@ -254,6 +254,30 @@ pub(super) fn configure_capability() {
     });
 }
 
+/// The number each scanner of this build finds for one file, and its sidecar.
+#[cfg(test)]
+pub(super) fn test_measure(path: &Path) -> Value {
+    let stop = AtomicBool::new(false);
+    let companion = crate::media_routing::loudness_companion().unwrap();
+    // SAFETY: the synthetic companion that the caller configured.
+    let libav = Scanner::Libav(Box::new(unsafe {
+        LibavMetadataProbe::load(companion).unwrap()
+    }));
+    let (fact, _) = analyze(&libav, path, &stop).unwrap();
+    let measured = json!({"libav":fact});
+    #[cfg(feature = "portable-loudness")]
+    let measured = {
+        let mut measured = measured;
+        // Not through `analyze`: it would hand back the fact that libav just left.
+        let fact = Scanner::Portable
+            .integrated_loudness(path, &stop, &mut Value::Null)
+            .unwrap();
+        measured["portable"] = json!(fact);
+        measured
+    };
+    measured
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

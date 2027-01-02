@@ -127,6 +127,12 @@ define_class!(
                 let Ok(body) = message.body().downcast::<NSString>() else {
                     return;
                 };
+                if message.name().to_string() == "bilikaraLocalVideo" {
+                    let modal =
+                        ivars.pending.borrow().is_some() || ivars.fullscreen.borrow().is_some();
+                    crate::ios_local_video::receive(&view, &body, modal);
+                    return;
+                }
                 if body.length() > 600 * 1024 {
                     return;
                 }
@@ -144,6 +150,11 @@ define_class!(
                     request.action == "retire",
                 );
                 if matches!(request.action.as_str(), "document" | "retire") {
+                    crate::ios_local_video::document(
+                        &view,
+                        &request.document_id,
+                        request.action == "retire",
+                    );
                     if let Some(media) = ivars.media.borrow_mut().as_mut() {
                         media.retire_document();
                     }
@@ -175,7 +186,10 @@ define_class!(
                     request.action.as_str(),
                     "save-history" | "save-cast-report" | "share-cast-report" | "share-diagnostics"
                 ) {
-                    if ivars.pending.borrow().is_some() || crate::ios_remote::busy() {
+                    if ivars.pending.borrow().is_some()
+                        || crate::ios_remote::busy()
+                        || crate::ios_local_video::busy()
+                    {
                         reply_data(&view, &request.document_id, request.id, None);
                     } else {
                         let source = if let Some(options) = request.export {
@@ -391,6 +405,7 @@ define_class!(
                 if pending.is_some()
                     || crate::ios_export::busy()
                     || crate::ios_remote::busy()
+                    || crate::ios_local_video::busy()
                     || url.is_none()
                 {
                     drop(pending);
@@ -611,6 +626,15 @@ pub(crate) fn install(
     // only a weak WebView reference, so the view cannot retain itself.
     unsafe {
         let bridge: Retained<HostBridge> = msg_send![super(bridge), init];
+        if crate::ios_local_video::installed() {
+            crate::ios_local_video::replace_view(view, bridge.ivars().policy.clone());
+            view.configuration()
+                .userContentController()
+                .addScriptMessageHandler_name(
+                    ProtocolObject::from_ref(&*bridge),
+                    ns_string!("bilikaraLocalVideo"),
+                );
+        }
         // The external-display Audience may receive this stage's picture.
         if let Some(media) = bridge.ivars().media.borrow().as_ref() {
             crate::ios_presentation::bind_native_stage(media.audience_target());

@@ -110,6 +110,7 @@ pub fn export_csv(
     let mut writer = csv::WriterBuilder::new()
         .terminator(csv::Terminator::CRLF)
         .from_writer(vec![0xef, 0xbb, 0xbf]);
+    let with_source = entries.iter().any(ExportEntry::is_local);
     let headers = [
         "序号",
         "标题",
@@ -124,7 +125,9 @@ pub fn export_csv(
         "分P/版本",
     ];
     let error = |_| ExportError::new("encoding_failed", "CSV encoding failed");
-    writer.write_record(headers).map_err(error)?;
+    writer
+        .write_record(headers.into_iter().chain(with_source.then_some("来源")))
+        .map_err(error)?;
     for (index, entry) in ordered_entries(entries).into_iter().enumerate() {
         let mut fields = entry.csv_fields(index + 1, format_time(entry.timestamp, false)?);
         // DictWriter historically uses the time label as a dictionary key. Keep
@@ -138,7 +141,8 @@ pub fn export_csv(
             .write_record(
                 fields
                     .iter()
-                    .map(|field| spreadsheet_text_cell(field).into_owned()),
+                    .map(|field| spreadsheet_text_cell(field).into_owned())
+                    .chain(with_source.then(|| entry.source.map_or("", |s| s.label()).to_owned())),
             )
             .map_err(error)?;
     }

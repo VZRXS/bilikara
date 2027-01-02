@@ -205,6 +205,8 @@ export function verifyLicenses(reader, abi, kit) {
   const archive = zipReader(kitBytes);
   for (const name of ['source/ffmpeg-9.0.1.tar.xz', 'source/ffmpeg-9.0.1.tar.xz.asc', 'source/ffmpeg-devel.asc',
     'licenses/COPYING.LGPLv2.1', 'records/config.h', 'media-libav/probe.c', 'xtask/src/android_libav.rs',
+    'media-libav/probe.h', 'media-libav/local_video.c', 'media-libav/local_video_start.c', 'media-libav/local_video_split.c',
+    'media-libav/local_video_audio.c', 'media-libav/local_video_frame.c', 'media-libav/LOCAL_VIDEO.md',
     'xtask/Cargo.toml', 'xtask/Cargo.lock', 'rust-toolchain.toml', 'REBUILD.md',
     'media-libav/stretch.cpp', 'media-libav/live_audio.c', 'media-libav/live_ts.c',
     'media-libav/signalsmith/LICENSE.txt', 'media-libav/signalsmith/signalsmith-linear/LICENSE.txt']) {
@@ -214,6 +216,13 @@ export function verifyLicenses(reader, abi, kit) {
   const digest = createHash('sha256').update(source).digest('hex');
   if (digest !== sourceHash) {
     fail('Source-kit FFmpeg archive SHA-256 mismatch');
+  }
+  const components = new Set(archive.read('records/config_components.h').toString('utf8').split(/\r?\n/));
+  for (const name of ['MATROSKA_DEMUXER', 'MOV_DEMUXER', 'FLV_DEMUXER', 'MP4_MUXER',
+    'H264_PARSER', 'HEVC_PARSER', 'AV1_PARSER', 'FLAC_PARSER', 'H264_DECODER', 'HEVC_DECODER',
+    'AAC_DECODER', 'AAC_ENCODER',
+    'FLAC_DECODER', 'MP3_DECODER', 'AC3_DECODER', 'EAC3_DECODER', 'OPUS_DECODER']) {
+    if (!components.has(`#define CONFIG_${name} 1`)) fail(`Missing local video component: ${name}`);
   }
   const manifest = JSON.parse(archive.read('media-libav/signalsmith/sources.json'));
   if (!Array.isArray(manifest.files) || manifest.files.length !== 22) fail('Missing DSP source inventory');

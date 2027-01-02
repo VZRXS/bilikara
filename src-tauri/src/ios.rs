@@ -76,6 +76,7 @@ fn initialize(app: &tauri::App) -> Result<NativeHost, Failure> {
             "native_storage_path",
         )
     })?;
+    crate::ios_local_video::configure(&directory);
     let resolver = app.asset_resolver();
     let host = mobile::start_diagnosed(
         &directory,
@@ -110,6 +111,7 @@ fn initialize(app: &tauri::App) -> Result<NativeHost, Failure> {
     let version = app.package_info().version.to_string();
     host.set_export_renderer(crate::mobile_export::renderer(app.handle(), version))
         .map_err(|e| Failure::new(Stage::WorkerStart, None, &e))?;
+    crate::ios_local_video::ready(host.local_videos());
     Ok(host)
 }
 

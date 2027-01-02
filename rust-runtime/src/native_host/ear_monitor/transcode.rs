@@ -529,7 +529,7 @@ pub(super) fn prepare(
                     ),
                 )?
                 .0;
-                inputs.push((key, route));
+                inputs.push((key, route, flac_hint(app, &item, variant)));
             }
         }
         Ok(inputs)
@@ -538,7 +538,7 @@ pub(super) fn prepare(
     let available = probe
         .as_ref()
         .is_some_and(LibavMetadataProbe::ear_audio_available);
-    for (key, route) in inputs {
+    for (key, route, flac) in inputs {
         let lease = SourceLease(with_app(|app| {
             authorize_audio(app, identity, address)?;
             if !window(app)?.contains_key(&key) {
@@ -546,12 +546,12 @@ pub(super) fn prepare(
             }
             app.native_pin_media(&route)
         })?);
-        let observation = source_path(context, &route)
+        let mut observation = source_path(context, &route)
             .map(|path| inspect(&path, probe.as_ref(), &context.stop))
             .unwrap_or_else(|_| {
                 (
                     Facts {
-                        codec: route.ends_with(".flac").then(|| "flac".into()),
+                        codec: flac.then(|| "flac".into()),
                         ..Facts::default()
                     },
                     UNKNOWN_ESTIMATE,
@@ -559,6 +559,9 @@ pub(super) fn prepare(
                     UNKNOWN_TIMEOUT,
                 )
             });
+        if flac {
+            observation.0.codec.get_or_insert_with(|| "flac".into());
+        }
         with_app(|app| {
             authorize_audio(app, identity, address)?;
             if window(app)?.contains_key(&key) {
@@ -742,8 +745,12 @@ fn run(context: Arc<HostContext>) {
                 .filter(LibavMetadataProbe::ear_audio_available)
                 .ok_or("ear_transcode_unavailable")?;
             if storage.is_none() {
-                storage =
-                    Some(CastSession::new_ear(&context.cache_root, QUOTA).map_err(|_| "storage")?);
+                storage = Some(
+                    CastSession::new_checked(&context.cache_root, QUOTA, true, |p| {
+                        context.cleanup.permits(p)
+                    })
+                    .map_err(|_| "storage")?,
+                );
             }
             let session = storage.as_ref().unwrap();
             let retired = with_app(|app| {

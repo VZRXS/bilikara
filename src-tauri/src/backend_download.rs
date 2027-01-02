@@ -475,6 +475,114 @@ fn write_backend_download(
     Ok(())
 }
 
+fn save_identity(file: &std::fs::File) -> Option<serde_json::Value> {
+    #[cfg(windows)]
+    {
+        bilikara_runtime::native_host::local_video_save_identity(file)
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = file.metadata().ok()?;
+        Some(serde_json::json!({"volume":meta.dev(),"id":u128::from(meta.ino()).to_le_bytes()}))
+    }
+}
+
+/// All desktop exports and diagnostic packages use this same last step.
+/// A checked existing file is opened *without* truncation, and only the
+/// descriptor matching the Host's reply can be shortened.
+fn save_checked(
+    selected: &Path,
+    target: &Path,
+    bytes: &[u8],
+    mut check: impl FnMut(&Path) -> Result<serde_json::Value, String>,
+) -> Result<(), String> {
+    use std::fs::File;
+    let corrected = selected != target;
+    if corrected {
+        check(selected)?;
+    }
+    let reply = check(target)?;
+    match reply["guarded"].as_bool() {
+        Some(false) => return write_backend_download(target, bytes, !corrected),
+        Some(true) => {}
+        None => return Err("read_failed".into()),
+    }
+    let expected = reply.get("identity").ok_or("read_failed")?;
+    if expected.is_null() || corrected {
+        let mut file = File::options()
+            .write(true)
+            .create_new(true)
+            .open(target)
+            .map_err(|_| "write_failed")?;
+        if file.write_all(bytes).is_err() {
+            let owned = save_identity(&file);
+            if owned.is_some() && File::open(target).ok().and_then(|f| save_identity(&f)) == owned {
+                let _ = std::fs::remove_file(target);
+            }
+            return Err("write_failed".into());
+        }
+        return Ok(());
+    }
+    let mut options = File::options();
+    options.write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A FIFO substituted after the check must not block this worker.
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        options
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let mut file = options.open(target).map_err(|_| "read_failed")?;
+    if save_identity(&file).as_ref() != Some(expected) {
+        return Err("read_failed".into());
+    }
+    file.set_len(0)
+        .and_then(|()| file.write_all(bytes))
+        .map_err(|_| "write_failed".into())
+}
+
+fn check_save_target(
+    mut request: impl FnMut() -> Result<serde_json::Value, String>,
+) -> Result<serde_json::Value, String> {
+    let mut result = request();
+    if matches!(&result, Err(code) if code == "busy") {
+        // Only the read-only preflight is safe to retry. Never repeat a write.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        result = request();
+    }
+    result.map_err(|code| match code.as_str() {
+        "overlap" => code,
+        _ => "read_failed".into(),
+    })
+}
+
+fn save_with_host(
+    backend: &BackendProcess,
+    selected: &Path,
+    target: &Path,
+    bytes: &[u8],
+) -> Result<(), String> {
+    // A missing credential or an invalid reply cannot certify an empty
+    // registry. Only the private Host reply may allow the ordinary writer.
+    save_checked(selected, target, bytes, |path| {
+        check_save_target(|| {
+            backend.local_video(serde_json::json!({
+                "op":"check_save", "target":crate::local_video::encode(path)
+            }))
+        })
+    })
+}
+
 fn export_dialog_spec(response: &ValidatedBackendDownloadResponse) -> (&str, &str) {
     (&response.filename, response.required_extension)
 }
@@ -880,11 +988,12 @@ pub(crate) async fn save_backend_download(
     // Stage 6: write_file
     let t_write = Instant::now();
     log_native_export_stage("write_file", &endpoint, "");
-    let (final_target_path, extension_corrected) =
+    let (final_target_path, _) =
         final_download_target_path(&target_path, validated_response.required_extension);
 
+    let backend = state.inner().clone();
     let write_res = tauri::async_runtime::spawn_blocking(move || {
-        write_backend_download(&final_target_path, &response.body, !extension_corrected)
+        save_with_host(&backend, &target_path, &final_target_path, &response.body)
     })
     .await;
 
@@ -939,7 +1048,10 @@ pub(crate) async fn save_backend_download(
                 filename_extension: Some(ext),
                 elapsed_ms: start_total.elapsed().as_millis() as u64,
                 stage_timings,
-                error_code: Some("WRITE_FILE_FAILED".to_string()),
+                error_code: Some(match error.as_str() {
+                    "overlap" | "read_failed" | "write_failed" => error.clone(),
+                    _ => "WRITE_FILE_FAILED".to_string(),
+                }),
                 error_message: Some(error),
             })
         }
@@ -1019,7 +1131,7 @@ mod tests {
         use std::io::{BufRead, BufReader};
         use std::process::{Command, Stdio};
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let directory = std::env::temp_dir().join(format!(
+        let workspace = std::env::temp_dir().canonicalize().unwrap().join(format!(
             "tauri-native-export-{}-{}",
             std::process::id(),
             SystemTime::now()
@@ -1027,11 +1139,15 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
+        let directory = workspace.join("data");
         std::fs::create_dir_all(&directory).unwrap();
         let entry = serde_json::json!({"key":"song","item_id":"song","display_title":"Fixture song","title":"Fixture song","part_title":"P1","original_url":"","resolved_url":"","bvid":"BV1xx411c7mD","aid":1,"cid":2,"page":1,"played_at":1,"owner_name":"Fixture owner"});
         std::fs::write(directory.join("host-state.json"), serde_json::to_vec(&serde_json::json!({"schema_version":1,"state":{"session_started_at":1,"session_played_file":"played.json","updated_at":1,"session_played":vec![entry;51]}})).unwrap()).unwrap();
         let packaged = std::env::var_os("BILIKARA_TEST_NATIVE_PACKAGE").map(PathBuf::from);
         let executable = packaged.clone().unwrap_or_else(|| {
+            if let Some(binary) = std::env::var_os("BILIKARA_TEST_NATIVE_HOST_BINARY") {
+                return PathBuf::from(binary);
+            }
             root.join("rust-runtime/target/debug")
                 .join(if cfg!(windows) {
                     "bilikara-desktop-host.exe"
@@ -1040,11 +1156,32 @@ mod tests {
                 })
         });
         let mut command = Command::new(executable);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        }
+        command.args(["--headless", "--port", "0"]);
         command.arg("--data-dir").arg(&directory);
         if packaged.is_none() {
             command.arg("--static-dir").arg(root.join("static"));
         }
         let mut child = command
+            .current_dir(&workspace)
+            .env("HOME", &workspace)
+            .env("USERPROFILE", &workspace)
+            .env("LOCALAPPDATA", workspace.join("local"))
+            .env("APPDATA", workspace.join("roaming"))
+            .env("XDG_DATA_HOME", workspace.join("share"))
+            .env("XDG_CONFIG_HOME", workspace.join("config"))
+            .env("XDG_CACHE_HOME", workspace.join("cache-home"))
+            .env("BILIKARA_GATCHA_SNAPSHOT_ENABLED", "0")
+            .env("BILIKARA_CATALOG_SHEETS_URL", "")
+            .env("BILIKARA_USER_SYNC_URL", "")
+            .env("NO_PROXY", "127.0.0.1,localhost")
+            .env("HTTPS_PROXY", "http://127.0.0.1:1")
+            .env("HTTP_PROXY", "http://127.0.0.1:1")
+            .env("ALL_PROXY", "http://127.0.0.1:1")
             .env("BILIKARA_SHUTDOWN_TOKEN", "synthetic-transport-stop")
             .env_remove("BILIKARA_DESKTOP_PID")
             .stdout(Stdio::piped())
@@ -1095,6 +1232,41 @@ mod tests {
                 .status,
                 200
             );
+            let backend = crate::backend_process::BackendProcess::fixture(
+                base.into(),
+                "synthetic-transport-stop",
+                Some(cookie.clone()),
+            );
+            let source = workspace.join("PRIVATE_ROOT");
+            std::fs::create_dir(&source).unwrap();
+            let original = source.join("歌🎵.mp4");
+            std::fs::write(&original, b"original").unwrap();
+            let check = |target: &Path| {
+                backend.local_video(serde_json::json!({
+                    "op":"check_save", "target":crate::local_video::encode(target)
+                }))
+            };
+            assert_eq!(check(&original).unwrap()["guarded"], false);
+            let reply = crate::local_video::tests::pick_folder(&backend, &source);
+            assert!(reply["grant"].is_string());
+            assert_eq!(reply["name"], "PRIVATE_ROOT");
+            assert!(reply.get("size").is_none());
+            assert_eq!(reply.as_object().unwrap().len(), 2);
+            assert_eq!(check(&original).unwrap()["guarded"], false);
+            backend
+                .local_video(serde_json::json!({"op":"retire_offers"}))
+                .unwrap();
+            // The page of the Host exchanges what was picked for a folder of the library.
+            let grant = &crate::local_video::tests::pick_folder(&backend, &source)["grant"];
+            user.path = "/api/local-videos/add".into();
+            user.body = serde_json::json!({"grant":grant, "expected_revision":0}).to_string();
+            let added = parse_backend_download_response(
+                request_backend_download(base, &user, Some(&cookie)).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(added.status, 200);
+            let added: serde_json::Value = serde_json::from_slice(&added.body).unwrap();
+            assert_eq!(added["folders"][0]["name"], "PRIVATE_ROOT");
             for (format, page_size, extension) in [
                 ("csv", 100, "csv"),
                 ("image", 100, "png"),
@@ -1120,6 +1292,17 @@ mod tests {
                 if extension == "zip" {
                     assert!(response.body.starts_with(b"PK"));
                 }
+                let corrected = original.with_extension(extension);
+                assert_eq!(
+                    save_with_host(&backend, &original, &corrected, &response.body),
+                    Err("overlap".into())
+                );
+                assert!(!corrected.exists());
+                assert_eq!(std::fs::read(&original).unwrap(), b"original");
+                let copy = workspace.join(format!("copy.{extension}"));
+                std::fs::write(&copy, b"confirmed destination").unwrap();
+                save_with_host(&backend, &copy, &copy, &response.body).unwrap();
+                assert_eq!(std::fs::read(copy).unwrap(), response.body);
             }
         });
         let stopped = crate::backend_process::request_backend_shutdown(
@@ -1131,7 +1314,7 @@ mod tests {
             let _ = child.kill();
         }
         assert!(child.wait().unwrap().success());
-        std::fs::remove_dir_all(directory).unwrap();
+        std::fs::remove_dir_all(workspace).unwrap();
         assert!(stopped);
         if let Err(error) = result {
             std::panic::resume_unwind(error);
@@ -1484,6 +1667,94 @@ mod tests {
             final_download_target_path(Path::new("/exports/custom-name.ZIP"), "zip"),
             (PathBuf::from("/exports/custom-name.ZIP"), false)
         );
+    }
+
+    #[test]
+    fn a_busy_save_check_retries_once_and_keeps_the_overlap_reason() {
+        for (reply, expected, attempts) in [
+            ("busy", "read_failed", 2),
+            ("overlap", "overlap", 1),
+            ("other", "read_failed", 1),
+        ] {
+            let mut count = 0;
+            let result = check_save_target(|| {
+                count += 1;
+                Err(reply.to_owned())
+            });
+            assert_eq!(result.unwrap_err(), expected);
+            assert_eq!(count, attempts);
+        }
+        let mut replies =
+            [Err("busy".into()), Ok(serde_json::json!({"guarded":false}))].into_iter();
+        assert_eq!(
+            check_save_target(|| replies.next().unwrap()).unwrap()["guarded"],
+            false
+        );
+    }
+
+    #[test]
+    fn checked_saves_protect_the_selected_and_corrected_paths_and_bind_to_the_checked_object() {
+        use serde_json::json;
+        use std::fs::{self, File};
+        let dir = std::env::temp_dir().join(format!(
+            "save-checked-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let source = dir.join("source.mp4");
+        let selected = dir.join("song.png");
+        let target = dir.join("song.zip");
+        fs::write(&source, b"original").unwrap();
+        fs::write(&selected, b"old").unwrap();
+        let retired = BackendProcess::fixture("http://127.0.0.1:1".into(), "fixture", None);
+        assert_eq!(
+            save_with_host(&retired, &source, &source, b"report"),
+            Err("read_failed".into())
+        );
+        assert_eq!(fs::read(&source).unwrap(), b"original");
+        for blocked in [&selected, &target] {
+            let result = save_checked(&selected, &target, b"new", |p| {
+                if p == blocked {
+                    Err("overlap".into())
+                } else {
+                    Ok(json!({"guarded":true,"identity":null}))
+                }
+            });
+            assert_eq!(result.unwrap_err(), "overlap");
+            assert!(!target.exists());
+            assert_eq!(fs::read(&selected).unwrap(), b"old");
+        }
+        let identity = save_identity(&File::open(&selected).unwrap()).unwrap();
+        save_checked(&selected, &selected, b"ok", |_| {
+            Ok(json!({"guarded":true,"identity":identity}))
+        })
+        .unwrap();
+        assert_eq!(fs::read(&selected).unwrap(), b"ok");
+        let result = save_checked(&selected, &selected, b"late", |_| {
+            fs::rename(&selected, dir.join("old.png")).unwrap();
+            fs::hard_link(&source, &selected).unwrap();
+            Ok(json!({"guarded":true,"identity":identity}))
+        });
+        assert_eq!(result.unwrap_err(), "read_failed");
+        assert_eq!(fs::read(&source).unwrap(), b"original");
+        save_checked(&target, &target, b"report", |_| {
+            Ok(json!({"guarded":true,"identity":null}))
+        })
+        .unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"report");
+        let original = write_backend_download(&target, b"no", false);
+        let unguarded = save_checked(&selected, &target, b"no", |_| Ok(json!({"guarded":false})));
+        assert_eq!(unguarded, original);
+        save_checked(&target, &target, b"confirmed", |_| {
+            Ok(json!({"guarded":false}))
+        })
+        .unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"confirmed");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

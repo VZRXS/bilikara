@@ -377,6 +377,7 @@ fn verify_cache(prefix: &Path, abi: Abi, key: &str) -> Result<()> {
         }
     }
     let components = fs::read_to_string(prefix.join("records/config_components.h"))?;
+    libav_cache::local_video_components(&components)?;
     for flag in [
         "CONFIG_MPEGTS_MUXER",
         "CONFIG_AAC_ENCODER",
@@ -1290,13 +1291,16 @@ mod tests {
         assert_ne!(key, cache_key(arm, b"new compiler").unwrap());
         assert_eq!(
             key,
-            "android-libav-v1-arm64-v8a-b81645ef0af3b4123ae315a45ab7023938f928c52eb06c39cd083d7317cb7058"
+            "android-libav-v1-arm64-v8a-c8e47d74b612905c3e14db26ed8ab9386be35c7b3381300295936fea6e04384e"
         );
         assert_eq!(library_names(false).len(), 5);
         assert_eq!(library_names(true).len(), 6);
         assert!(abi("armeabi-v7a").is_err());
-        assert!(configure().contains(&"--enable-demuxer=mov,flac,mpegts,flv"));
-        assert!(configure().contains(&"--enable-parser=aac,flac,h264,eac3,ac3,mpegaudio,opus"));
+        assert!(configure().contains(&"--enable-decoder=aac,flac,h264,eac3,ac3,mp3,opus,hevc"));
+        assert!(configure().contains(&"--enable-demuxer=mov,flac,mpegts,flv,matroska"));
+        assert!(
+            configure().contains(&"--enable-parser=aac,flac,h264,eac3,ac3,mpegaudio,opus,hevc,av1")
+        );
         assert!(
             !configure()
                 .iter()

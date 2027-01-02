@@ -75,6 +75,7 @@ fn known_code(code: &str) -> bool {
                 | "cast_output_no_av_transport"
                 | "cast_output_no_connection_manager"
                 | "cast_output_codec"
+                | "cast_output_local_format"
                 | "cast_output_foreground_required"
                 | "cast_output_notification_stop"
                 | "cast_output_no_video_format"

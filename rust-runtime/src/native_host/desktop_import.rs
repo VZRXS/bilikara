@@ -327,6 +327,11 @@ impl Import {
                 crate::native_host_storage::json_error_detail(&error)
             )
         })?;
+        // A legacy desktop tree has no local-video checkpoint format or
+        // verified activation. Never turn a forged backup into an admission.
+        if seed.contains_local_records() {
+            return Err(failure("unsupported local records in legacy data"));
+        }
         let seed = app_state::prepare_import(seed)?;
         let mut cache = preferences::CachePolicy::default();
         if let Some(value) = object(&data, "cache_policy.json")? {
@@ -510,6 +515,7 @@ pub(super) fn restore(
             "Desktop import requires absolute source app-home and native destination".into(),
         );
     }
+    super::local_video::importing::guard(destination, &[destination])?;
     if let (Ok(source), Ok(destination)) = (source.canonicalize(), destination.canonicalize())
         && (source.starts_with(&destination) || destination.starts_with(&source))
     {
@@ -549,6 +555,7 @@ pub(super) fn restore(
     if directory.starts_with(&source) || source.starts_with(&directory) {
         return Err("Desktop source and destination must not overlap".into());
     }
+    super::local_video::importing::guard(destination, &[&directory, &source])?;
     let import = Import::read(&source, configured_cookie)?;
     #[cfg(unix)]
     let builder = {
@@ -717,6 +724,24 @@ mod tests {
             json!({"uid_weight":30,"favlist_weight":70,"excluded_uids":["123"]}),
         );
     }
+    #[test]
+    fn a_legacy_playlist_backup_cannot_introduce_a_local_record() {
+        let f = Fixture::new();
+        populate(&f);
+        let local = crate::PlaylistItem::registered_local(&"1".repeat(32), "LOCAL_TITLE", "", None)
+            .unwrap();
+        f.put(
+            "data/playlist_backup.json",
+            json!({"current_item":local,"playlist":[],"updated_at":1}),
+        );
+        let path = f.source().join("data/playlist_backup.json");
+        let before = fs::read(&path).unwrap();
+        let error = restore(&f.source(), &f.dest(), "").unwrap_err();
+        assert!(error.contains("unsupported local records"), "{error}");
+        assert_eq!(fs::read(path).unwrap(), before);
+        assert!(!f.dest().join("host-state.json").exists());
+    }
+
     #[test]
     fn default_audio_track_desktop_import_keeps_source_preference_and_rejects_invalid_values() {
         let f = Fixture::new();

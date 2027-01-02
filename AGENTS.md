@@ -104,14 +104,19 @@ lifecycle, menus, windows and platform UI stay in the shell.
   AppData or installation root. The offline command keeps sources unless cleanup is requested.
 - Keep validation, the active-Host lock and interruption recovery. Inspection and conversion
   must not start the Host or download media.
-- A library of schema 3 or 4 becomes schema 5 (scoped statistics) only while it is opened, under its lock,
-  and only for a service named in `native_host/user_sync/service.rs` that declared
-  the statistics in a complete v1 reply (`X-Bilikara-Stats`, kept in `stats-service.json`). An upgraded
-  library never goes back to v1; a closed or unlisted service leaves songs and deletions waiting. The copy
-  from before stays in `upgrade-backups/` for 30 days. `host-state.upgrade` marks a library whose upgrade is
-  unfinished: a start repairs it from that copy or refuses, and never begins an empty one. Any failure puts
-  the older checkpoint back. Opening a library elsewhere, in tools or tests, keeps its format
-  ([user sync](docs/user-sync.md)).
+- Keep the existing schema 3, 4 or 5 writer until the first folder is added or the first single video is requested.
+  Under the AppState mutation lock, verify a permanent `upgrade-backups/pre-local-v…` copy,
+  split `current_item` and `playlist`, atomically switch to schema 6, 7 or 8 respectively and
+  verify the result from disk. A damaged source or an unverified commit blocks further writes
+  until reopen. Preserve the original directory if its checkpoint is missing beside upgrade files.
+- Scoped statistics upgrade schemas 3/4 to 5 and 6/7 to 8 only on locked startup, for a
+  service in `native_host/user_sync/service.rs` that declared statistics in a complete v1
+  reply (`X-Bilikara-Stats`, kept in `stats-service.json`). [Account sync](docs/user-sync.md)
+  never falls back to v1. A closed or unlisted service leaves songs and deletions waiting.
+  Only `pre-stats-v…` copies participate in the 30-day expiry, two-copy rotation and
+  `host-state.upgrade` recovery. Recover or refuse a damaged library. Never initialize it
+  as empty. Choose a [rollback](docs/native-desktop.md#schemas-upgrades-and-rollback)
+  by prefix and compatible source schema. Keep inspection and offline import format-preserving.
 - `BILIKARA_NATIVE_DATA_DIR` selects data, never another backend.
 - Windows and macOS updates use the shared Rust installer and the private shell lifecycle.
   Mobile packages never go through it.
@@ -123,6 +128,24 @@ the updater of v0.8; keep it. For Bilibili parts without separate DASH audio onl
 [durl copy profile](media-libav/COPY_REMUX.md) may extract a track from a single FLV/MP4; keep
 the timestamps, cache attempt ownership and whole-group publication checks.
 
+**Host local video.** The [local video companion](media-libav/LOCAL_VIDEO.md) may also
+split a file selected by the Host (MP4, MOV, FLV or Matroska) through a bounded read-only
+descriptor. Keep its timestamp repair, audio conversion and per-track rejection separate
+from network media. Rust owns selection and cast eligibility. Publish only a verified
+staging group and keep the original file untouched. The Host checks the cached
+`cast_eligible` flag for local songs. Desktop composition also accepts HEVC from
+network caches. Mobile composition and direct video forwarding require AVC.
+
+Local video scans and artwork use the same serial reader and foreground work checks.
+Checkpoint accepted batches outside AppState. Keep saved decisions visible while
+the companion or admission rules change, and revisit them after new videos.
+Pass only a bounded read handle to the trusted companion. Only a directory grant
+can authorize a same-stem JPG or PNG. Keep derived JPEGs in the private
+`local-video-covers/` directory. Publish only complete JPEGs, leave unrelated
+files alone and revalidate the session and visible binding on each GET and HEAD.
+Never use embedded media tags as song titles or serve original
+files as covers. See [local videos](docs/local-videos.md).
+
 **Refused content.** Bilibili's licensed works, courses and paid or supporter-only videos are neither
 requested nor downloaded, whether they are free at the moment or the account has paid
 (`rust/src/refused_content.rs`). A request is refused before it becomes a song; a song that this run did
@@ -133,6 +156,35 @@ Downloads follow the queue as it is now, one song at a time. A change of the ord
 download; only removing its song does. A current song without files starts at once beside it, as the
 second and last one, and nothing new starts until it is there. With two running, the one that is played
 later makes room (`place_current_download` in `rust/src/cache_planning.rs`).
+
+For [local videos](docs/local-videos.md),
+admit only a registered file ID. Recheck the grant, singer and session under the queue
+lock and enable local storage before AddItem, including after an older import. Split
+one read-only input at a time on the local cache worker. Preserve the network window
+and the true waiting head for cast pacing. Commit the entire verified group together,
+keeping the original audio numbers and private cast limits. A complete group plays
+without its source. A failed refresh must leave the old group playable. Resume an
+in-window manual refresh after playback recovers. A stuck cancelled reader owns
+only its own stage and read permit. Never reopen that input until it returns.
+A decoder that this device lacks is no failed preparation: keep the group, say so on the stage,
+and never prepare, download or retry it by itself. Blame the device only when the file is there and
+not supported; a missing file is a failed preparation, and an unclear failure says no more than that.
+
+A [phone Host](docs/local-video-mobile.md) reaches files only through the `LocalSource` its shell
+registers. Rust alone keeps the grants; the page never sees a URI or path. Scans and covers stop in
+the background. A split waits there without its original and goes on after the return; only a cast
+prepares its current and next song on. Prepared songs play on.
+
+Apply the current LAN grant to local video requests, records and every state snapshot, including
+event streams and failed command replies. Public Remotes and LAN Remotes without the grant keep only
+the queue title and controls for local songs. Use the LAN `played_stats_revision` for visible
+statistics and the restricted `played_export_preview` for exports, keeping `session_played` limited
+to the actual rating window when access is restricted.
+
+Bilibili media is loaded from the quickest address that answers (`rust/src/cache_download.rs`): the mirror stays
+first unless another one is at least 1.5 times as quick. The given addresses refuse a request without a bounded range. The
+servers behind one address send different validators for equal bytes, so only range and length are compared. No media
+address ever gets the login cookie. Measure a change here on the real servers too; a loopback hides all of this.
 
 **Source Host.** `deprecated/bilikara/` adapts HTTP/SSE, FFI values, tool facts and persistence
 derived from Rust snapshots, and keeps its yt-dlp/media-CLI orchestration, BBDown preparation and
@@ -197,6 +249,10 @@ commands. Read it before changing casting.
   a failure is retried by itself, for five minutes, once per change of the Host's own addresses or default network
   (`cast_session/network_retry.rs`), and every three seconds while a phone that just came back to the App wakes its Wi-Fi. It never reads a Wi-Fi name, holds no playback or lease while it waits, and
   ends with whatever anybody does about casting next.
+- A local video that its split marked as Host-only (`cast_local_only`, also when that record is missing) is never
+  sent and never skipped. The output stands aside for this one song with its connection kept, `requested_target`
+  stays `cast`, and it goes on by itself with the next song a receiver can take
+  (`cast_session/worker/host_only.rs`). Switching it off meanwhile keeps it off.
 - Normal Pure K Disconnect may retain an already Host-authorized room for later
   reconnection. A retained room or historical error is not an active output
   lease. Preserve actual busy/phase/ownership checks, receiver deregistration,
@@ -325,6 +381,16 @@ The [table of queue actions](docs/native-desktop.md#queue-ordering-rules) is the
   main Host document at the exact origin and path. Keep typed allowlists, bounded requests,
   retirement and the rejection of late replies. Never expose Tauri IPC to HTTP, Remote, login or
   Audience pages.
+  Only the owned Host can open local videos in place through Files. Keep Documents locations
+  relative, renew external bookmarks through Rust, and hold read coordination and security
+  scope until the descriptor closes. Exclude the cache, covers and private records from backup.
+  After Files returns, give the entire selection 12 seconds of visible Host time for preflight.
+  Never register a partial or late batch. Keep at most two preflight workers, including stalled ones.
+  Keep the Runtime's admission with each reader. Only a cast may keep preparing the current
+  and next song while iOS allows background execution. A paused split releases the file,
+  coordination and scope, then reopens and verifies the original before resuming. The in-app
+  Remote suspends all original access. Late readers release their own resources. Prepared
+  songs keep the existing audio handoff.
 - **iOS page after a long suspension:** iOS ends the process of the page, and the one that holds its session cookies
   too. The Host page then goes through the packaged start again (`ios.rs`, `renewIosEntry` in `app.js`), which renews
   the credential; a plain reload of `/` is refused. What is refused there is a page in words, never raw JSON
@@ -387,6 +453,8 @@ right component. [Design decisions](docs/ui/design-decisions.md) gives the reaso
 | Request bars, grids, cards, page capacity | `request-tabs.css`, `--request-*`, `result-pagination.js` | `request_topslot_contract`, `source_pagination_browser`, `request_grid_contract_browser` |
 | Swipes between tabs and pages | `subtab-swipe.js`, `result-pagination.js` | `subtab_swipe`, `subtab_swipe_browser`, `source_pagination_browser` |
 | Motion of a chosen tab and its content | `tab-motion.js` | `tab_motion_browser` |
+| A local song after its request: preparation, reasons, retry | `local-video-playback.js` | `local_video`, `local_video_queue_browser` |
+| A local song that this device cannot play | `rejectedPanel` in `local-video-playback.js`; `localSongRejectedByRenderer`, `localPlaybackFailure` in `app.js` | `split_player_sync_contract`, `native_host_local_cache`, `local_video_next_press_browser`, `local_video_playback_browser`† |
 | Lists that failed to load; Back on the Remote | `browse-search.js`; `remote-back.js` | `browse_retry_browser`; `remote_back_browser` |
 | Casting menu, device dialog, compatibility test | `media-output.js`, `cast-ui.js`, `cast-self-test.js` | `cast_menu_layout_browser`, `cast_browser`, `cast_early_switch_browser`, `cast_self_test_browser` |
 | Volume, Remote playback sheet, restart | `volume-control.css`, `playback-sheet-gestures.js`, `playback-restart.js` | `remote_volume_steps_browser`, `playback_sheet_columns_browser`, `playback_restart_browser`† |
@@ -974,7 +1042,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - Only `capabilities.local_videos: 1` replaces the local library search. Keep the old tab without it.
   The [contract](docs/local-video-api.md) defines the LAN boundary. A browser keeps its own files in
   memory and answers one private request for bytes at a time. Native grants never expose paths.
-- Use compact entries without covers. Only the owner manages a device. The requester confirms files
+- Use compact entries without covers. The details show the cover and singer that the Host names. Without
+  `capabilities.local_video_transfers` a Remote shows nothing that needs a file of its own. Only the owner manages a device. The requester confirms files
   larger than 1 GB only when they travel. Public rooms see just the title in the queue.
 
 **Navigation and search**
@@ -1000,6 +1069,9 @@ Choose a component by its role and reuse the shared definition. How to choose em
   category scrolls the strip once to the selected cover; after that the reader's own position counts. The
   search button beside a strip centers on the covers, not on the scrollbar.
 - The alphabet of the desktop is navigation of its own above the bar and never folds away.
+- Local songs show no link, parts, rating or download wording. Their row says how far the copy is or why it
+  failed, at most once per second and without a repaint of the page. While the Host does not offer the lists,
+  their records stay without a request.
 
 **Grids**
 
@@ -1158,6 +1230,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
 
 **Console and up-next screen**
 
+- While the current song downloads, the waiting picture shows the speed behind the total, in brackets: the average of
+  the last five seconds, drawn with the sizes. Rows and the Remote show no speed, and nothing shows a remaining time.
 - The cache state of a song belongs to its number badge: gray, green, a red X. No card or canvas is outlined
   for it.
 - The console shows one heading, “Following request list”, and as many songs as fit, numbered from 1. It has
@@ -1257,6 +1331,9 @@ recipe, packaging, a cache, a workflow or a test that starts Windows tools. In s
   source kit of their FFmpeg libraries, `bilikara-third-party-sources.zip`, stands beside them in every release. Change nothing in a macOS bundle after its final seal.
 - Media and tool pins change only by a validated update; product preparation never fetches an
   unbounded `latest`. Other dependencies: recent stable versions with committed lockfiles.
+- Keep the local video components checked by xtask, the Android package checker and the
+  iOS source-kit verifier in sync. The libav wrapper tests compare their lists, and the
+  real prerequisite suite must run every ignored local video case.
 - Do not hide a failure with blanket retries, longer timeouts, ignored bytes or a new cache key.
 - A required input that is missing fails; an optional local skip states its reason.
 

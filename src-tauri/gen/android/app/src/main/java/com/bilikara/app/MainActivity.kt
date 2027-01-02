@@ -18,6 +18,7 @@ open class MainActivity : TauriActivity() {
   private val hostWindowControls = HostWindowControls(this)
   private val hostLocalPlayback = HostLocalPlayback(this)
   private val hostExports = HostExports(this)
+  private val hostLocalVideo = HostLocalVideo(this)
   private val hostPlatform = HostPlatform(this, diagnostics = webViewDiagnostics, wifiDetection = HostWifiDetection(this),
     cameraPermission = CameraPermission(this))
   private val hostPresentation by lazy { HostPresentation(this).also { it.localPlayback = hostLocalPlayback } }
@@ -41,6 +42,7 @@ open class MainActivity : TauriActivity() {
   fun installHostWindowControls(webView: WebView, origin: String): Boolean {
     if (!networkReady) return false
     hostExports.install(webView, origin)
+    hostLocalVideo.install(webView, origin)
     hostPlatform.install(webView, origin)
     hostPresentation.install(webView, origin)
     hostLocalPlayback.install(webView, origin)
@@ -70,6 +72,16 @@ open class MainActivity : TauriActivity() {
     HostWindowInsets.install(findViewById(android.R.id.content))
     // Foreground playback and external presentation, not a background wake lock.
     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+  }
+
+  override fun onStart() {
+    super.onStart()
+    hostLocalVideo.foreground(true)
+  }
+
+  override fun onStop() {
+    hostLocalVideo.foreground(false)
+    super.onStop()
   }
 
   override fun onResume() {
@@ -104,6 +116,7 @@ open class MainActivity : TauriActivity() {
     hostPlatform.close()
     webViewDiagnostics.destroy()
     hostLocalPlayback.destroy()
+    hostLocalVideo.destroy()
     hostPresentation.destroy()
     super.onDestroy()
   }

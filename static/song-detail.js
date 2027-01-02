@@ -327,7 +327,7 @@
         facts.className = "local-video-facts";
         hero.after(facts);
         global.BilikaraLocalVideos.current.facts(facts, localVideo);
-        elements.title.textContent = item.title;
+        elements.title.textContent = localVideo.song || item.title;
         elements.close.setAttribute("aria-label", translate("common.close"));
         setBusy(false);
         return;
@@ -495,6 +495,7 @@
     return {
       open: item => show(item, null),
       openLocal: video => show({title:video.title}, video),
+      get localItem() { return localVideo; },
       localizeVideo() {
         if (localVideo) global.BilikaraLocalVideos.current.facts(root.querySelector(".local-video-facts"), localVideo);
       },

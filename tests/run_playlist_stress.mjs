@@ -26,6 +26,6 @@ try {
       {...environment, ...(values.stress ? counts : {})}, 600_000);
     process.stdout.write(result.stdout); process.stderr.write(result.stderr);
     if (result.status !== 0) throw Error(`native playlist tests failed (${result.status})`);
-    if (!/test result: ok\. (?:9 passed; 0 failed; 2 ignored|2 passed; 0 failed; 0 ignored)/.test(result.stdout)) throw Error('native playlist tests did not execute their required cases');
+    if (!/test result: ok\. (?:10 passed; 0 failed; 2 ignored|2 passed; 0 failed; 0 ignored)/.test(result.stdout)) throw Error('native playlist tests did not execute their required cases');
   }
 } catch (error) { console.error(error.message); process.exitCode = 1; }

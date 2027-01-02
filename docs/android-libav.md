@@ -61,6 +61,12 @@ compiler version. Changing application, Runtime or companion code does not rotat
 Compiler output can differ between host installations; use the emitted key, never a guessed
 one.
 
+Local video adds the Matroska demuxer, HEVC/AV1 parsers and HEVC decoder to
+the shared mobile profile. The HEVC parser alone omits the reorder depth
+needed for B pictures in Matroska. This changes the configure-derived cache
+key. The source kit records actual availability in `records/config_components.h`.
+H.264 and HEVC can supply thumbnails. Platform playback remains separate.
+
 The cache contains only upstream C libraries, headers, signed source, licenses and build
 records. The companion, licenses and source kit are rebuilt after a hit. Never cache
 `jniLibs` or an application binary as part of it.

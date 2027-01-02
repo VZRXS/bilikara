@@ -58,6 +58,16 @@ companion or driver is built. It checks the target and toolchain, hashes, paths,
 licenses and the libraries themselves. Changes to the companion, DSP or Runtime do not change the key;
 rebuild the companion from current sources after a restore.
 
+Desktop FFmpeg already includes the Matroska demuxer, H.264/HEVC/AV1 parsers,
+H.264/HEVC decoders, audio decoders and AAC encoder. The desktop configure
+recipe and upstream cache key stay unchanged. Both mobile recipes add
+`matroska` to demuxers, `hevc,av1` to parsers and `hevc` to decoders,
+changing the Android configure-derived key. In 9.0.1, the HEVC parser alone
+does not expose the SPS reorder depth needed for Matroska B pictures.
+No new external library, program, network protocol or swscale is required.
+Check `records/config_components.h` on every platform. An AV1 parser alone
+does not supply playback or thumbnails.
+
 ### BBDown
 
 `xtask prepare-bbdown OUTPUT_DIR` downloads the pinned BBDown 1.6.3 over HTTPS, checks its SHA-256 and

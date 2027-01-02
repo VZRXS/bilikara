@@ -158,6 +158,62 @@ const shut = async panel => { await panel.locator('[data-act=close]').click(); a
 const noteIs = (page, text) => page.waitForFunction(text => [...document.querySelectorAll('#play-stats .stats-note')].map(n => n.textContent).join('|') === text, text);
 function gate(hold) { let release; hold.gate = new Promise(resolve => { release = resolve; }); return () => { hold.gate = null; release(); }; }
 
+test('LAN device statistics follow all visible plays through the rating window and fall back for older Hosts', {skip, timeout: 120000}, async t => {
+  const {page, panel, entry, requests, hold} = await open(t, 'remote', PHONE);
+  const rows = Array.from({length: 5}, (_, i) => ({item_id: String(i), threshold_reached: i > 0}));
+  const show = (mark, restricted) => commit(page, {v2: null, rows: restricted ? rows.slice(-2) : rows,
+    extra: {played_stats_revision: mark, played_export_preview: restricted ? {count: 5, titles: []} : undefined}});
+  await show('before', false);
+  await entry.click();
+  await view(panel);
+  requests.length = 0;
+  for (const closed of [true, false, true]) await show('before', closed);
+  // Playing a hidden song may also remove both rating candidates.
+  await commit(page, {rows: []});
+  await page.waitForTimeout(250);
+  assert.deepEqual(requests, [], 'a network-only grant change or a hidden local play does not refresh');
+  rows[0].threshold_reached = true;
+  await commit(page, {rows: [], extra: {played_stats_revision: 'counted'}});
+  await waitFor(() => requests.length === 1, 'a counted play outside the window refreshes');
+  await view(panel);
+  const release = gate(hold);
+  await show('visible-local', false);
+  await waitFor(() => requests.length === 2, 'grant reveals local statistics');
+  await show('counted', true);
+  await waitFor(() => requests.length === 3, 'closing the library replaces an in-flight read');
+  assert.equal(await panel.locator('.sc--intro').count(), 0, 'old cards are gone before the new reply');
+  release();
+  await view(panel);
+  await show(undefined, false);
+  await waitFor(() => requests.length === 4, 'an older Host supplies its full play list');
+  await view(panel);
+  rows[0].threshold_reached = false;
+  await show(undefined, false);
+  await waitFor(() => requests.length === 5, 'an older Host still refreshes on threshold changes');
+  await view(panel);
+  rows[0].ended_at = 10;
+  await show(undefined, false);
+  await page.waitForTimeout(250);
+  assert.deepEqual(requests, Array(5).fill('?range=all'));
+});
+
+test('LAN session statistics retire visible local rankings even if the session revision coincides', {skip, timeout: 120000}, async t => {
+  const {page, panel, entry, requests, hold} = await open(t, 'remote', PHONE);
+  const v2 = marked('same');
+  await commit(page, {v2, extra: {played_stats_revision: 'visible'}});
+  await entry.click();
+  await view(panel);
+  const release = gate(hold);
+  await commit(page, {v2, extra: {played_stats_revision: 'network-only', played_export_preview: {count: 0, titles: []}}});
+  assert.equal(await panel.locator('.sc--intro').count(), 0, 'drop the former session before the next read');
+  await waitFor(() => requests.length === 2, 'restricted session reread');
+  release();
+  await view(panel);
+  await commit(page, {v2, rows: [{item_id: '1'}]});
+  await page.waitForTimeout(350);
+  assert.deepEqual(requests, ['?scope=session', '?scope=session']);
+});
+
 test('without the capability the device report and its requests stay as they were', {skip, timeout: 180000}, async t => {
   for (const [role, viewport] of [['host', DESKTOP], ['remote', PHONE]]) {
     const {page, panel, entry, requests} = await open(t, role, viewport);

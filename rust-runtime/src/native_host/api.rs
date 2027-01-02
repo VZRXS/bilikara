@@ -213,7 +213,7 @@ pub(super) fn dispatch(
             return Ok(snapshot.render(true).0);
         }
         return with_app(|app| match path {
-            "/api/state" => app.native_snapshot(host),
+            "/api/state" => app.native_snapshot_for_client(host, identity),
             "/api/remote/past-names" => Ok(app.remote_past_names()),
             "/api/remote-identity" => app.native_identity(identity),
             _ => Err(unavailable()),
@@ -346,6 +346,14 @@ pub(super) fn dispatch(
         return login::logout(context, identity);
     }
     if path == "/api/playlist/add" {
+        if body.get("local_video").is_some() {
+            return with_app(|app| {
+                if context.stop.load(Ordering::Acquire) {
+                    return Err(ApiError::new(503, "stopped", "stopped"));
+                }
+                local_video::playlist_add(app, identity, body)
+            });
+        }
         let url = text(&body, "url")?;
         let (cookie, session_generation, requester, requester_user_id, default_audio_track, permit) =
             with_app(|app| {
@@ -433,7 +441,7 @@ pub(super) fn dispatch(
                 return Err(error);
             }
             Ok((
-                app.native_snapshot(host)?,
+                app.native_snapshot_for_client(host, identity)?,
                 catalog_append::accepted_item(app, &item.id)?,
             ))
         })?;
@@ -453,6 +461,9 @@ pub(super) fn dispatch(
                 .as_ref()
                 .filter(|i| i.id == id && i.item_incarnation_id == incarnation)
                 .ok_or_else(|| ApiError::new(409, "stale_item", "此歌曲已更换"))?;
+            if item.media_source.is_local() {
+                return Err(ApiError::invalid("invalid_request"));
+            }
             if let Some(s) = snapshot.audio_supplements.get(&id)
                 && ["queued", "downloading"].contains(&s.status.as_str())
             {
@@ -477,7 +488,10 @@ pub(super) fn dispatch(
                 return Ok((None, String::new()));
             }
             if item.cache_status != "ready"
-                || !item.media_source.is_bilibili()
+                || !matches!(
+                    item.media_source,
+                    bilikara_rust::media_source::MediaSource::Bilibili
+                )
                 || !item.available_pages.contains(&i64::from(page))
             {
                 return Err(ApiError::invalid("此分 P 暂不可补缓存"));
@@ -490,12 +504,12 @@ pub(super) fn dispatch(
         if let Some(item) = item {
             cache::supplement(context, &item, &cookie, page)?;
         }
-        return with_app(|app| app.native_snapshot(host));
+        return with_app(|app| app.native_snapshot_for_client(host, identity));
     }
     if path == "/api/cache/clear" {
         with_app(|app| app.native_authorize(identity, true).map(|_| ()))?;
         cache::clear(context)?;
-        return with_app(|app| app.native_snapshot(host));
+        return with_app(|app| app.native_snapshot_for_client(host, identity));
     }
     if path == "/api/cache/retry" {
         let (item, cookie) = with_app(|app| {
@@ -507,10 +521,35 @@ pub(super) fn dispatch(
                 .current_item
                 .iter()
                 .chain(snapshot.playlist.iter())
-                .find(|item| item.id == id && item.item_incarnation_id == expected)
+                .find(|item| item.id == id)
                 .cloned()
                 .ok_or_else(|| ApiError::new(409, "stale_item", "此歌曲已更换"))?;
-            Ok((item, app.native().cookie.clone()))
+            if item.item_incarnation_id != expected {
+                let message = if item.media_source.is_local() {
+                    "stale_item"
+                } else {
+                    "此歌曲已更换"
+                };
+                return Err(ApiError::new(409, "stale_item", message));
+            }
+            let cookie = if item.media_source.is_local() {
+                // The remote effect for a whole-group retry includes a null
+                // page. No client can name a file, track, grant or executor.
+                if body.as_object().is_none_or(|object| {
+                    object.iter().any(|(key, value)| match key.as_str() {
+                        "item_id" | "expected_item_incarnation_id" => false,
+                        "force" => !value.is_boolean(),
+                        "page" => !value.is_null(),
+                        _ => true,
+                    })
+                }) {
+                    return Err(ApiError::invalid("invalid_request"));
+                }
+                String::new()
+            } else {
+                app.native().cookie.clone()
+            };
+            Ok((item, cookie))
         })?;
         cache::retry(
             context,
@@ -518,7 +557,7 @@ pub(super) fn dispatch(
             &cookie,
             body["force"].as_bool().unwrap_or(false),
         )?;
-        return with_app(|app| app.native_snapshot(host));
+        return with_app(|app| app.native_snapshot_for_client(host, identity));
     }
     if path == "/api/player/output" {
         return cast_session::output_command(context, identity, &body);
@@ -537,11 +576,11 @@ pub(super) fn dispatch(
             "/api/player/status" => return app.native_player_status(identity, &body, now),
             "/api/player/control" => {
                 app.native_control(identity, &body, now)?;
-                return app.native_snapshot(host);
+                return app.native_snapshot_for_client(host, identity);
             }
             "/api/player/cast-recovery" => {
                 cast_session::recovery_action(app, context, identity, &body)?;
-                return app.native_snapshot(host);
+                return app.native_snapshot_for_client(host, identity);
             }
             "/api/player/control-ack" => {
                 app.native_ack(identity, &body)?;
@@ -690,19 +729,19 @@ pub(super) fn dispatch(
                     && body["ended"] == true
                     && positive(&body, "playback_generation")
                         .is_ok_and(|generation| app.native().cast.plays_on_host(generation));
-                if !played_out && let Some(error) = app.native_cast_recovery_error(host) {
+                if !played_out && let Some(error) = app.native_cast_recovery_error(host, identity) {
                     return Err(error);
                 }
                 if app.native().cast.owns_playback {
                     let mut command = body.clone();
                     command["action"] = json!("next");
                     cast_session::enqueue(app, &command)?;
-                    return app.native_snapshot(host);
+                    return app.native_snapshot_for_client(host, identity);
                 }
                 if app.native().local_output.controller.owns_playback {
                     let facts = app.native_output_audio_facts()?;
                     app.native_control(identity,&json!({"action":"next-track","item_id":facts.source.0,"playback_generation":body["playback_generation"],"expected_queue_version":body["expected_queue_version"]}),now)?;
-                    return app.native_snapshot(host);
+                    return app.native_snapshot_for_client(host, identity);
                 }
                 command["command"] = json!("advance_to_next");
                 command["expected_playback_generation"] =
@@ -770,7 +809,7 @@ pub(super) fn dispatch(
                         now,
                     })?;
                 }
-                return app.native_snapshot(host);
+                return app.native_snapshot_for_client(host, identity);
             }
             "/api/player/cast-download-pacing" => {
                 command["command"] = json!("set_cast_download_pacing");
@@ -824,17 +863,14 @@ pub(super) fn dispatch(
         let request: AppStateRequest = serde_json::from_value(command)
             .map_err(|_| ApiError::invalid("操作参数不完整或格式无效"))?;
         let result = app
-            .native_execute_from(
-                request,
-                if host {
-                    crate::app_state::QueueActor::Host
-                } else {
-                    crate::app_state::QueueActor::LanRemote
-                },
-            )
+            .native_execute_from(request, host, identity)
             .map_err(|mut failure| {
                 if failure.code == "queue_changed" {
-                    failure.extra["data"] = app.native_snapshot(host).unwrap_or(Value::Null);
+                    failure.extra["data"] =
+                        failure.extra.get("snapshot").cloned().unwrap_or_else(|| {
+                            app.native_snapshot_for_client(host, identity)
+                                .unwrap_or(Value::Null)
+                        });
                 }
                 failure
             })?;
@@ -855,10 +891,10 @@ pub(super) fn dispatch(
         }
         if path == "/api/player/av-delay-action" {
             let mut decision = json!(app.native_core_snapshot()?.player_settings.av_delay);
-            decision["state"] = app.native_snapshot(host)?;
+            decision["state"] = app.native_snapshot_for_client(host, identity)?;
             Ok(decision)
         } else {
-            app.native_snapshot(host)
+            app.native_snapshot_for_client(host, identity)
         }
     })
 }

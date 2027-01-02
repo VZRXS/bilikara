@@ -1,6 +1,7 @@
 // Render the shipped selectors and click handlers. Rust tests independently
 // qualify cache admission, immutable publication and playback-program ownership.
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import {readFileSync,mkdirSync} from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -82,11 +83,14 @@ for(const engine of [chromium,webkit])for(const [platform,width] of [['desktop',
   await page.locator('#anchor').evaluate(anchor=>anchor.insertAdjacentHTML('afterend','<p id="audio-variant-cast-status" role="status" hidden></p>'));
   for(const file of ['accent-palette.css',remote?'remote.css':'styles.css',...(remote?[]:['host-layout.css']),'ui-surfaces.css'])await page.addStyleTag({content:source(file).replace(/@import[^;]+;/g,'')});
   await page.addStyleTag({content:'body{margin:0;padding:20px}#panel{position:relative;height:740px;max-width:640px;margin:auto}#body{padding-top:250px}#anchor{width:100%}#bar{margin:0}#popover{box-sizing:border-box}#media{display:none}#backdrop{pointer-events:none}'});
+  await page.addScriptTag({path:path.join(root,'static/local-video-playback.js')});
   await page.addScriptTag({path:path.join(root,'static/part-selector.js')});
   if(platform==='internet'){
     await page.addScriptTag({content:publicRemoteProjectionSource(source('remote-transport-client.js'))+'\nfunction identitySessionId(){return "fixture";}'});
   }
   await page.evaluate(({platform,remote})=>{
+    // The extracted partOptionsForItem uses this binding on both full pages.
+    window.localVideo=window.BilikaraLocalVideoPlayback;
     document.documentElement.dataset.hostPlatform=platform;
     document.documentElement.dataset.hostLayout=['android','ios'].includes(platform)?'portrait':'landscape';
     const el=id=>document.getElementById(id);
@@ -277,4 +281,34 @@ for(const engine of [chromium,webkit])for(const [platform,width] of [['desktop',
   await page.evaluate(()=>{state.data.audio_supplements.song.item_incarnation_id='retired-incarnation';render();});
   assert.equal(await button.getAttribute('data-audio-cache'),'','retired failures cannot mark the next incarnation');
   assert.deepEqual(errors,[]);
+});
+
+test('The waiting picture shows the download speed of the last five seconds behind the total', () => {
+  const {languages} = JSON.parse(source('i18n.json')), strings = languages['zh-CN'] || languages.zh;
+  const page = vm.createContext({performance:{now:() => 0}, redraws:0, window:{clearTimeout() {}, setTimeout(run, ms) { page.look = {run, ms}; return 1; }},
+    hostCacheDetailTextForItem:() => 'now', elements:{playerFrame:{querySelector:() => page.hint}}, hint:{}, state:{cacheSpeed:null, data:{current_item:{cache_status:'downloading'}}},
+    renderCurrentPresentationScene() { page.redraws++; }, publishPresentationOutputState() {}, publishCastOverlay() {},
+    t:(key, values) => strings[key].replace('{speed}', values?.speed)});
+  vm.runInContext(slice(source('app.js'), 'function normalizedCacheDownloadTracks(', 'function hostCacheDetailTextForItem(')
+    + slice(source('app.js'), 'function formatBytes(', '\n}') + '\n}', page);
+  const mib = 1024 * 1024;
+  const at = (seconds, video, audio, id = 'a') => page.cacheSpeedLabelForItem({id, cache_download_tracks:[
+    {current_bytes:video * mib, target_bytes:20 * mib}, {current_bytes:audio * mib, target_bytes:0}]}, seconds * 1000);
+  assert.equal(at(0, 0, 0), '');
+  assert.equal(at(1, 2, 1), '', 'the first second says nothing yet');
+  assert.equal(at(2, 4, 2), '（3.0\u00a0MB/s）', 'both tracks count');
+  for (let second = 3; second <= 10; second++) at(second, 4 + (second - 2) * .5, 2);
+  assert.equal(at(10, 8, 2), '（512\u00a0KB/s）', 'an earlier speed is forgotten');
+  assert.equal(page.look.ms, 1200);
+  page.look.run();
+  assert.deepEqual([page.redraws, page.hint.textContent], [1, 'now'], 'the page looks again when no snapshot comes');
+  assert.equal(at(12.5, 8, 2), '（279\u00a0KB/s）', 'a silent download slows down');
+  assert.equal(at(15, 8, 2), '（0\u00a0KB/s）');
+  assert.equal(at(16, 1, 2), '', 'another attempt begins anew');
+  at(17, 2, 2);
+  assert.equal(at(18, 3, 2, 'b'), '', 'and so does another song');
+  page.state.data.current_item.cache_status = 'ready';
+  page.look.run();
+  assert.equal(page.redraws, 1);
+  assert.equal(page.state.cacheSpeed, null);
 });

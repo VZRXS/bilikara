@@ -189,6 +189,27 @@
   padding: 0 10px;
 }
 
+/* A split with activity but no percentage still fits its existing line. */
+.queue-state.is-preparing { position: relative; }
+.queue-state.is-preparing::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  width: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0.3;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .queue-state.is-preparing::after {
+    width: 30%;
+    opacity: 1;
+    animation: local-preparation 3s steps(3, end) infinite alternate;
+  }
+}
+@keyframes local-preparation { to { transform: translateX(225%); } }
 
 .queue-item.ready .queue-state {
   background: transparent;

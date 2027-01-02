@@ -1337,6 +1337,58 @@ fn a_refused_next_song_leaves_a_stranger_alone() {
     }
 }
 
+/// A local video that only the Host plays follows an early change. The receiver
+/// lets go of the song before it, but nobody stops what somebody else plays.
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; gaps in real time"]
+fn a_next_song_only_the_host_plays_stops_ours_and_no_stranger() {
+    let _serial = serial();
+    let block = Some(bilikara_rust::local_video::CastBlockReason::VideoCodec);
+    for (mode, l1) in [("file", false), ("live", true)] {
+        for stranger in [false, true] {
+            let case = format!("{mode} l1={l1} stranger={stranger}");
+            let stage = Stage::with(mode, l1, if stranger { 30 } else { 5 }, |host| {
+                host_only::localize(host, "song-two", &[1], block, true)
+            });
+            let started = stage.commands().len();
+            let gap = stage.reach_gap();
+            if stranger {
+                stage.taken(|host| {
+                    let body =
+                        json!({"action":"next","playback_generation":gap["playback_generation"]});
+                    host.post("/api/cast/command", body).unwrap();
+                });
+            }
+            let aside = stage.until(20, |s| {
+                s["current_item"]["id"] == "song-two"
+                    && s["cast"]["output_enabled"] == false
+                    && s["cast"]["busy"] == false
+            });
+            assert_eq!(aside["cast"]["error_code"], "cast_local_only", "{case}");
+            assert_eq!(aside["cast"]["connected"], true, "{case}");
+            assert_eq!(aside["cast"]["resume"]["is_paused"], false, "{case}");
+            stage.settled_once(&aside);
+            thread::sleep(Duration::from_secs(2));
+            if stranger {
+                assert_eq!(stage.commands()[started..], ["Pause"], "{case}");
+                stage.left_alone();
+                continue;
+            }
+            assert_eq!(stage.commands()[started..], ["Pause", "Stop"], "{case}");
+            assert_eq!(stage.receiver.state.lock().unwrap().state, "STOPPED");
+            // The output goes on by itself with the song after it.
+            host_only::next(&stage.host);
+            let after = stage.until(20, |s| {
+                s["current_item"]["id"] == "song-three"
+                    && s["cast"]["owns_playback"] == true
+                    && s["cast"]["busy"] == false
+                    && stage.receiver.state.lock().unwrap().state == "PLAYING"
+            });
+            assert_eq!(after["cast"]["error_code"], Value::Null, "{case}");
+        }
+    }
+}
+
 /// The queue runs out in the gap: the song that is over leaves the receiver, but
 /// a film of somebody else stays.
 #[test]

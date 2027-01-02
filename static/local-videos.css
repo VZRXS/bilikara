@@ -80,6 +80,7 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   align-content: start;
   gap: var(--request-compact-grid-gap);
+  padding-top: var(--request-content-paint-inset);
 }
 .local-video-grid .search-empty { grid-column: 1 / -1; }
 :root .local-video-card { min-width: 0; }
@@ -121,6 +122,8 @@
 .local-video-frame.is-loading > .result-page-viewport,
 .local-video-frame.is-loading > .result-pager { display: none; }
 .local-video-facts { display: grid; gap: 10px; min-height: 0; overflow: auto; }
+.local-video-cover { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: contain; border-radius: 12px; }
+.local-video-artist { overflow-wrap: anywhere; color: var(--muted); font-size: var(--text-help); line-height: var(--text-help-line); }
 .local-video-origin {
   font-size: var(--text-help);
   line-height: var(--text-help-line);

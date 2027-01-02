@@ -2758,6 +2758,35 @@ body.is-tauri-fullscreen-active {
   display: none;
 }
 
+/* A prepared local video that this device cannot decode: the reason and the
+   two ways on, on the same veil. */
+.local-playback-rejected {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  max-width: 100%;
+  color: #fff;
+  font-size: var(--text-body);
+  line-height: var(--text-body-line);
+  text-align: center;
+}
+
+.local-playback-rejected.hidden {
+  display: none;
+}
+
+.local-playback-rejected > p {
+  margin: 0;
+}
+
+.local-playback-rejected-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+}
+
 .player-delay-overlay {
   position: absolute;
   inset: 0;

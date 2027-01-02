@@ -61,6 +61,25 @@ fn pacing_fixture() -> (AppState, Vec<u64>, std::time::Instant) {
 }
 
 #[test]
+fn local_waiting_head_during_final_thirty_seconds_never_lends_a_transfer_token() {
+    let (mut app, tokens, now) = pacing_fixture();
+    let gate = app.native().pacing.gate.clone();
+    gate.authorize(tokens[0]);
+    assert_eq!(app.pacing_next(now).unwrap().remaining_ms, 30_000);
+    let head = &mut app.data.as_mut().unwrap().playlist[0];
+    head.media_source =
+        bilikara_rust::media_source::MediaSource::local_host(&"7".repeat(32)).unwrap();
+    for second in [90.0, 110.0, 119.99] {
+        app.native().cast.position = second;
+        app.revoke_stale_pacing();
+        assert_eq!(gate.authorized(), 0);
+        assert!(app.pacing_next(now).is_none());
+    }
+    app.data.as_mut().unwrap().playlist.swap(0, 1);
+    assert_eq!(app.pacing_next(now).unwrap().token, tokens[1]);
+}
+
+#[test]
 fn pacing_commit_revokes_obsolete_authorization_before_the_next_tick() {
     for change in ["generation", "yield", "off", "incarnation", "remove"] {
         let (mut app, tokens, now) = pacing_fixture();
@@ -206,6 +225,292 @@ fn lan_connections_count_devices_not_tabs_and_exclude_host() {
             ..phone
         })
         .is_err()
+    );
+}
+
+#[test]
+fn local_queue_and_backup_are_scoped_before_sse_reuse_and_reconnection() {
+    use crate::app_state::local_source::fixture as local;
+    let mut app = AppState::default();
+    let mut current = local::item(local::FILE);
+    current.requester_name = "Alice".into();
+    let waiting = local::item(local::OTHER);
+    let id = current.id.clone();
+    let seed = serde_json::from_value(json!({
+        "session_users":["Alice"], "session_started_at":1, "updated_at":5,
+        "session_played_file":"now.json","current_item":current,"playlist":[waiting],
+        "history":[local::history(local::FILE)],"session_history":[local::history(local::FILE)],
+        "session_played":[local::play(local::OTHER,"past",2.)],
+        "previous_session":{"file_name":"played-old.json","session_started_at":0.5,
+            "items":[local::play(local::FILE,"older",0.6)]},
+        "backup":{"current_item":current,"playlist":[waiting],"updated_at":4}
+    }))
+    .unwrap();
+    app.native_execute(AppStateRequest::Initialize {
+        schema_version: 1,
+        state: Box::new(seed),
+    })
+    .unwrap();
+    let incarnation = app
+        .native_core_snapshot()
+        .unwrap()
+        .current_item
+        .unwrap()
+        .item_incarnation_id;
+    let group = app.reserve_runtime_attempt(&id, &incarnation).unwrap();
+    for (now, event, expected) in [
+        (
+            5.1,
+            CacheEvent::Started {
+                message: String::new(),
+            },
+            0.,
+        ),
+        (5.2, CacheEvent::LocalActivity { progress: 42. }, 42.),
+        (5.3, CacheEvent::LocalActivity { progress: 0. }, 42.),
+        (5.4, CacheEvent::LocalActivity { progress: 100. }, 99.),
+    ] {
+        app.native_execute(AppStateRequest::ApplyCacheEvent {
+            schema_version: 1,
+            item_id: id.clone(),
+            cache_attempt_token: group.cache_attempt_token,
+            event,
+            now,
+        })
+        .unwrap();
+        for host in [true, false] {
+            let allowed = app.native_snapshot(host).unwrap();
+            assert_eq!(allowed["current_item"]["cache_progress"], expected);
+            assert_eq!(allowed["current_item"]["cache_activity_at"], now);
+        }
+        for scope in [RecordScope::Lan { allow_local: false }, RecordScope::Public] {
+            let limited = app.native_snapshot_for(scope).unwrap();
+            assert_eq!(limited["current_item"]["cache_progress"], 0.);
+            assert_eq!(limited["current_item"]["cache_activity_at"], 0.);
+        }
+    }
+    app.native_execute(AppStateRequest::ApplyCacheEvent {
+        schema_version: 1,
+        item_id: id,
+        cache_attempt_token: group.cache_attempt_token,
+        event: local::ready(&group, &[1, 3]),
+        now: 6.,
+    })
+    .unwrap();
+    for host in [true, false] {
+        let allowed = app.native_snapshot(host).unwrap();
+        for row in [
+            &allowed["current_item"],
+            &allowed["playlist"][0],
+            &allowed["session_played"][0],
+            &allowed["history"][0],
+        ] {
+            assert_eq!(row["display_title"], local::TITLE);
+            if host {
+                assert_eq!(row["artist"], local::ARTIST);
+                assert_eq!(row["media_source"]["provider"], "local");
+            } else {
+                assert!(row.get("artist").is_none());
+                assert!(row.get("media_source").is_none());
+            }
+        }
+        if host {
+            assert_eq!(
+                allowed["backup"]["preview_titles"],
+                json!([local::TITLE, local::TITLE])
+            );
+        } else {
+            assert!(allowed["backup"].get("preview_titles").is_none());
+        }
+        if !host {
+            let current = &allowed["current_item"];
+            let fields = |v: &Value| {
+                v.as_object()
+                    .unwrap()
+                    .keys()
+                    .cloned()
+                    .collect::<std::collections::BTreeSet<_>>()
+            };
+            let allowed_fields = |names: &str| {
+                names
+                    .split_whitespace()
+                    .map(String::from)
+                    .collect::<std::collections::BTreeSet<_>>()
+            };
+            assert_eq!(
+                fields(current),
+                allowed_fields(
+                    "id item_incarnation_id display_title requester_name requester_user_id cache_status cache_progress cache_activity_at queue_slot_type cache_message local_video duration_ms artifact_set_id video_media_url selected_pages audio_variants selected_audio_variant_id"
+                )
+            );
+            assert_eq!(current["duration_ms"], 30_000);
+            for track in current["audio_variants"].as_array().unwrap() {
+                assert_eq!(fields(track), allowed_fields("id label page audio_url"));
+                assert_eq!(track["label"], "");
+            }
+            assert_eq!(
+                fields(&allowed["session_played"][0]),
+                allowed_fields(
+                    "item_id key display_title played_at threshold_reached requester_name"
+                )
+            );
+        }
+        assert_eq!(allowed["backup"]["playlist_count"], 2);
+        assert_eq!(allowed["previous_session"]["item_count"], 1);
+        assert_eq!(allowed.to_string().contains("PRIVATE-TRACK-3"), host);
+        assert!(!allowed.to_string().contains("PRIVATE-EMBEDDED"));
+        assert!(!allowed.to_string().contains("PRIVATE-BOOKMARK"));
+        assert!(app.native_sse_frame(host).unwrap().1.contains(local::FILE));
+    }
+    let scope = RecordScope::Lan { allow_local: false };
+    let limited = app.native_snapshot_for(scope).unwrap();
+    for field in ["history", "session_history", "session_played"] {
+        assert_eq!(limited[field], json!([]));
+    }
+    assert_eq!(limited["previous_session"], json!({"available":false}));
+    assert_eq!(limited["backup"], json!({"available":false}));
+    assert!(limited["playback_program"].is_null());
+    assert_eq!(
+        limited["played_export_preview"],
+        json!({"count":0, "titles":[]})
+    );
+    let controls = &limited["current_item"];
+    assert_eq!(controls["video_media_url"], "internet-remote://video");
+    assert_eq!(controls["selected_pages"], json!([1, 3]));
+    assert_eq!(
+        controls["audio_variants"][1]["audio_url"],
+        "internet-remote://audio/p3_track_3"
+    );
+    assert!(limited["playlist"][0].get("video_media_url").is_none());
+    let public = app.native_snapshot_for(RecordScope::Public).unwrap();
+    assert!(public.get("played_export_preview").is_none());
+    assert!(public["current_item"].get("video_media_url").is_none());
+    assert_eq!(
+        public["current_item"]["audio_variants"],
+        json!([
+            {"id":"p1_track_1","label":"","page":1},
+            {"id":"p3_track_3","label":"","page":3},
+        ])
+    );
+    assert_eq!(
+        public["current_item"],
+        json!(crate::internet_remote::local_controls(
+            app.native_core_snapshot()
+                .unwrap()
+                .current_item
+                .as_ref()
+                .unwrap()
+        ))
+    );
+    let frame = app.native_sse_frame_for(scope, false).unwrap().1;
+    assert!(frame.contains(local::TITLE) && frame.contains("p3_track_3"));
+    for marker in [
+        local::ARTIST,
+        local::FILE,
+        local::OTHER,
+        "PRIVATE-TRACK",
+        "/media/",
+        "PRIVATE-BOOKMARK",
+    ] {
+        assert!(!frame.contains(marker));
+    }
+    let again = app.native_sse_frame_for(scope, false).unwrap().1;
+    assert!(std::sync::Arc::ptr_eq(&frame, &again));
+    assert!(app.native_sse_frame(false).unwrap().1.contains(local::FILE));
+    // A desktop library which failed to become Ready cannot grant access.
+    app.native().desktop = true;
+    assert_eq!(app.record_scope(false), scope);
+    assert!(!app.native_sse_frame(false).unwrap().1.contains(local::FILE));
+}
+
+#[test]
+fn restricted_backup_count_does_not_change_what_the_host_restores() {
+    use crate::app_state::local_source::fixture as local;
+    let (template, _) = ear_monitor_tests::setup();
+    let online = template
+        .native_core_snapshot()
+        .unwrap()
+        .current_item
+        .unwrap();
+    let current = local::item(local::FILE);
+    let mut app = AppState::default();
+    let seed = serde_json::from_value(json!({
+        "session_users":["Alice"], "session_started_at":1, "updated_at":5,
+        "session_played_file":"now.json",
+        "backup":{"current_item":current,"playlist":[online],"updated_at":4}
+    }))
+    .unwrap();
+    app.native_execute(AppStateRequest::Initialize {
+        schema_version: 1,
+        state: Box::new(seed),
+    })
+    .unwrap();
+    let restricted = RecordScope::Lan { allow_local: false };
+    let lan = app.native_snapshot_for(restricted).unwrap();
+    assert_eq!(lan["backup"]["playlist_count"], 1);
+    assert_eq!(lan["backup"]["available"], true);
+    assert!(lan["backup"].get("preview_titles").is_none());
+    assert_eq!(
+        app.native_snapshot(true).unwrap()["backup"]["playlist_count"],
+        2
+    );
+    app.native_execute(AppStateRequest::RestoreBackup {
+        schema_version: 1,
+        reset_av_delay: false,
+        now: 6.,
+    })
+    .unwrap();
+    let restored = app.native_core_snapshot().unwrap();
+    assert_eq!(
+        restored.current_item.unwrap().media_source,
+        current.media_source
+    );
+    assert_eq!(restored.playlist.len(), 1);
+    assert_eq!(restored.playlist[0].id, online.id);
+    let lan = app.native_snapshot_for(restricted).unwrap();
+    assert_eq!(lan["current_item"]["display_title"], local::TITLE);
+    assert!(!lan.to_string().contains(local::FILE));
+}
+
+#[test]
+fn restricted_stats_follow_plays_outside_the_rating_window_and_ignore_device_end_times() {
+    let mut app = AppState::default();
+    let plays = (0..5).map(|n| json!({
+        "item_id":format!("song{n}"),"key":"BV1z84y1p7oS:p1","bvid":"BV1z84y1p7oS","page":1,
+        "title":"Song","display_title":"Song","original_url":"","resolved_url":"","part_title":"",
+        "aid":1,"cid":2,"played_at":n+1,"threshold_reached":false
+    })).collect::<Vec<_>>();
+    app.native_execute(AppStateRequest::Initialize {
+        schema_version:1,
+        state:Box::new(serde_json::from_value(json!({
+            "session_started_at":1,"updated_at":8,"session_played_file":"played.json","session_played":plays
+        })).unwrap())
+    }).unwrap();
+    let state = |app: &AppState, allow_local| {
+        app.native_snapshot_for(RecordScope::Lan { allow_local })
+            .unwrap()
+    };
+    let limited = state(&app, false);
+    assert_eq!(
+        limited["played_stats_revision"],
+        state(&app, true)["played_stats_revision"]
+    );
+    let rows = &mut app.data.as_mut().unwrap().session_played;
+    rows[0].ended_at = Some(6.);
+    assert_eq!(
+        limited["played_stats_revision"],
+        state(&app, false)["played_stats_revision"]
+    );
+    app.data.as_mut().unwrap().session_played[0].threshold_reached = true;
+    let changed = state(&app, false);
+    assert_eq!(limited["session_played"], changed["session_played"]);
+    assert_ne!(
+        limited["played_stats_revision"],
+        changed["played_stats_revision"]
+    );
+    assert_eq!(
+        changed["played_stats_revision"],
+        state(&app, true)["played_stats_revision"]
     );
 }
 
@@ -857,6 +1162,114 @@ fn defer_current_keeps_ready_artifacts_but_revokes_old_playhead_and_controls() {
     assert!(!replay.current_item_started);
     assert!(app.native_player_status(&host, &old_status, 8.0).is_err());
     assert!(app.native_snapshot(false).unwrap()["player_status"].is_null());
+}
+
+#[test]
+fn local_prefetch_waits_for_a_fresh_observation_of_the_claimed_generation() {
+    let (mut app, host) = setup();
+    let (snapshot, claim) = ready(&mut app);
+    let generation = snapshot.playback_generation;
+    app.native_claim(&host, &claim, false).unwrap();
+    assert!(app.native().web_unreported(generation));
+    assert!(!app.native().web_unreported(generation + 1));
+    let mut report = json!({
+        "item_id": "first", "playback_generation": generation, "status_sequence": 1,
+        "observed_phase": "playing", "is_paused": false, "current_time": 7.0, "duration": 120.0,
+        "local_cache_hold": true
+    });
+    app.native_player_status(&host, &report, 11.0).unwrap();
+    assert!(!app.native().web_unreported(generation));
+    assert!(app.native().web_cache_hold(generation));
+    assert!(!app.native().web_cache_hold(generation + 1));
+    let state = app.native_snapshot(false).unwrap();
+    assert!(state["player_status"].get("local_cache_hold").is_none());
+    report["local_cache_hold"] = json!(false);
+    assert_eq!(
+        app.native_player_status(&host, &report, 12.0).unwrap()["duplicate"],
+        true
+    );
+    assert!(app.native().web_cache_hold(generation));
+    report["status_sequence"] = json!(2);
+    app.native_player_status(&host, &report, 13.0).unwrap();
+    assert!(!app.native().web_cache_hold(generation));
+    report["local_cache_hold"] = json!(true);
+    report["status_sequence"] = json!(1);
+    assert!(app.native_player_status(&host, &report, 14.0).is_err());
+    assert!(!app.native().web_cache_hold(generation));
+}
+
+#[test]
+fn a_song_that_waits_for_a_press_leaves_the_disk_to_the_next_local_video() {
+    let (mut app, host) = setup();
+    let (snapshot, claim) = ready(&mut app);
+    app.native_claim(&host, &claim, false).unwrap();
+    let mut video =
+        crate::PlaylistItem::registered_local(&"a".repeat(32), "video", "", None).unwrap();
+    (video.id, video.item_incarnation_id) = ("video".into(), format!("i-{:032x}-{:016x}", 1, 9));
+    app.data.as_mut().unwrap().playlist.push(video);
+    let mut prefetch = bilikara_rust::local_cache::Prefetch::default();
+    let mut starts = |app: &AppState, now| {
+        let window = app.local_cache_window();
+        assert!(window.output_busy && window.waiting.as_deref() == Some("video"));
+        prefetch
+            .observe(now, window.unstable, window.unsettled)
+            .start
+    };
+    let mut sequence = 0;
+    let mut report = |app: &mut AppState, phase: &str, hold: bool| {
+        sequence += 1;
+        let status = json!({"item_id":"first","playback_generation":snapshot.playback_generation,
+            "status_sequence":sequence,"observed_phase":phase,"is_paused":phase != "playing",
+            "current_time":7.0,"duration":120.0,"local_cache_hold":hold});
+        app.native_player_status(&host, &status, 30.0).unwrap();
+    };
+    // After an unlock the page may not play without a press.
+    report(&mut app, "needs-user-gesture", false);
+    assert!(starts(&app, 0) && starts(&app, 600_000));
+    // The press: the song has the disk at once, then its next one again.
+    report(&mut app, "starting", false);
+    assert!(!starts(&app, 600_200));
+    report(&mut app, "playing", false);
+    assert!(!starts(&app, 600_400) && starts(&app, 602_200));
+    // A start that says nothing more does not hold it for ever.
+    report(&mut app, "starting", false);
+    assert!(!starts(&app, 700_000) && !starts(&app, 704_800));
+    assert!(starts(&app, 705_000));
+    // A player that runs short keeps its whole claim.
+    report(&mut app, "playing", true);
+    assert!(
+        (710_000..800_000)
+            .step_by(200)
+            .all(|now| !starts(&app, now))
+    );
+}
+
+#[test]
+fn the_player_of_the_host_holds_the_next_split_while_a_cast_is_interrupted() {
+    let (mut app, host) = setup();
+    let (snapshot, claim) = ready(&mut app);
+    app.native_claim(&host, &claim, false).unwrap();
+    let mut video =
+        crate::PlaylistItem::registered_local(&"a".repeat(32), "video", "", None).unwrap();
+    (video.id, video.item_incarnation_id) = ("video".into(), format!("i-{:032x}-{:016x}", 1, 9));
+    app.data.as_mut().unwrap().playlist.push(video);
+    let mut sequence = 0;
+    for state in ["aside", "retrying", "over"] {
+        app.native().cast.test_between_outputs(state);
+        // No observation of this song yet, then a player that runs short.
+        for (phase, hold) in [("starting", false), ("playing", true), ("playing", false)] {
+            sequence += 1;
+            let status = json!({"item_id":"first","playback_generation":snapshot.playback_generation,
+                "status_sequence":sequence,"observed_phase":phase,"is_paused":phase != "playing",
+                "current_time":7.0,"duration":120.0,"local_cache_hold":hold});
+            app.native_player_status(&host, &status, 30.0).unwrap();
+            let window = app.local_cache_window();
+            assert_eq!(window.casting, state != "over", "{state}");
+            assert!(window.output_busy, "{state} {phase}");
+            assert_eq!(window.unstable, hold, "{state} {phase}");
+            assert_eq!(window.unsettled, phase == "starting", "{state} {phase}");
+        }
+    }
 }
 
 #[test]

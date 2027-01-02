@@ -8,6 +8,7 @@ import { root } from './desktop_construction_support.mjs';
 import { HttpClient, RunningHost, isolatedEnvironment, waitFor } from './native_host_support.mjs';
 import { localServer } from './video_service_fixture.mjs';
 import { buildNativeAlpha, buildNativeHost } from './native_runtime_artifacts.mjs';
+import {localLibrary} from './local_video_records_support.mjs';
 
 let desktop, android;
 before(async () => {
@@ -15,6 +16,24 @@ before(async () => {
   android = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha();
 }, {timeout: 300000});
 const evidence=process.env.BILIKARA_USER_SYNC_SCREENSHOTS;
+
+test('a local performance stays in the device summary and out of account parts', {timeout:90000}, async t => {
+  const {host,title,saved} = await localLibrary(t,desktop);
+  await host.api('/api/session-users/add',{name:'Test member'});
+  const stats = await host.api('/api/stats/summary?range=all');
+  assert.equal(stats.totals.plays,1);
+  assert.equal(stats.top_songs[0].title,title);
+  assert.equal(stats.tag_coverage,0);
+  assert.deepEqual(stats.top_tags,[]);
+  const {schema_version,records,record} = await saved();
+  assert.equal((await record('session_played'))[0].media_source.provider,'local');
+  assert.ok([6,7].includes(schema_version));
+  if (records.user_sync) {
+    const sync = await record('user_sync');
+    assert.doesNotMatch(JSON.stringify(sync),/PRIVATE-|local:host:|file_id/);
+    assert.deepEqual(sync.accounts ?? {},{});
+  }
+});
 
 async function checkSuppressionRow(page, prompt) {
   const row = prompt.locator('label[for="remote-names-suppress"]');

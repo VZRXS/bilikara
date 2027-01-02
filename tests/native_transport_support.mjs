@@ -11,7 +11,7 @@ import { localCertificate } from './local_tls_certificate.mjs';
 
 export const transportVideos = ['BV1xx411c7mD', 'BV1z84y1p7oS', 'BV1tPC2BEEjq', 'BV1uq4y1a7Zo'];
 export class TransportFixture {
-  static async start(executable) {
+  static async start(executable, {staticDir = path.join(root, 'static'), videos = transportVideos.slice(0,3), submissions = []} = {}) {
     // Explicit cached real Host for offline transport-only verification. Normal
     // entrypoints still select the current Cargo compiler artifact. Callers
     // using this override must record its provenance alongside their evidence.
@@ -22,8 +22,9 @@ export class TransportFixture {
     const data = path.join(fixture.home, 'data'); mkdirSync(data);
     writeFileSync(path.join(data, '.bilikara-desktop-rust-preview'), 'desktop-rust-preview-v1\n');
     for (const [name, value] of Object.entries({
-      'native-library-defaults.json': {schema_version: 1}, 'gatcha_uids.json': {schema_version: 2, uids: [], profiles: {}},
-      'gatcha_cache.json': {schema_version: 3, uids: {}, profiles: {}},
+      'native-library-defaults.json': {schema_version: 1},
+      'gatcha_uids.json': {schema_version: 2, uids: submissions.length ? ['42'] : [], profiles: {}},
+      'gatcha_cache.json': {schema_version: 3, uids: submissions.length ? {'42':submissions} : {}, profiles: {}},
     })) writeFileSync(path.join(data, name), JSON.stringify(value));
     fixture.gates = new Map(); fixture.sequences = {control: 0, bulk: 0}; fixture.epoch = 'abcdefghijklmnopqrstuv';
     try {
@@ -56,6 +57,7 @@ export class TransportFixture {
         }
         return transportVideos.map(bvid => ({bvid, title: bvid, url: `https://www.bilibili.com/video/${bvid}`}));
       }
+      if (url.pathname.endsWith('/playurl')) await fixture.hold('playurl');
       return {fixtureResponse: {status: 503, data: {error: 'restricted local test provider'}}};
     }, certs, async (request, body) => {
       if (request.url === '/__fixture/hold-search') { fixture.gate('search'); return {data: {ok: true}}; }
@@ -67,10 +69,10 @@ export class TransportFixture {
       return {data: {success: true, added: body.records.length}};
     });
       fixture.host = await RunningHost.start(executable || await buildNativeHost(), fixture.home,
-        ['--headless', '--port', '0', '--data-dir', data, '--static-dir', path.join(root, 'static')],
+        ['--headless', '--port', '0', '--data-dir', data, '--static-dir', staticDir],
         {...isolatedEnvironment(fixture.home), ...fixture.provider.environment, NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost', BILIKARA_CF_API_URL: fixture.provider.base, BILIKARA_CATALOG_SHEETS_URL: ''});
       await fixture.host.api('/api/session-users/add', {name: 'Fixture ID'});
-      for (const bvid of transportVideos.slice(0,3)) await fixture.add(bvid);
+      for (const bvid of videos) await fixture.add(bvid);
       await fixture.open(); await fixture.remote('session.set_identity', {name: 'Internet ID'});
       fixture.remoteClient = new HttpClient(fixture.host.base); await fixture.remoteClient.request('/remote');
       await fixture.remoteClient.api('/api/remote-identity/register', {name: 'LAN ID'});

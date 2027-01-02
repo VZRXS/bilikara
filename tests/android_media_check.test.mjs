@@ -173,6 +173,8 @@ Corresponding source: ${path.basename(kit)}
 Distributed separately alongside this APK`;
   const materials = Object.fromEntries(['source/ffmpeg-9.0.1.tar.xz', 'source/ffmpeg-9.0.1.tar.xz.asc', 'source/ffmpeg-devel.asc',
     'licenses/COPYING.LGPLv2.1', 'records/config.h', 'media-libav/probe.c', 'xtask/src/android_libav.rs',
+    'media-libav/probe.h', 'media-libav/local_video.c', 'media-libav/local_video_start.c', 'media-libav/local_video_split.c',
+    'media-libav/local_video_audio.c', 'media-libav/local_video_frame.c', 'media-libav/LOCAL_VIDEO.md',
     'xtask/Cargo.toml', 'xtask/Cargo.lock', 'rust-toolchain.toml', 'REBUILD.md',
     'media-libav/stretch.cpp', 'media-libav/live_audio.c', 'media-libav/live_ts.c',
     'media-libav/signalsmith/LICENSE.txt', 'media-libav/signalsmith/signalsmith-linear/LICENSE.txt'].map(name => [name, 'corrupt source fixture']));

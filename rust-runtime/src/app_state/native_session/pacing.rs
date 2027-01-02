@@ -29,6 +29,7 @@ pub(crate) struct Controller {
     pub observed: Option<(u64, Instant)>,
     policy: Policy,
     download_active: bool,
+    pub(crate) local_hold: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -93,6 +94,9 @@ impl AppState {
             return None;
         }
         let head = data.playlist.first()?;
+        if head.media_source.is_local() {
+            return None;
+        }
         let attempt = data.active_cache_attempts.get(&head.id)?;
         if matches!(head.cache_status.as_str(), "ready" | "failed")
             || attempt.refresh
@@ -228,6 +232,7 @@ impl Controller {
     }
 
     pub(crate) fn step(&mut self, input: Input) -> Policy {
+        self.local_hold = input.stream.is_some() && input.health >= Health::FileStall;
         self.policy = self.policy.step(input);
         self.gate
             .authorize(self.policy.urgent.map_or(0, |n| n.token));

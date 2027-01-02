@@ -12,7 +12,8 @@ fn public_state(app: &mut AppState) -> Result<Value, ApiError> {
     let mut state = app
         .native_execute(AppStateRequest::InternetRemoteState { schema_version: 1 })?["remote_state"]
         .clone();
-    let snapshot = app.native_snapshot(false)?;
+    let snapshot =
+        app.native_snapshot_for(crate::app_state::native_session::RecordScope::Public)?;
     state["media_output"] = snapshot["media_output"].clone();
     state["ktv_room"] = snapshot["ktv_room"].clone();
     let gap = &snapshot["cast"]["song_gap"];
@@ -36,11 +37,6 @@ fn public_state(app: &mut AppState) -> Result<Value, ApiError> {
             .as_array()
             .into_iter()
             .flatten()
-            .rev()
-            .take(2)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
             .map(|entry| {
                 let mut item = json!({});
                 for key in [
@@ -85,6 +81,53 @@ pub(super) fn route(
     body: &Value,
 ) -> Result<Value, ApiError> {
     with_app(|app| app.native_authorize(identity, true))?;
+    let reply = authorized_route(context, identity, path, body);
+    if path == "/api/internet-remote/dispatch" {
+        return with_app(|app| finish_dispatch(app, reply));
+    }
+    reply
+}
+
+// The bridge authenticates as Host. Its effects can be refused after peer
+// validation, e.g. if a cast started recovering or the queue changed. Apply
+// the same public projection to a refusal as to an accepted peer command.
+fn finish_dispatch(
+    app: &mut AppState,
+    mut reply: Result<Value, ApiError>,
+) -> Result<Value, ApiError> {
+    let failed = reply.is_err();
+    let payload = match &mut reply {
+        Ok(value) => value,
+        Err(error) => &mut error.extra,
+    };
+    let snapshot = payload.get("snapshot").is_some();
+    let data = is_state(&payload["data"]);
+    let nested = is_state(&payload["data"]["state"]);
+    if snapshot || data || nested {
+        // Read the queue and player observation under one state lock.
+        let state = match public_state(app) {
+            Ok(state) => state,
+            Err(_) if failed => Value::Null,
+            Err(error) => return Err(error),
+        };
+        if snapshot {
+            payload["snapshot"] = state.clone();
+        }
+        if data {
+            payload["data"] = state;
+        } else if nested {
+            payload["data"]["state"] = state;
+        }
+    }
+    reply
+}
+
+fn authorized_route(
+    context: &Arc<HostContext>,
+    identity: &Identity,
+    path: &str,
+    body: &Value,
+) -> Result<Value, ApiError> {
     match path {
         "/api/internet-remote/qr" => {
             let value = text(body, "url")?;
@@ -228,17 +271,7 @@ pub(super) fn route(
                 reply["data"] = ratings::submit_reserved(submission)?;
                 return Ok(reply);
             }
-            let mut reply = effect(context, identity, &peer, reply)?;
-            // Refresh under the same state lock as observations. Never publish a
-            // stale core snapshot paired with a newer player's position.
-            with_app(|app| {
-                if is_state(&reply["data"]) {
-                    reply["data"] = public_state(app)?;
-                } else if is_state(&reply["data"]["state"]) {
-                    reply["data"]["state"] = public_state(app)?;
-                }
-                Ok(reply)
-            })
+            effect(context, identity, &peer, reply)
         }
         _ => Err(ApiError::new(404, "not_found", "未知 Remote 操作")),
     }
@@ -343,7 +376,11 @@ fn effect(
             return Ok(reply);
         }
         "stats_summary" => {
-            let mut summary = stats::read(context, &query(&effect, &[("range", "range")]))?;
+            let mut summary = stats::read(
+                context,
+                &query(&effect, &[("range", "range")]),
+                crate::app_state::native_session::RecordScope::Public,
+            )?;
             stats_assets(&mut summary);
             reply["data"] = summary;
             return Ok(reply);
@@ -1029,6 +1066,261 @@ mod tests {
         assert!(!projected.to_string().contains("private"));
         assert!(!projected.to_string().contains("secret"));
     }
+    #[test]
+    fn public_next_loses_its_queue_version_after_validation_but_before_control() {
+        use crate::app_state::local_source::fixture as local;
+        let mut app = AppState::default();
+        let waiting = local::item(local::OTHER);
+        let seed = serde_json::from_value(json!({
+            "current_item":local::item(local::FILE), "playlist":[waiting],"session_users":["Alice"],
+            "session_started_at":1,"updated_at":5,"session_played_file":"test.json",
+            "history":[local::history(local::FILE)]
+        }))
+        .unwrap();
+        app.native_execute(AppStateRequest::Initialize {
+            schema_version: 1,
+            state: Box::new(seed),
+        })
+        .unwrap();
+        let host = Identity {
+            token: "host".into(),
+            loopback: true,
+            client: "webview".into(),
+        };
+        app.native().host_token = host.token.clone();
+        let epoch = "abcdefghijklmnopqrstuv";
+        app.native_execute(AppStateRequest::OpenInternetRemotePeer {
+            schema_version: 1,
+            peer_id: "test-peer".into(),
+            epoch: epoch.into(),
+            profile: bilikara_rust::RemoteProfile::Controller,
+        })
+        .unwrap();
+        let request =
+            |seq: u64, kind: &str, body: Value| AppStateRequest::DispatchInternetRemoteMessage {
+                schema_version: 1,
+                peer_id: "test-peer".into(),
+                lane: bilikara_rust::RemoteLane::Control,
+                message: json!({"v":1,"lane":"control","epoch":epoch,"seq":seq,
+                    "id":format!("123e4567-e89b-42d3-a456-42661417400{seq}"),"kind":kind,"body":body
+                })
+                .to_string(),
+                reset_av_delay: false,
+                now: 6.,
+            };
+        app.native_execute(request(1, "session.set_identity", json!({"name":"Guest"})))
+            .unwrap();
+        let original = public_state(&mut app).unwrap();
+        let admitted = app
+            .native_execute(request(
+                2,
+                "playback.next",
+                json!({
+                    "expected_queue_version":original["queue_version"],
+                    "playback_generation":original["playback_generation"]
+                }),
+            ))
+            .unwrap();
+        assert_eq!(admitted["accepted"], true);
+        let effect = &admitted["_host_effect"];
+        assert_eq!(effect["kind"], "player_control");
+        app.native_execute(AppStateRequest::RemoveItem {
+            schema_version: 1,
+            expected_queue_version: None,
+            item_id: waiting.id,
+            reset_av_delay: false,
+            now: 7.,
+        })
+        .unwrap();
+        let before = app.native_snapshot(true).unwrap();
+        assert_ne!(original["queue_version"], before["queue_version"]);
+        let refusal = app.native_control(&host, effect, 8.).unwrap_err();
+        let error = finish_dispatch(&mut app, Err(refusal)).unwrap_err();
+        assert_eq!((error.status, error.code.as_str()), (409, "queue_changed"));
+        assert_eq!(error.extra["snapshot"], public_state(&mut app).unwrap());
+        assert!(!error.extra.to_string().contains(local::FILE));
+        let after = app.native_snapshot(true).unwrap();
+        assert_eq!(after["current_item"], before["current_item"]);
+        assert_eq!(
+            after["current_item"]["media_source"]["file_id"],
+            local::FILE
+        );
+        assert_eq!(after["history"], before["history"]);
+        assert_eq!(
+            after["player_control_command"],
+            before["player_control_command"]
+        );
+    }
+
+    #[test]
+    fn local_public_state_has_only_numbered_controls_and_titles_in_the_original_window() {
+        use crate::app_state::local_source::fixture as local;
+        let mut app = AppState::default();
+        let mut current = local::item(local::FILE);
+        current.requester_name = "Alice".into();
+        let id = current.id.clone();
+        let online = |id: &str| {
+            json!({"key":"BV1z84y1p7oS:p1","item_id":id,"title":"Online","display_title":"Online",
+            "part_title":"P1","original_url":"","resolved_url":"","bvid":"BV1z84y1p7oS",
+            "aid":1,"cid":2,"page":1,"played_at":1,"threshold_reached":true})
+        };
+        let seed = serde_json::from_value(json!({
+            "current_item":current,"playlist":[local::item(local::OTHER)],"session_users":["Alice"],
+            "session_started_at":1,"updated_at":5,"session_played_file":"test.json",
+            "history":[local::history(local::FILE),{"key":"BV1z84y1p7oS:p1","display_title":"Online",
+                "original_url":"","resolved_url":"","requested_at":1}],
+            "session_played":[online("too-old"),online("previous"),local::play(local::FILE,&id,2.)]
+        })).unwrap();
+        app.native_execute(AppStateRequest::Initialize {
+            schema_version: 1,
+            state: Box::new(seed),
+        })
+        .unwrap();
+        let incarnation = app
+            .native_core_snapshot()
+            .unwrap()
+            .current_item
+            .unwrap()
+            .item_incarnation_id;
+        let group = app.reserve_runtime_attempt(&id, &incarnation).unwrap();
+        app.native_execute(AppStateRequest::ApplyCacheEvent {
+            schema_version: 1,
+            item_id: id,
+            cache_attempt_token: group.cache_attempt_token,
+            event: local::ready(&group, &[1, 3]),
+            now: 6.,
+        })
+        .unwrap();
+        for _ in 0..2 {
+            let response = public_state(&mut app).unwrap();
+            for item in [&response["current_item"], &response["playlist"][0]] {
+                assert_eq!(item["display_title"], local::TITLE);
+                assert!(item.get("media_source").is_none());
+                assert_eq!(item["requester_name"], "");
+                assert!(item["requester_user_id"].is_null());
+                assert_eq!(item["cache_download_tracks"], json!([]));
+                assert_eq!(item["cache_download_total_bytes"], 0);
+                assert_eq!(item["bvid"], "");
+            }
+            let tracks = &response["current_item"]["audio_variants"];
+            assert_eq!(tracks[1], json!({"id":"p3_track_3","label":"","page":3}));
+            assert_eq!(response["session_played"].as_array().unwrap().len(), 1);
+            assert_eq!(response["session_played"][0]["item_id"], "previous");
+            assert_eq!(response["history"].as_array().unwrap().len(), 1);
+            let raw = response.to_string();
+            assert_eq!(raw.matches(local::TITLE).count(), 2);
+            assert!(!raw.replace(local::TITLE, "").contains("PRIVATE-"));
+            for marker in [
+                local::FILE,
+                local::OTHER,
+                "too-old",
+                "/media/",
+                "local:host:",
+            ] {
+                assert!(!raw.contains(marker));
+            }
+        }
+        assert!(catalog_parts(&format!("local:host:{}", local::FILE)).is_err());
+    }
+
+    #[test]
+    fn local_rating_windows_keep_the_actual_previous_play_or_none() {
+        use crate::app_state::local_source::fixture as local;
+        use crate::app_state::native_session::RecordScope;
+
+        // The Remote test passes these same projected fields to previousRatingPromptItem.
+        let cases: Vec<Value> = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/local_rating_windows.json"
+        ))
+        .unwrap();
+        for case in cases {
+            let expected = &case["projection"];
+            let current_id = expected["current_item"]["id"].as_str();
+            let current = current_id.map(|id| {
+                let mut song = match id {
+                    "local" => json!(local::item(local::FILE)),
+                    "local-2" => json!(local::item(local::OTHER)),
+                    "C" => json!({"bvid":"BV1z84y1p7oS","aid":1,"cid":2,"title":"Online",
+                        "display_title":"Online","part_title":"P1","original_url":"",
+                        "resolved_url":"","cover_url":"","embed_url":""}),
+                    _ => panic!("unexpected current item {id}"),
+                };
+                song["id"] = json!(id);
+                song["requester_name"] = json!("Alice");
+                song
+            });
+            let mut played: Vec<_> = case["played"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .map(|(i, value)| {
+                    let id = value.as_str().unwrap();
+                    let at = i as f64 + 1.;
+                    let (key, bvid) = match id {
+                        "local" => return json!(local::play(local::FILE, id, at)),
+                        "local-2" => return json!(local::play(local::OTHER, id, at)),
+                        "youtube" => ("youtube:YE7VzlLtp-4", ""),
+                        "A" | "B" | "C" => ("BV1z84y1p7oS:p1", "BV1z84y1p7oS"),
+                        _ => panic!("unexpected play {id}"),
+                    };
+                    json!({"key":key,"item_id":id,"title":"Online","display_title":"Online",
+                        "part_title":"P1","original_url":"","resolved_url":"","bvid":bvid,
+                        "aid":1,"cid":2,"page":1,"played_at":at,"threshold_reached":true})
+                })
+                .collect();
+            for play in &mut played {
+                let at = play["played_at"].as_f64().unwrap();
+                play["ended_at"] =
+                    json!((play["item_id"].as_str() != current_id).then_some(at + 1.));
+            }
+            let started = played
+                .last()
+                .is_some_and(|p| p["item_id"].as_str() == current_id);
+            let mut app = AppState::default();
+            let seed = serde_json::from_value(json!({
+                "current_item":current,"current_item_started":started,
+                "session_users":["Alice"],"session_started_at":1,
+                "updated_at":5,"session_played_file":"test.json","session_played":played
+            }))
+            .unwrap();
+            app.native_execute(AppStateRequest::Initialize {
+                schema_version: 1,
+                state: Box::new(seed),
+            })
+            .unwrap();
+            for state in [
+                public_state(&mut app).unwrap(),
+                app.native_snapshot_for(RecordScope::Lan { allow_local: false })
+                    .unwrap(),
+            ] {
+                let rows: Vec<_> = state["session_played"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|p| {
+                        json!({"item_id":p["item_id"],"bvid":p["bvid"],
+                        "threshold_reached":p["threshold_reached"]})
+                    })
+                    .collect();
+                let id = state["current_item"].get("id").map(|id| json!({"id":id}));
+                assert_eq!(
+                    json!({"current_item":id,"session_played":rows}),
+                    *expected,
+                    "{}",
+                    case["case"]
+                );
+            }
+            for host in [true, false] {
+                let full = app.native_snapshot(host).unwrap();
+                assert_eq!(
+                    full["session_played"].as_array().unwrap().len(),
+                    played.len()
+                );
+            }
+        }
+    }
+
     #[test]
     fn rating_state_keeps_previous_eligibility_without_exporting_private_records() {
         let mut app = AppState::default();

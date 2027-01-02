@@ -269,6 +269,8 @@ test('Linux fixture preparation follows selected files and includes the native b
   assert.deepEqual(fixtureBuilders('companion'), [fixtures.buildNativeHostTests, fixtures.buildNativeAlpha]);
   const ordinary = [fixtures.buildNativeAlpha, fixtures.buildNativeHost];
   assert.deepEqual(fixtureBuilders('shared', ['tests/layout.test.mjs']), ordinary);
+  for (const name of ['native_host_local_cache', 'local_video_next_press_browser']) assert.deepEqual(
+    fixtureBuilders('shared', [`tests/${name}.test.mjs`]), [...ordinary, fixtures.buildNativeHostTests]);
   assert.deepEqual(fixtureBuilders('shared', ['tests/portable_loudness.test.mjs', 'tests/app_update_startup_browser.test.mjs']),
     [fixtures.buildPortableLoudnessAlpha, fixtures.buildNativeAlpha, fixtures.buildPortableLoudnessTests,
       fixtures.buildNativeHost, fixtures.buildUpdatePreferences]);
@@ -606,6 +608,7 @@ const localOnly = {
   'automatic_volume.test.mjs': 'analyses whole songs with the real companion for minutes',
   'desktop_launcher.test.mjs': 'needs a built desktop package and a window manager',
   'desktop_web_login_window.test.mjs': 'builds and opens the native login window',
+  'local_video_playback_browser.test.mjs': 'times flashes against pulses, which a loaded machine delays',
   'media_fixture_contract.test.mjs': 'needs a media prefix built as a test oracle',
   'media_round_a_browser.test.mjs': 'measures an experimental renderer of research/',
   'native_gstreamer_desktop.test.mjs': 'needs live GStreamer and PulseAudio output',

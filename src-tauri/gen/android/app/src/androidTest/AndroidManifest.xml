@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Synthetic documents in the test package, a separate App for the Host under test. -->
+        <provider android:name="com.bilikara.app.LocalVideoTestProvider" android:authorities="com.bilikara.test.videos"
+            android:exported="true" android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS" />
+        <provider android:name="com.bilikara.app.LocalVideoTestControl" android:authorities="com.bilikara.test.control" android:exported="true" />
+    </application>
+</manifest>

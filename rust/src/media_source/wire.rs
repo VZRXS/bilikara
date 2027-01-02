@@ -13,6 +13,8 @@ enum SourceWire {
     Bilibili,
     #[serde(rename = "youtube")]
     YouTube { video_id: String },
+    #[serde(rename = "local")]
+    Local { device_id: String, file_id: String },
 }
 
 impl Serialize for MediaSource {
@@ -22,6 +24,15 @@ impl Serialize for MediaSource {
             Self::YouTube { video_id } => SourceWire::YouTube {
                 video_id: video_id.clone(),
             },
+            Self::Local { device_id, file_id } => {
+                if !self.is_valid() {
+                    return Err(serde::ser::Error::custom("invalid local identity"));
+                }
+                SourceWire::Local {
+                    device_id: device_id.clone(),
+                    file_id: file_id.clone(),
+                }
+            }
         };
         wire.serialize(serializer)
     }
@@ -32,6 +43,13 @@ impl<'de> Deserialize<'de> for MediaSource {
         Ok(match SourceWire::deserialize(deserializer)? {
             SourceWire::Bilibili => Self::Bilibili,
             SourceWire::YouTube { video_id } => Self::YouTube { video_id },
+            SourceWire::Local { device_id, file_id } => {
+                let source = Self::Local { device_id, file_id };
+                if !source.is_valid() {
+                    return Err(serde::de::Error::custom("invalid local identity"));
+                }
+                source
+            }
         })
     }
 }

@@ -7,6 +7,9 @@ import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import '../static/local-video-files.js';
 import '../static/local-videos.js';
+globalThis.window = globalThis;
+await import('../static/local-video-playback.js');
+delete globalThis.window;
 
 const files = globalThis.BilikaraLocalVideoFiles;
 const fixture = name => JSON.parse(readFileSync(new URL('./fixtures/local_videos/' + name + '.json', import.meta.url), 'utf8'));
@@ -201,6 +204,10 @@ test('snapshot status codes have distinct translations on both pages and never o
   const {playlist} = fixture('snapshot').data;
   for (const lang of ['zh', 'en', 'ja']) {
     const t = (key, values) => catalog[lang][key].replace('{device}', values?.device);
+    for (const detail of ['damaged','decoder','read_timeout','writing']) {
+      const item = {cache_status:'failed', local_video:{detail, reason:'offline'}};
+      assert.equal(globalThis.BilikaraLocalVideos.status(item,t), t('localVideo.reason.' + detail));
+    }
     const lines = playlist.map(item => globalThis.BilikaraLocalVideos.status(item, t));
     assert.equal(new Set(lines).size, playlist.length);
     assert.ok(lines.every(line => line && !line.includes('undefined')));

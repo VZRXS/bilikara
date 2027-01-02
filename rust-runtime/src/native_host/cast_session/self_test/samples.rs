@@ -38,6 +38,10 @@ pub(in crate::native_host::cast_session) async fn load_uniform(
         Err(SkipReason::SampleCopyFailed),
     ))
 }
+pub(in crate::native_host) fn verified_sample(root: &std::path::Path) -> bool {
+    read_path(Some(root)).is_ok()
+}
+
 fn read_path(root: Option<&std::path::Path>) -> Result<Vec<u8>, SkipReason> {
     let path = root
         .ok_or(SkipReason::SampleUnavailable)?

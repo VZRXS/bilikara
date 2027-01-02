@@ -53,6 +53,7 @@ mod diagnostics;
 pub(crate) mod ear_monitor;
 mod environment;
 mod exports;
+pub(crate) use exports::played_export_preview;
 #[cfg(test)]
 pub(crate) use exports::stats_test_csv;
 mod stats;
@@ -64,7 +65,11 @@ mod library;
 mod licenses;
 pub mod lifecycle;
 mod listener;
+pub(crate) mod local_video;
 pub(crate) use library::{LibraryDiagnostic, SourceQueue};
+#[cfg(windows)]
+pub use local_video::local_video_save_identity;
+pub use local_video::{LocalVideos, Picked, Selection, source as local_source};
 pub(crate) mod login;
 pub(crate) mod user_sync;
 pub(crate) use login::LoginDiagnostic;
@@ -246,6 +251,7 @@ pub(crate) struct HostContext {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     local_media: std::sync::Mutex<desktop_local::LeaseSlot<desktop_local::Lease>>,
     desktop_installation: Option<crate::update_installer::native::Installation>,
+    cleanup: local_video::protection::Cleanup,
     workers: std::sync::Mutex<Vec<thread::JoinHandle<()>>>,
 }
 
@@ -272,6 +278,10 @@ impl NativeHost {
     /// without keeping the Host alive or queuing obsolete interface events.
     pub fn subscribe_network(&self) -> tokio::sync::watch::Receiver<NetworkChange> {
         self.context.subscribe_network()
+    }
+    /// The shell's way to the local videos of a phone.
+    pub fn local_videos(&self) -> LocalVideos {
+        LocalVideos(Arc::downgrade(&self.context))
     }
     /// For the shell's reports of the app going to the background and back.
     pub fn lifecycle(&self) -> lifecycle::Lifecycle {
@@ -392,6 +402,9 @@ impl Drop for NativeHost {
         self.context.network.background.close();
         self.context.network.continued.close();
         self.context.stop.store(true, Ordering::Release);
+        if self.context.desktop || local_source::installed() {
+            local_video::close(&self.context.directory);
+        }
         if let Some(sender) = self.catalog_shutdown.take() {
             let _ = sender.send(());
         }
@@ -420,8 +433,9 @@ impl Drop for NativeHost {
             app.native_retire_cache();
             Ok(())
         });
-        let media = maintenance::collect(&self.context.cache_root, false);
-        let logs = cache::clear_song_logs(&self.context.directory);
+        let media =
+            maintenance::collect_checked(&self.context.cache_root, false, &self.context.cleanup);
+        let logs = cache::clear_song_logs(&self.context.directory, &self.context.cleanup);
         if media.is_err() || logs.is_err() {
             eprintln!("native cache cleanup incomplete; startup will retry");
         }
@@ -515,7 +529,24 @@ fn start_observed(
     #[cfg(any(target_os = "android", target_os = "ios"))]
     android_local::configure(&cache_root);
     let previous_cache = directory.join("media");
-    if desktop && !cache_root.exists() && previous_cache.exists() {
+    let migrating = desktop && !cache_root.exists() && previous_cache.exists();
+    let installation = desktop.then(desktop::installation).flatten();
+    let (local_library, cleanup) = if desktop {
+        let (library, cleanup) = local_video::protection::startup(
+            &directory,
+            installation.as_ref().map(|i| i.root.as_path()),
+        );
+        (Some(library), cleanup)
+    } else if local_source::installed() {
+        // Originals of a phone never lie below the private data directory.
+        (
+            Some(local_video::Library::open(&directory)),
+            Default::default(),
+        )
+    } else {
+        (None, Default::default())
+    };
+    if migrating && cleanup.permits(&previous_cache) && cleanup.permits(&cache_root) {
         // AppState already holds the data-root lock. Preserve old preview cache
         // files when restoring the historical desktop directory name.
         if !std::fs::symlink_metadata(&previous_cache).is_ok_and(|m| m.is_dir()) {
@@ -534,7 +565,7 @@ fn start_observed(
         .map_err(|e| ApiError::io("storage", "无法创建诊断目录", e))?;
     // No cache worker/listener exists yet. Old staging files cannot belong to a
     // live attempt after the validated restart reset.
-    maintenance::collect(&cache_root, true)
+    maintenance::collect_checked(&cache_root, true, &cleanup)
         .map_err(|e| ApiError::io("cache_storage", "无法清理旧媒体缓存", e))?;
     let preferences = host_network_store::HostNetworkFile::load(&directory);
     let profiles = crate::app_state::cast::profiles::Profiles::load(&directory);
@@ -610,7 +641,8 @@ fn start_observed(
     // File I/O stays outside AppState: a previous helper's kept outcome.
     let last_install = desktop
         .then(|| {
-            let workspaces = desktop::installation()
+            let workspaces = installation
+                .as_ref()
                 .map(|installation| installation.update_workspace_parent(&directory).to_owned());
             updates::take_last_result(&directory, workspaces.as_deref())
         })
@@ -688,11 +720,8 @@ fn start_observed(
         shutdown_token,
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         local_media: std::sync::Mutex::default(),
-        desktop_installation: if desktop {
-            desktop::installation()
-        } else {
-            None
-        },
+        desktop_installation: installation,
+        cleanup,
         bbdown,
         aria2: std::sync::Mutex::new(aria2),
         aria2_prepare: std::sync::Mutex::new(()),
@@ -833,6 +862,9 @@ fn start_observed(
     })?;
     stats_sync::start(&context)?;
     progress.enter(Stage::Ready);
+    if let Some(library) = local_library {
+        local_video::ready(&context, library);
+    }
     network::ready(&context);
     let catalog_context = context.clone();
     if context
@@ -1051,6 +1083,19 @@ async fn handle_inner(
             .read()
             .unwrap_or_else(|p| p.into_inner()),
     )?;
+    if let Some(id) = path.strip_prefix("/api/local-videos/covers/") {
+        return local_video::serve_cover(context, identity, request, id)
+            .await
+            .map_err(local_video::api::public_error);
+    }
+    if let Some(action) = path.strip_prefix("/api/local-videos/") {
+        return local_video::api::route(context, identity, request, action)
+            .await
+            .map_err(local_video::api::public_error);
+    }
+    if path == "/api/app/local-video" {
+        return local_video::shell_route(context, identity, request).await;
+    }
     if path == "/api/health" && method == Method::GET && identity.loopback {
         return Ok(json_response(
             200,
@@ -1533,7 +1578,7 @@ async fn event_stream(
                     let private = connection_id
                         .as_ref()
                         .map(|id| purek::assistance::connection_frame(app, id));
-                    let (revision, frame) = app.native_sse_frame(host)?;
+                    let (revision, frame) = app.native_sse_frame_for_client(host, &identity)?;
                     Ok((revision, frame, private))
                 })
             })

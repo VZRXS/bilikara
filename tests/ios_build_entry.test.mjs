@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {spawnSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import {iosBuildNeedsCastMedia, iosCheckInvocation, iosInvocation, iosReleaseVersion} from '../scripts/ios.mjs';
@@ -95,13 +96,88 @@ test('CI checks the actual iOS crate with SDK binding arguments and no export/si
     'Tauri initializes the iOS manifest feature selection before direct Cargo validation');
 });
 
-test('iOS adds only the playback frameworks missing from the Tauri project template', () => {
+test('iOS adds the playback and Files frameworks missing from the Tauri project template', () => {
   const config = JSON.parse(readFileSync(new URL('../src-tauri/tauri.ios.conf.json', import.meta.url), 'utf8'));
   const frameworks = config.bundle.iOS.frameworks;
-  assert.deepEqual(frameworks, ['AVFAudio', 'AVFoundation', 'AudioToolbox', 'BackgroundTasks', 'CoreMedia', 'CoreVideo']);
+  assert.deepEqual(frameworks, ['AVFAudio', 'AVFoundation', 'AudioToolbox', 'BackgroundTasks', 'CoreMedia', 'CoreVideo', 'UniformTypeIdentifiers']);
   // XcodeGen rejects duplicate SDK dependencies. Tauri supplies these.
   assert.ok(!frameworks.includes('QuartzCore'));
   assert.ok(!frameworks.includes('WebKit'));
+});
+
+test('Files simulator cleanup only touches a phone this run created', {skip: process.platform === 'win32'}, () => {
+  const script = fileURLToPath(new URL('ios_local_video_simulator/run.sh', import.meta.url));
+  const runtime = 'com.apple.CoreSimulator.SimRuntime.iOS-27-0';
+  const phone = 'com.apple.CoreSimulator.SimDeviceType.iPhone-17';
+  // Source the actual runner with shell functions in place of Apple tools.
+  // Even failed creation emits an ID, which must never be used for cleanup.
+  const stub = `
+    exec 3>&2
+    xcrun() {
+      echo "$*" >&3
+      case "$*" in
+        'simctl list devices available --json') echo "$DEVICES";;
+        'simctl list runtimes --json') echo "$RUNTIMES";;
+        'simctl list devices'|'simctl list runtimes') : ;;
+        'simctl create '*) echo temporary; return "$CREATE_STATUS";;
+        'simctl shutdown temporary'|'simctl delete temporary') : ;;
+        *) return 99;;
+      esac
+    }
+    xcodegen() { test -s Settings.html; }
+    xcodebuild() { echo "$*" >&2; return "$TEST_STATUS"; }
+    source "$0"
+  `;
+  for (const [existing, supported, createStatus, testStatus, expected] of [
+    [true, true, 0, 0, 0], [true, true, 0, 65, 65],
+    [false, true, 0, 0, 0], [false, true, 0, 65, 65],
+    [false, true, 4, 0, 4], [false, false, 0, 0, 1],
+  ]) {
+    const devices = [{isAvailable: true, deviceTypeIdentifier: 'fixture.iPad-Pro', udid: 'tablet'}];
+    if (existing) devices.push({isAvailable: true, deviceTypeIdentifier: phone, udid: 'existing'});
+    const runtimes = [{isAvailable: supported, identifier: runtime, supportedDeviceTypes: [{identifier: phone}]}];
+    const result = spawnSync('bash', ['-c', stub, script], {encoding: 'utf8', env: {
+      ...process.env, RUNNER_TEMP: tmpdir(), TEST_STATUS: String(testStatus), CREATE_STATUS: String(createStatus),
+      DEVICES: JSON.stringify({devices: {[runtime]: devices}}), RUNTIMES: JSON.stringify({runtimes}),
+    }});
+    assert.equal(result.status, expected, result.stderr);
+    const owns = !existing && supported && !createStatus;
+    const calls = result.stderr.split(/\r?\n/);
+    assert.deepEqual(calls.filter(s => /^simctl (shutdown|delete) /.test(s)),
+      owns ? ['simctl shutdown temporary', 'simctl delete temporary'] : []);
+    assert.equal(calls.some(s => s.startsWith('simctl create ')), !existing && supported);
+    if (existing || owns) assert.ok(result.stderr.includes('platform=iOS Simulator,id=' + (existing ? 'existing' : 'temporary')));
+    if (expected) assert.ok(calls.includes('simctl list runtimes') && calls.includes('simctl list devices'));
+  }
+});
+
+test('the iOS SDK and simulator both compile the ARC Files adapter from the maintained source', () => {
+  const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
+  const build = read('../src-tauri/build.rs');
+  assert.match(build, /if target_os == "ios" \{[\s\S]*?\.file\("src\/ios_local_video\/files\.m"\)[\s\S]*?\.flag\("-fobjc-arc"\)[\s\S]*?framework=UniformTypeIdentifiers/);
+  const project = read('ios_local_video_simulator/project.yml');
+  assert.match(project, /TEST_HOST: .*FilesHost\.app\/FilesHost/);
+  assert.match(project, /UIWindowSceneSessionRoleApplication:[\s\S]*?UISceneDelegateClassName: FilesScene/);
+  assert.match(read('ios_local_video_simulator/Host.m'), /@implementation FilesScene[\s\S]*?initWithWindowScene:[\s\S]*?UIApplicationMain\(/);
+  assert.match(project, /type: bundle\.unit-test/);
+  assert.match(project, /src-tauri\/src\/ios_local_video\/files\.m/);
+  assert.match(project, /UniformTypeIdentifiers\.framework/);
+  assert.match(project, /WebKit\.framework/);
+  assert.match(project, /Settings\.html\s+buildPhase: resources/);
+  assert.match(read('ios_local_video_simulator/SettingsTests.m'), /addScriptMessageHandler:self name:@"bilikaraLocalVideo"/);
+  assert.match(mobileWorkflow, /if: inputs.platform == 'iOS'\s+shell: bash\s+run: bash tests\/ios_local_video_simulator\/run.sh/);
+  const runner = read('ios_local_video_simulator/run.sh');
+  assert.match(runner, /xcrun simctl list devices available/);
+  assert.match(runner, /local-video-picker\.js[\s\S]*?Settings\.js/);
+  assert.match(runner, /xcodebuild test[\s\S]*?platform=iOS Simulator/);
+  const adapter = read('../src-tauri/src/ios_local_video/files.m');
+  assert.match(adapter, /initForOpeningContentTypes:types asCopy:NO/);
+  assert.doesNotMatch(adapter, /startDownloadingUbiquitousItem|NSLog|createFileAtPath|copyItemAt/);
+  const ffi = read('../src-tauri/src/ios_local_video/native.rs');
+  const header = read('../src-tauri/src/ios_local_video/files.h');
+  for (const [, name] of ffi.matchAll(/fn (BKLV\w+)\(/g)) {
+    assert.ok(header.includes(name + '(') && adapter.includes(name + '('), name);
+  }
 });
 
 // Source-contract checks; the real iPhoneOS encoder and receiver still need Apple/TV tests.
@@ -118,6 +194,7 @@ test('iOS L2 extends the shared mobile codec profile instead of forking Cast Ses
   assert.match(recipe, /"\$work\/composite_metal\.o"/);
   assert.match(recipe, /-framework Metal/);
   for (const symbol of ['bm_l2_info_v1', 'bm_live_l2_v1',
+    'bm_video_info_v1', 'bm_video_probe_v1', 'bm_video_split_v1', 'bm_video_frame_v1',
     'bm_local_pcm_open_v1', 'bm_local_pcm_read_v1', 'bm_local_pcm_end_v1', 'bm_local_pcm_close_v1']) {
     assert.ok(exports.includes(symbol), symbol);
   }

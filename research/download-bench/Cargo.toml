@@ -1,0 +1,25 @@
+[package]
+name = "download-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+# This package is the root and sole member. No product depends on it.
+[workspace]
+resolver = "3"
+
+[dependencies]
+bilikara_runtime = { path = "../../rust-runtime" }
+h2 = "=0.4.15"
+hyper = { version = "=1.11.0", features = ["server", "http1"] }
+hyper-util = { version = "=0.1.20", features = ["tokio"] }
+libc = "=0.2.189"
+rcgen = "=0.14.10"
+reqwest = "=0.13.4"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.151"
+socket2 = "=0.6.5"
+tempfile = "=3.27.0"
+tokio = { version = "=1.53.1", features = ["rt", "macros", "net", "time", "sync", "io-util", "io-std"] }
+tokio-rustls = "=0.26.4"

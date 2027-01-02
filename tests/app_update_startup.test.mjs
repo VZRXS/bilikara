@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
 import {runInNewContext} from 'node:vm';
 import test from 'node:test';
+import {root} from './desktop_construction_support.mjs';
+import {addFolder, folders, scanned} from './local_video_host_support.mjs';
+import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
+import {buildNativeHost} from './native_runtime_artifacts.mjs';
 
 const source=readFileSync(new URL('../static/app.js',import.meta.url),'utf8');
 const functions=source.slice(source.indexOf('async function hydrateNativeUpdatePreferences'),source.indexOf('function normalizeRequestSubview'))
@@ -21,6 +27,72 @@ function open(preferences, response=async()=>({})) {
   return {...scope,posts,messages,stored};
 }
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
+
+test('startup consumes ordinary update markers but leaves a replaced reports directory untouched',async t=>{
+  const binary=process.env.BILIKARA_TEST_NATIVE_HOST_BINARY||await buildNativeHost();
+  const home=mkdtempSync(path.join(realpathSync.native(tmpdir()),'update-source-'));
+  const data=path.join(home,'data'), reports=path.join(data,'update-logs'), source=path.join(home,'PRIVATE-UPDATE-ROOT-825');
+  const report=path.join(reports,'last-result.txt'), original=path.join(source,'original.mp4');
+  const marker='operation=update-fixture\nresult=installed\n';
+  const start=()=>RunningHost.start(binary,home,['--no-browser','--headless','--port','0','--data-dir',data,
+    '--static-dir',path.join(root,'static')],isolatedEnvironment(home));
+  let host;
+  t.after(async()=>{await host?.close();rmSync(home,{recursive:true,force:true});});
+  host=await start();
+  await host.close();
+  mkdirSync(reports,{recursive:true});
+  writeFileSync(report,marker);
+  host=await start();
+  assert.equal(existsSync(report),false);
+  mkdirSync(source);
+  writeFileSync(original,'synthetic');
+  writeFileSync(path.join(source,'last-result.txt'),marker);
+  const identity=file=>{
+    const {mtimeNs,ino,dev,mode}=statSync(file,{bigint:true});
+    return {mtimeNs,ino,dev,mode,bytes:readFileSync(file)};
+  };
+  const before=identity(original);
+  await addFolder(host,source);
+  await scanned(host);
+  await host.close();
+  renameSync(reports,path.join(home,'ordinary-reports'));
+  renameSync(source,reports);
+  const checkProtected=async(file,error)=>{
+    host=await start();
+    const owners=await folders(host);
+    if(error==='overlap'){
+      assert.equal(owners.folders[0].state,'unreadable');
+      assert.equal(owners.folders[0].reason,'unavailable');
+    }else{
+      assert.deepEqual([owners.sharing,owners.notice,owners.folders],[false,'archived',[]]);
+    }
+    const state=await host.api('/api/state');
+    assert.equal(state.app_update.last_install.error,error);
+    assert.equal(JSON.stringify(state).includes('PRIVATE-UPDATE-ROOT'),false);
+    assert.equal(host.outputContains('PRIVATE-UPDATE-ROOT'),false);
+    await host.close();
+    assert.equal(readFileSync(report,'utf8'),marker);
+    assert.deepEqual(identity(file),before);
+  };
+  await checkProtected(path.join(reports,'original.mp4'),'overlap');
+  // Move the entire registered root one level deeper. The reports root is
+  // now different, but consuming a result still has to leave that job alone.
+  renameSync(reports,source);
+  mkdirSync(reports);
+  writeFileSync(report,marker);
+  const nested=path.join(reports,'job');
+  renameSync(source,nested);
+  await checkProtected(path.join(nested,'original.mp4'),'overlap');
+  for(const table of ['local-videos.json','local-videos.previous.json']){
+    writeFileSync(path.join(data,table),'broken');
+  }
+  await checkProtected(path.join(nested,'original.mp4'),'possible_original');
+  renameSync(nested,source);
+  host=await start();
+  assert.equal((await folders(host)).notice,'archived');
+  assert.equal(existsSync(report),false);
+  assert.deepEqual(identity(original),before);
+});
 
 test('native update bridge loads before startup and grants preferences only to the main Host',()=>{
   const html=readFileSync(new URL('../static/index.html',import.meta.url),'utf8');

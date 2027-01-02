@@ -68,6 +68,22 @@ pub(crate) struct BackendProcess {
 }
 
 impl BackendProcess {
+    #[cfg(test)]
+    pub(crate) fn fixture(base: String, token: &str, cookie: Option<String>) -> Self {
+        Self {
+            child: Arc::default(),
+            base_url: Arc::new(Mutex::new(Some(base))),
+            shutdown_token: token.into(),
+            host_cookie: Arc::new(Mutex::new(cookie)),
+            active_downloads: Arc::default(),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            retired_local_media: Arc::default(),
+            export_close_prompt: Arc::default(),
+            close_approved: Arc::default(),
+            force_export_exit: Arc::default(),
+        }
+    }
+
     pub(crate) fn backend_url(&self) -> Result<Option<String>, ()> {
         self.base_url.lock().map(|url| url.clone()).map_err(|_| ())
     }
@@ -85,6 +101,10 @@ impl BackendProcess {
 
     pub(crate) fn remote_export_status(&self) -> Result<serde_json::Value, String> {
         request_update(self, "/api/app/export-status", serde_json::json!({}))
+    }
+
+    pub(crate) fn local_video(&self, body: serde_json::Value) -> Result<serde_json::Value, String> {
+        request_update(self, "/api/app/local-video", body).map_err(crate::local_video::safe_error)
     }
 
     pub(crate) fn web_login(
@@ -391,22 +411,32 @@ fn request_update(
         .map_err(|_| "backend unavailable")?
         .ok_or("backend unavailable")?;
     let address = parse_local_http_url(&base).ok_or("invalid backend address")?;
+    let local_video = route == "/api/app/local-video";
+    if local_video
+        && (!address
+            .connect_host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+            || backend.host_cookie().is_none())
+    {
+        return Err("host_only".into());
+    }
     let mut stream = TcpStream::connect((address.connect_host.as_str(), address.port))
         .map_err(|_| "backend unavailable")?;
     stream
-        .set_read_timeout(Some(Duration::from_secs(
-            if route == "/api/app/native-local-media" {
-                if body["op"] == "acquire" { 2 } else { 1 }
-            } else if route == "/api/app/bilibili-login/complete" {
-                12
-            } else if route == "/api/app/update/activate" {
-                // The updater has a bounded 10s readiness handshake; leave time
-                // for failure cleanup and the authoritative Host error response.
-                30
-            } else {
-                5
-            },
-        )))
+        .set_read_timeout(Some(Duration::from_secs(if local_video {
+            120
+        } else if route == "/api/app/native-local-media" {
+            if body["op"] == "acquire" { 2 } else { 1 }
+        } else if route == "/api/app/bilibili-login/complete" {
+            12
+        } else if route == "/api/app/update/activate" {
+            // The updater has a bounded 10s readiness handshake; leave time
+            // for failure cleanup and the authoritative Host error response.
+            30
+        } else {
+            5
+        })))
         .map_err(|e| e.to_string())?;
     stream
         .set_write_timeout(Some(Duration::from_secs(2)))
@@ -425,13 +455,17 @@ fn request_update(
         .map_err(|_| "update request failed")?;
     let mut response = Vec::new();
     stream
-        .take(32768)
+        // The owner list can contain up to 20,000 Unicode display names.
+        .take(if local_video { 32 * 1024 * 1024 } else { 32768 })
         .read_to_end(&mut response)
         .map_err(|_| "update response failed")?;
     let split = response
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
         .ok_or("invalid update response")?;
+    if local_video && response.starts_with(b"HTTP/1.1 429 ") {
+        return Err("busy".into());
+    }
     let data: serde_json::Value =
         serde_json::from_slice(&response[split + 4..]).map_err(|_| "invalid update response")?;
     if !response.starts_with(b"HTTP/1.1 200 ") || data["ok"] != true {
@@ -997,18 +1031,8 @@ mod tests {
                 .unwrap();
             }
         });
-        let backend = BackendProcess {
-            child: Arc::new(Mutex::new(None)),
-            base_url: Arc::new(Mutex::new(Some(format!("http://{address}")))),
-            shutdown_token: "fixture-capability".into(),
-            host_cookie: Arc::new(Mutex::new(None)),
-            active_downloads: Arc::new(AtomicUsize::new(0)),
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
-            retired_local_media: Arc::default(),
-            export_close_prompt: Arc::new(AtomicBool::new(false)),
-            close_approved: Arc::new(AtomicBool::new(false)),
-            force_export_exit: Arc::new(AtomicBool::new(false)),
-        };
+        let backend =
+            BackendProcess::fixture(format!("http://{address}"), "fixture-capability", None);
         activate_update(&backend, 7).unwrap();
         for _ in 0..3 {
             assert!(activate_update(&backend, 7).is_err());

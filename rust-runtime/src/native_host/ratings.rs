@@ -147,11 +147,9 @@ pub(super) fn prepare(
     // hand, of anybody, takes their place.
     if body["automatic"] == true {
         let play = body["play_id"].as_str().unwrap_or("");
-        let Some(song) = snapshot
-            .session_played
-            .iter()
-            .find(|song| song.item_id == play && song.threshold_reached)
-        else {
+        let Some(song) = snapshot.session_played.iter().find(|song| {
+            song.item_id == play && song.source().is_bilibili() && song.threshold_reached
+        }) else {
             return Ok(None);
         };
         if app
@@ -184,14 +182,12 @@ pub(super) fn prepare(
     {
         return Err(ApiError::invalid("BV 号无效"));
     }
-    let played_here = snapshot
-        .current_item
-        .as_ref()
-        .is_some_and(|item| item.id == play && item.bvid == bvid)
-        || snapshot
-            .session_played
-            .iter()
-            .any(|item| item.item_id == play && item.bvid == bvid);
+    let played_here = snapshot.current_item.as_ref().is_some_and(|item| {
+        item.id == play && item.media_source.is_bilibili() && item.bvid == bvid
+    }) || snapshot
+        .session_played
+        .iter()
+        .any(|item| item.item_id == play && item.source().is_bilibili() && item.bvid == bvid);
     if !played_here {
         return Err(ApiError::new(
             409,
@@ -199,14 +195,15 @@ pub(super) fn prepare(
             "此歌曲不在当前场次的播放记录中",
         ));
     }
-    let eligible = snapshot
-        .session_played
-        .iter()
-        .any(|item| item.item_id == play && item.bvid == bvid && item.threshold_reached);
-    let current = snapshot
-        .current_item
-        .as_ref()
-        .is_some_and(|item| item.id == play && item.bvid == bvid);
+    let eligible = snapshot.session_played.iter().any(|item| {
+        item.item_id == play
+            && item.source().is_bilibili()
+            && item.bvid == bvid
+            && item.threshold_reached
+    });
+    let current = snapshot.current_item.as_ref().is_some_and(|item| {
+        item.id == play && item.media_source.is_bilibili() && item.bvid == bvid
+    });
     if !eligible && !current {
         return Err(ApiError::new(
             409,
@@ -404,14 +401,13 @@ fn take_ready(app: &mut AppState) -> Result<Option<Submission>, ApiError> {
             .session_user_entries
             .iter()
             .any(|user| user.id == entry.user);
-        let eligible = snapshot
-            .session_played
-            .iter()
-            .any(|item| item.item_id == entry.play && item.threshold_reached);
+        let eligible = snapshot.session_played.iter().any(|item| {
+            item.item_id == entry.play && item.source().is_bilibili() && item.threshold_reached
+        });
         let current = snapshot
             .current_item
             .as_ref()
-            .is_some_and(|item| item.id == entry.play);
+            .is_some_and(|item| item.id == entry.play && item.media_source.is_bilibili());
         if !user_exists || (!eligible && !current) {
             entry.status = "discarded";
             changed = true;
@@ -538,6 +534,57 @@ mod tests {
             now: 5.0,
         })
         .unwrap();
+    }
+
+    #[test]
+    fn local_plays_create_no_manual_automatic_or_deferred_rating_payload() {
+        use crate::app_state::local_source::fixture as local;
+        let (mut app, host, body) = waiting_fixture();
+        observe(&mut app, 60.);
+        let item = local::item(local::FILE);
+        let id = item.id.clone();
+        app.native_execute(crate::AppStateRequest::AddItem {
+            schema_version: 1,
+            item,
+            requester_user_id: None,
+            position: "tail".into(),
+            requester_name: "Alice".into(),
+            allow_repeat: false,
+            reset_av_delay: false,
+            now: 4.,
+        })
+        .unwrap();
+        skip(&mut app);
+        app.native_execute(crate::AppStateRequest::MarkCurrentItemStarted {
+            schema_version: 1,
+            item_id: id.clone(),
+            now: 6.,
+        })
+        .unwrap();
+        app.native_execute(crate::AppStateRequest::MarkSessionPlayedThreshold {
+            schema_version: 1,
+            item_id: id.clone(),
+            now: 7.,
+        })
+        .unwrap();
+        let mut forged = body.clone();
+        forged["play_id"] = json!(id);
+        assert!(prepare(&mut app, &host, &forged).is_err());
+        forged["automatic"] = json!(true);
+        assert!(prepare(&mut app, &host, &forged).unwrap().is_none());
+        assert!(take_ready(&mut app).unwrap().is_none());
+        assert!(app.native().ratings.entries.is_empty());
+        let previous = prepare(&mut app, &host, &body).unwrap().unwrap();
+        assert!(!previous.waiting);
+        assert_eq!(previous.payload["play_id"], "current");
+        for needle in ["PRIVATE-", local::FILE, &id] {
+            assert!(!previous.payload.to_string().contains(needle));
+        }
+        skip(&mut app);
+        assert!(prepare(&mut app, &host, &forged).unwrap().is_none());
+        forged["automatic"] = json!(false);
+        assert!(prepare(&mut app, &host, &forged).is_err());
+        assert!(take_ready(&mut app).unwrap().is_none());
     }
 
     #[test]

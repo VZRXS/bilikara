@@ -4,6 +4,58 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 
 const source = readFileSync(new URL('../static/ios-startup.js', import.meta.url), 'utf8');
+const shell = file => readFileSync(new URL('../src-tauri/src/' + file, import.meta.url), 'utf8');
+
+test('only the owned iOS Host installs the Files handler behind all WK admission checks', () => {
+  const entry = shell('ios.rs'), platform = shell('ios_platform.rs');
+  assert.match(entry, /ios_local_video::configure\(&directory\)[\s\S]*?mobile::start_diagnosed\([\s\S]*?ios_local_video::ready\(host\.local_videos\(\)\)/);
+  const received = platform.split('fn received(')[1].split('crate::ios_local_video::receive(');
+  assert.equal(received.length, 2);
+  for (const check of ['message, webView', 'userContentController(), controller', 'allows_origin(',
+    'frame.isMainFrame()', 'source.to_string()', 'current.to_string()', 'downcast::<NSString>()',
+    'message.name().to_string() == "bilikaraLocalVideo"']) assert.ok(received[0].includes(check), check);
+  assert.match(received[1], /document\.borrow_mut\(\)\.accept\(&request\) \|\| repeated_document[\s\S]*?ios_local_video::document\(/);
+  assert.match(platform, /if crate::ios_local_video::installed\(\)[\s\S]*?replace_view\([\s\S]*?ns_string!\("bilikaraLocalVideo"\)/);
+  for (const text of [source, shell('ios_remote.rs'), shell('ios_presentation.rs'), shell('ios_http.rs')]) {
+    assert.doesNotMatch(text, /bilikaraLocalVideo|BilikaraLocalVideoPicker/);
+  }
+  const files = shell('ios_local_video/bridge.rs');
+  assert.doesNotMatch(files, /\/api\/|tauri::command|println!|NSLog/);
+  // The picker itself has no timer. Files preflight has a
+  // separate foreground budget that starts only after the picker returns.
+  assert.match(files, /videos\.retire_offers\(\)/);
+  assert.match(files, /videos\.offer\(choice.kind, picked\)/);
+  assert.doesNotMatch(files, /NSTimer|scheduledTimer/);
+  assert.doesNotMatch(shell('ios_local_video/policy.rs'), /\bdeadline:\s*(?:Option<)?Instant/);
+  assert.match(files, /setMaxConcurrentOperationCount\(2\)/);
+});
+
+test('a Files picker removed without a delegate callback uses the same guarded cancellation', () => {
+  const files = shell('ios_local_video/bridge.rs');
+  assert.match(shell('ios_lifecycle.rs'), /Phase::Active => \{\s*crate::ios_local_video::background\(false\);\s*crate::ios_local_video::reconcile_picker\(\)/);
+  assert.match(files, /fn busy\(\) -> bool \{\s*reconcile_picker\(\);/);
+  assert.match(files, /let \(admitted, has_sheet\) =\s*CHANNEL\.with_borrow\(\|c\| \(c\.requests\.document\(\)\.is_some\(\), c\.sheet\.is_some\(\)\)\)/);
+  assert.match(files, /if has_sheet \{\s*reconcile_picker\(\);\s*\}\s*let admission/);
+  assert.match(files, /!picker\.isBeingPresented\(\)\s*&& !picker\.isBeingDismissed\(\)\s*&& picker\.presentingViewController\(\)\.is_none\(\)\s*\{\s*selected\(ticket, &picker, None\)/);
+  assert.match(files, /fn selected\([\s\S]*?ticket != sheet\.ticket \|\| !std::ptr::eq\(picker, &\*sheet\.picker\)[\s\S]*?channel\.sheet\.take\(\)[\s\S]*?picker\.setDelegate\(None\)[\s\S]*?cancel\(ticket\)/);
+  const cancel = files.split('fn cancel(ticket: u64) {')[1].split('\n}')[0];
+  assert.match(cancel, /finish\(ticket, Ok\(Value::Null\)\);\s*enqueue\(\|\| \{[\s\S]*?videos\.settle\(\)/);
+  assert.doesNotMatch(cancel, /run\(ticket/);
+  assert.match(files, /documentPickerWasCancelled:[\s\S]*?selected\(\*self\.ivars\(\), picker, None\)/);
+});
+
+test('iOS reports departure before extra time and waits for the Remote session to close', () => {
+  const lifecycle = shell('ios_lifecycle.rs'), remote = shell('ios_remote.rs');
+  assert.match(lifecycle, /applicationState\(\) == UIApplicationState::Background/);
+  assert.match(shell('ios_local_video/mod.rs'), /local_source::configure[\s\S]*?starts_in_background\(\)[\s\S]*?foreground\(on\)/);
+  assert.match(lifecycle, /Phase::Background => \{[\s\S]*?ios_local_video::background\(true\)[\s\S]*?beginBackgroundTaskWithName_expirationHandler/);
+  assert.match(lifecycle, /Phase::Foreground => \{[\s\S]*?ios_local_video::background\(false\)/);
+  assert.match(lifecycle, /Phase::Active => \{\s*crate::ios_local_video::background\(false\)/);
+  assert.match(remote, /ios_local_video::busy\(\)[\s\S]*?ios_local_video::remote\(true\)[\s\S]*?bilikara-ios-remote-check/);
+  assert.match(remote, /fn finish\([\s\S]*?let Some\(session\) = session else \{\s*return;\s*\};\s*crate::ios_local_video::remote\(false\)/);
+  assert.doesNotMatch(shell('ios_background.rs'), /ios_local_video/);
+});
+
 const valid = {schema_version: 1, platform: 'ios', backend: 'rust', revision: 0,
   host_api_ready: true, persistence_ready: true, playback: 'unverified',
   bootstrap_url: `http://127.0.0.1:12345/bootstrap/${'a'.repeat(43)}`};

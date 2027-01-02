@@ -35,6 +35,19 @@ function client() {
 const snapshot = stats_v2 => ({state_epoch: 'epoch', revision: 1, session_generation: 1, player_settings: {},
   session_users: [], session_user_entries: [], capabilities: {stats: true, ...(stats_v2 ? {stats_v2} : {})}});
 
+test('a public queue title never becomes a provider link or a track label', () => {
+  const controls = {id:'opaque',display_title:'BV1234567890',bvid:'',cache_status:'ready',
+    audio_variants:[{id:'p3_track_3',page:3,label:''}],selected_audio_variant_id:'p3_track_3'};
+  const local = client().localState({...snapshot(),current_item:controls,playlist:[{...controls,id:'waiting'}]});
+  for (const item of [local.current_item,local.playlist[0]]) {
+    assert.equal(item.display_title,controls.display_title);
+    assert.equal(item.original_url,'');
+    assert.equal(item.resolved_url,'');
+    assert.equal(item.audio_variants[0].label,'');
+    assert.equal(item.audio_variants[0].page,3);
+  }
+});
+
 test('the public Remote projects only the stats_v2 access fields', () => {
   const {localState} = client();
   const local = localState(snapshot({session: true, account: true, access_revision: '7', reason: 'signed_out', uid: '42', extra: 1}));

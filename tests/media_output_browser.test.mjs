@@ -76,8 +76,10 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
     const consoleIssues=[];page.on('console',message=>{if(['warning','error'].includes(message.type()))consoleIssues.push({type:message.type(),text:message.text()});});
     await page.goto(host.base);assert.match(await page.title(),/^bilikara(?: host)?$/);assert.equal(new URL(page.url()).origin,host.base);
     await page.waitForFunction(()=>state.hostPlaybackSession?.readyCommitted);
+    // A poll on its way still carries the Host's own state and would take the place of the one below.
+    await page.waitForFunction(()=>{fetchState=async()=>{};return !state.statePollInFlight;});
     await page.evaluate(android=>{
-      state.eventSource?.close();fetchState=async()=>{};
+      state.eventSource?.close();
       const session=state.hostPlaybackSession;ensureAudioPitchSource(session.audio);
       window.outputIdentity={video:session.video,audio:session.audio,pitch:session.audio.bilikaraPitch,gain:session.audio.bilikaraVolumeGain,source:session.audio.bilikaraPitchSource,controls:elements.presentationHostControls,announcement:elements.presentationHostAnnouncement,progress:elements.presentationHostProgress};
       state.data.media_output={schema_version:1,target:'local',requested_target:'local',status:'authorized',authorized:true,available:true,can_manage:true,qualified:false,offset_mode:'splice',position:3,duration:120,busy:false,desired_playing:true,measured_adjust_latency_ms:null};

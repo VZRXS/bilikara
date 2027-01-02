@@ -35,6 +35,7 @@ struct Attempt {
     generation: u64,
     token: u64,
     terminal_sequence: u64,
+    local_counts: [u64; 3],
     tracks: HashMap<String, Track>,
 }
 
@@ -75,10 +76,21 @@ pub(crate) struct ApplicationEffects {
     activity_item_ids: Vec<String>,
     settled_item_ids: Vec<String>,
     pub(crate) cancelled: bool,
+    #[serde(skip)]
+    pub(crate) rejected_groups: Vec<(String, u64)>,
     pub(crate) errors: Vec<crate::app_state::AppStateError>,
 }
 
 impl CacheApplication {
+    #[cfg(all(test, feature = "native-host"))]
+    pub(crate) fn local_activity(&self, id: &str) -> (Vec<String>, [u64; 3]) {
+        let attempt = &self.attempts[id];
+        assert_eq!(attempt.source, "local_split");
+        let mut keys: Vec<_> = attempt.tracks.keys().cloned().collect();
+        keys.sort();
+        (keys, attempt.local_counts)
+    }
+
     pub(crate) fn apply(
         &mut self,
         app: &mut AppState,
@@ -149,11 +161,15 @@ impl CacheApplication {
                     ..Attempt::default()
                 };
             }
+            let local = item.media_source.is_local();
             let count = item.selected_pages.len().max(1);
             let current_progress = item.cache_progress;
             let payload = &event.payload;
             let default = matches!(contract, HostContract::Default { .. });
             let projections = match event.kind.as_str() {
+                "queued" if local => vec![CacheEvent::Queued {
+                    message: String::new(),
+                }],
                 "queued" => vec![CacheEvent::Queued {
                     message: payload["message"]
                         .as_str()
@@ -166,6 +182,7 @@ impl CacheApplication {
                 }],
                 "started" => {
                     attempt.source = match payload["source"].as_str() {
+                        Some("local_split") if local => "local_split",
                         Some("downkyi") => "downkyi",
                         Some("bbdown") => "bbdown",
                         _ => "native",
@@ -179,14 +196,42 @@ impl CacheApplication {
                         .filter(|t| !t.key.is_empty())
                         .map(|t| (t.key.clone(), t))
                         .collect();
-                    let message = format!("正在缓存 1 路视频轨 + {count} 路音轨");
+                    let message = if local {
+                        String::new()
+                    } else {
+                        format!("正在缓存 1 路视频轨 + {count} 路音轨")
+                    };
                     let mut projections = vec![CacheEvent::Started { message }];
-                    if !attempt.tracks.is_empty() {
+                    if !local && !attempt.tracks.is_empty() {
                         projections.push(progress(attempt, 0.0));
                     }
                     projections
                 }
-                "progress" => {
+                "local_activity"
+                    if local && attempt.source == "local_split" && !attempt.tracks.is_empty() =>
+                {
+                    // A split that waits keeps what it has done. Only the
+                    // clock moves by which pages tell a stalled one.
+                    let waiting = payload["waiting"] == true;
+                    if !waiting {
+                        let counts = ["bytes_read", "bytes_written", "packets"]
+                            .map(|k| payload[k].as_u64().unwrap_or_default());
+                        if counts == attempt.local_counts
+                            || counts.iter().zip(attempt.local_counts).any(|(&a, b)| a < b)
+                        {
+                            continue;
+                        }
+                        attempt.local_counts = counts;
+                    }
+                    vec![CacheEvent::LocalActivity {
+                        progress: if waiting {
+                            current_progress
+                        } else {
+                            payload["percent"].as_f64().unwrap_or(current_progress)
+                        },
+                    }]
+                }
+                "progress" if !local => {
                     let Ok(mut track) = serde_json::from_value::<Track>(payload["track"].clone())
                     else {
                         continue;
@@ -209,6 +254,33 @@ impl CacheApplication {
                     }
                     attempt.tracks.insert(track.key.clone(), track);
                     vec![progress(attempt, current_progress)]
+                }
+                #[cfg(feature = "native-host")]
+                "ready" if local => {
+                    use crate::native_host::local_video::Reason;
+                    let ready = app
+                        .validate_local_ready(&item, event.cache_attempt_token, payload)
+                        .and_then(|_| {
+                            let mut ready = payload.clone();
+                            ready["kind"] = json!("ready");
+                            ready["message"] = json!("");
+                            serde_json::from_value(ready).map_err(|_| Reason::Damaged)
+                        });
+                    vec![ready.unwrap_or_else(|reason| {
+                        effects
+                            .rejected_groups
+                            .push((event.item_id.clone(), event.cache_attempt_token));
+                        if reason == Reason::Forbidden {
+                            effects.cancelled = true;
+                            CacheEvent::Cancelled {
+                                message: String::new(),
+                            }
+                        } else {
+                            CacheEvent::Failed {
+                                message: reason.code().into(),
+                            }
+                        }
+                    })]
                 }
                 "ready" => {
                     if default && artifact_identity(payload).is_none() {
@@ -245,7 +317,15 @@ impl CacheApplication {
                     }
                 }
                 "failed" => vec![CacheEvent::Failed {
-                    message: if default {
+                    message: if local {
+                        crate::app_state::local_source::failure_code(
+                            payload["kind"]
+                                .as_str()
+                                .or_else(|| payload["message"].as_str())
+                                .unwrap_or_default(),
+                        )
+                        .into()
+                    } else if default {
                         format!(
                             "缓存失败: {}",
                             payload["message"]

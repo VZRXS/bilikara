@@ -1,8 +1,8 @@
 Licenses of the Rust crates in the bilikara packages
 
 Made by scripts/rust_licenses.mjs from:
-src-tauri/Cargo.lock sha256 e47ed38c30676663c2a6d9e56f4896babf5585976708bc09201f74c06edd54f8
-rust-runtime/Cargo.lock sha256 65a15696bdb4152a911e622fc7879d904e2547fb4c7b068dba2e4d8ee90b7ed3
+src-tauri/Cargo.lock sha256 b32badbb2325071bed8eae77820e0a50b781ab39656ed85c16fa9aa44d53140b
+rust-runtime/Cargo.lock sha256 3b1ff8d4d806fed91031d39d2c851af3fe2b4484c828c297f8bca7e5e3d0c4a7
 
 The packages of the six platforms contain these crates or a part of them. Where a crate offers a choice of
 licenses, one of them stands here.

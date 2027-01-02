@@ -140,6 +140,7 @@ pub(crate) struct BilibiliHttpClient {
     #[cfg(feature = "native-host")]
     login_version: Option<std::sync::Arc<()>>,
     client: Client,
+    headers: HeaderMap,
     scope: String,
     timeout: Duration,
 }
@@ -156,7 +157,7 @@ impl BilibiliHttpClient {
             user_agent,
             referer,
             timeout_ms,
-            reqwest::redirect::Policy::default(),
+            crate::http_client::credential_redirects(reqwest::redirect::Policy::default()),
         )
     }
 
@@ -194,10 +195,10 @@ impl BilibiliHttpClient {
             referer: referer.to_owned(),
             timeout_ms,
         };
+        let headers = request_headers(&request)?;
         let client = crate::http_client::builder()
             .redirect(policy)
             .timeout(Duration::from_millis(timeout_ms.max(100)))
-            .default_headers(request_headers(&request)?)
             .build()
             .map_err(|error| service_error("client", error.to_string(), None))?;
         use sha2::{Digest, Sha256};
@@ -209,9 +210,25 @@ impl BilibiliHttpClient {
             #[cfg(feature = "native-host")]
             login_version: crate::native_host::login::version(cookie),
             client,
+            headers,
             scope,
             timeout: Duration::from_millis(timeout_ms.max(100) + 2000),
         })
+    }
+
+    pub(crate) fn build_get(
+        &self,
+        url: impl reqwest::IntoUrl,
+    ) -> Result<reqwest::blocking::Request, reqwest::Error> {
+        let builder = self.client.get(url).headers(self.headers.clone());
+        crate::http_client::build_request(builder)
+    }
+
+    fn get(
+        &self,
+        url: impl reqwest::IntoUrl,
+    ) -> Result<reqwest::blocking::Response, reqwest::Error> {
+        self.client.execute(self.build_get(url)?)
     }
 
     // Video input resolution must never grant public Remote arbitrary URL I/O.
@@ -237,9 +254,7 @@ impl BilibiliHttpClient {
                 ));
             }
             let response = self
-                .client
                 .get(current.clone())
-                .send()
                 .map_err(|e| service_error("network", e.without_url().to_string(), None))?;
             if response.status().is_redirection() {
                 let location = response
@@ -292,9 +307,7 @@ impl BilibiliHttpClient {
         use std::io::Read;
         const MAX_BYTES: u64 = 4 * 1024 * 1024;
         let response = self
-            .client
             .get(url)
-            .send()
             .map_err(|e| service_error("network", e.without_url().to_string(), None))?;
         if !response.status().is_success() {
             return Err(http_status_error(response.status().as_u16()));
@@ -318,9 +331,7 @@ impl BilibiliHttpClient {
     }
 
     pub(crate) fn get_json(&self, url: &str) -> Result<Value, BilibiliServiceError> {
-        request_gate::run(&self.scope, url, self.timeout, || {
-            get_json(&self.client, url)
-        })
+        request_gate::run(&self.scope, url, self.timeout, || get_json(self, url))
     }
 
     pub(crate) fn get_api_json(
@@ -343,7 +354,7 @@ impl BilibiliHttpClient {
     ) -> Result<Value, BilibiliServiceError> {
         let payload =
             request_gate::run_controlled(&self.scope, url, self.timeout, stopped, || {
-                get_json(&self.client, url)
+                get_json(self, url)
             })?;
         self.observe_api(
             url,
@@ -371,7 +382,7 @@ impl BilibiliHttpClient {
         #[cfg(feature = "native-host")]
         let mut expired = false;
         let result = request_gate::run_controlled(&self.scope, &key, self.timeout, stopped, || {
-            let (img_key, sub_key) = cached_wbi_keys(&self.client, |_nav| {
+            let (img_key, sub_key) = cached_wbi_keys(self, |_nav| {
                 #[cfg(feature = "native-host")]
                 {
                     use crate::native_host::login::Nav;
@@ -379,7 +390,7 @@ impl BilibiliHttpClient {
                 }
             })?;
             let query = sign_params(params, &img_key, &sub_key, unix_timestamp());
-            let payload = get_json(&self.client, &format!("{url}?{query}"))?;
+            let payload = get_json(self, &format!("{url}?{query}"))?;
             ensure_api_success(&payload, fallback)?;
             Ok(payload)
         });
@@ -457,9 +468,7 @@ pub fn resolve_redirect(
         request.timeout_ms,
     )?;
     let response = client
-        .client
         .get(parsed)
-        .send()
         .map_err(|error| service_error("network", error.to_string(), None))?;
     if !response.status().is_success() {
         return Err(http_status_error(response.status().as_u16()));
@@ -516,7 +525,7 @@ fn insert_header(
 }
 
 fn cached_wbi_keys(
-    client: &Client,
+    client: &BilibiliHttpClient,
     observe: impl FnOnce(&Value),
 ) -> Result<(String, String), BilibiliServiceError> {
     let cache = WBI_KEYS.get_or_init(|| Mutex::new(None));
@@ -576,10 +585,9 @@ fn asset_key(value: Option<&Value>) -> Result<String, BilibiliServiceError> {
     Ok(key.to_owned())
 }
 
-fn get_json(client: &Client, url: &str) -> Result<Value, BilibiliServiceError> {
+fn get_json(client: &BilibiliHttpClient, url: &str) -> Result<Value, BilibiliServiceError> {
     let response = client
         .get(url)
-        .send()
         .map_err(|error| service_error("network", error.without_url().to_string(), None))?;
     let status = response.status();
     if !status.is_success() {

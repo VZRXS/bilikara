@@ -87,7 +87,7 @@ export async function runDesktopBrowser(evidence, options = [], environment = pr
       if (['/video.mp4','/audio.m4a','/audio-flac.mp4'].includes(name)) {
         mediaRequests.push({path:name,quality:query.get('q')||'',codec:query.get('codec')||''}); if (policy && name==='/video.mp4') await gate('media',10);
         let body=readFileSync(path.join(home,name.slice(1))),status=200; const resultHeaders={'Accept-Ranges':'bytes'};
-        if (headers.range) {const match=headers.range.match(/^bytes=(\d+)-(\d*)$/);assert.ok(match);const first=Number(match[1]),last=match[2]?Number(match[2]):body.length-1;resultHeaders['Content-Range']=`bytes ${first}-${last}/${body.length}`;body=body.subarray(first,last+1);status=206;}
+        if (headers.range) {const match=headers.range.match(/^bytes=(\d+)-(\d*)$/);assert.ok(match);const first=Number(match[1]),last=Math.min(match[2]?Number(match[2]):Infinity,body.length-1);resultHeaders['Content-Range']=`bytes ${first}-${last}/${body.length}`;body=body.subarray(first,last+1);status=206;}
         return {fixtureResponse:{status,rawBody:body,headers:resultHeaders}};
       }
       if (['/bilikara/releases','/bilikara/releases/latest'].includes(name)) {

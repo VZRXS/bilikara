@@ -100,6 +100,13 @@
     });
   }
 
+  // The page asks for local videos only where the Host offers them. A "not_found"
+  // there is a file or a device that has gone, never a missing route.
+  function asksForLocalVideo(path, init) {
+    return path.indexOf("/api/local-videos/") === 0
+      || path === "/api/playlist/add" && Boolean(init) && /"local_video"\s*:/.test(String(init.body || ""));
+  }
+
   function apiPath(input, base) {
     try {
       var url = new URL(typeof input === "string" ? input : input.url, base);
@@ -187,7 +194,7 @@
     function wrappedFetch(input, init) {
       var path = apiPath(input, base);
       var method = String((init && init.method) || (input && typeof input !== "string" && input.method) || "GET").toUpperCase();
-      if (!path || method === "HEAD" || UNCLASSIFIED.test(path)) return fetchImpl(input, init);
+      if (!path || method === "HEAD" || UNCLASSIFIED.test(path) || asksForLocalVideo(path, init)) return fetchImpl(input, init);
       if (absent[method + " " + path]) return Promise.resolve(unavailable(path, method));
       // A rejected fetch is transient: it propagates unchanged to the existing retry paths.
       return fetchImpl(input, init).then(function (response) { return observe(path, method, response); });

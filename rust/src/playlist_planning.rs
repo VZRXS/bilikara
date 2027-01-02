@@ -2,6 +2,7 @@
 // Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
 // Copied, translated or ported code keeps this notice and NOTICE.
 
+use crate::media_source::MediaSource;
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -340,15 +341,27 @@ fn validate_identity(identity: &PlaylistIdentity) -> Result<(), PlaylistPlanErro
 
 fn playlist_identity_key(identity: &PlaylistIdentity) -> Result<String, PlaylistPlanError> {
     validate_identity(identity)?;
-    if let crate::media_source::MediaSource::YouTube { video_id } = &identity.media_source {
-        if !identity.bvid.is_empty()
-            || identity.aid != 0
-            || identity.video_page != 1
-            || identity.selected_audio_pages.iter().any(|page| *page != 1)
-        {
-            return Err(PlaylistPlanError::InvalidIdentity);
+    match &identity.media_source {
+        MediaSource::Bilibili => {}
+        MediaSource::YouTube { video_id } => {
+            if !identity.bvid.is_empty()
+                || identity.aid != 0
+                || identity.video_page != 1
+                || identity.selected_audio_pages.iter().any(|page| *page != 1)
+            {
+                return Err(PlaylistPlanError::InvalidIdentity);
+            }
+            return Ok(format!("youtube:{video_id}"));
         }
-        return Ok(format!("youtube:{video_id}"));
+        MediaSource::Local { .. } => {
+            if !identity.bvid.is_empty() || identity.aid != 0 || identity.video_page != 1 {
+                return Err(PlaylistPlanError::InvalidIdentity);
+            }
+            return identity
+                .media_source
+                .local_key()
+                .ok_or(PlaylistPlanError::InvalidIdentity);
+        }
     }
     let mut key = if identity.bvid.is_empty() {
         format!("aid:{}:p{}", identity.aid, identity.video_page)
@@ -616,6 +629,52 @@ mod tests {
         let result = decide_playlist_duplicate_json(request).expect("YouTube identity");
         let value: serde_json::Value = serde_json::from_str(&result).unwrap();
         assert_eq!(value["identity_key"], "youtube:YE7VzlLtp-4");
+    }
+
+    #[test]
+    fn local_duplicate_key_ignores_track_selection_and_distinguishes_devices_and_files() {
+        let file = "0123456789abcdef0123456789abcdef";
+        let mut candidate = identity("", 0, 1, &[3]);
+        candidate.media_source = MediaSource::local_host(file).unwrap();
+        let mut previous = candidate.clone();
+        previous.selected_audio_pages = vec![1];
+        let key = format!("local:host:{file}");
+        let mut request = PlaylistDuplicateRequest {
+            candidate,
+            current_item: Some(DuplicateActiveItem {
+                original_index: 0,
+                item_id: "now".into(),
+                identity: previous,
+            }),
+            queued_items: vec![],
+            history_entries: vec![DuplicateHistoryEntry {
+                original_index: 3,
+                key: key.clone(),
+            }],
+        };
+        let matched = decide_playlist_duplicate(request.clone()).unwrap();
+        assert_eq!(matched.identity_key, key);
+        assert_eq!(matched.active_duplicate_id.as_deref(), Some("now"));
+        assert_eq!(matched.history_duplicate_index, Some(3));
+        for other in [
+            MediaSource::local_host(&"a".repeat(32)).unwrap(),
+            MediaSource::Local {
+                device_id: "other".into(),
+                file_id: file.into(),
+            },
+            MediaSource::Bilibili,
+        ] {
+            request.candidate.media_source = other;
+            let distinct = decide_playlist_duplicate(request.clone()).unwrap();
+            assert_eq!(distinct.active_duplicate_id, None);
+            assert_eq!(distinct.history_duplicate_index, None);
+        }
+        request.candidate.media_source = MediaSource::local_host(file).unwrap();
+        request.candidate.bvid = "BV0000000001".into();
+        assert_eq!(
+            decide_playlist_duplicate(request),
+            Err(PlaylistPlanError::InvalidIdentity)
+        );
     }
 
     fn item(index: usize, id: &str, requester: &str, slot: PlaylistSlotType) -> PlaylistOrderItem {

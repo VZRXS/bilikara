@@ -19,6 +19,35 @@ fn lan(app: &mut AppState) -> Identity {
 const ALL: &str = "scope=account&range=all";
 
 #[test]
+fn device_summary_rechecks_the_lan_grant_before_returning_a_report() {
+    use crate::app_state::local_source::fixture as local;
+    let (mut app, _) = seeded(json!({"session_played":[local::play(local::FILE, "one", 3.)]}));
+    let caller = lan(&mut app);
+    let opened = app.record_scope(false);
+    let (events, has_local) = app.stats_events_for(opened);
+    assert!(has_local);
+    let report = json!({"title":events[0].title});
+    assert_eq!(report["title"], local::TITLE);
+    assert_eq!(
+        publish_device(&app, &caller, opened, (report.clone(), has_local)).unwrap(),
+        report
+    );
+
+    // Simulate a desktop grant withdrawal between computing the report
+    // (or finding it in the cache) and acquiring the publication lock.
+    app.native().desktop = true;
+    let error = publish_device(&app, &caller, opened, (report, has_local)).unwrap_err();
+    assert_eq!((error.status, error.code.as_str()), (409, "access_changed"));
+    assert!(!error.extra.to_string().contains(local::TITLE));
+
+    let network = json!({"title":"Online"});
+    assert_eq!(
+        publish_device(&app, &caller, opened, (network.clone(), false)).unwrap(),
+        network
+    );
+}
+
+#[test]
 fn scoped_shared_cache_rechecks_http_peer_and_account_on_publish() {
     let (mut app, g) = fixture();
     ready(&mut app, g);
@@ -122,6 +151,143 @@ fn scoped_http_preserves_duplicate_fields_and_legacy_summary() {
     assert_eq!(value["scope"], "session");
     assert_eq!(value["schema"], 2);
 }
+#[test]
+fn session_rankings_are_filtered_before_aggregation_and_cache_reuse() {
+    use crate::app_state::local_source::fixture as local;
+    let (mut app, g) = seeded(json!({"session_users":["Alice"]}));
+    ready(&mut app, g);
+    let host = Identity {
+        loopback: true,
+        client: "host".into(),
+        token: "test-host".into(),
+    };
+    let lan = lan(&mut app);
+    peer(&mut app, true);
+    assert!(!app.stats_events_for(RecordScope::Public).1);
+    let restricted = RecordScope::Lan { allow_local: false };
+    let marks = |app: &AppState, scope| {
+        let state = app.native_snapshot_for(scope).unwrap();
+        (
+            state["played_stats_revision"].clone(),
+            state["capabilities"]["stats_v2"]["session_revision"].clone(),
+        )
+    };
+    let before = marks(&app, restricted);
+    assert!(before.0.is_string() && before.1.is_string());
+    let cache = scoped::Cache::default();
+    let network = scoped::http(&mut app, &lan, "scope=session")
+        .unwrap()
+        .render(&cache)
+        .unwrap();
+    app.native().desktop = true;
+    assert!(
+        network.publish(&app, &cache).is_ok(),
+        "a grant change cannot invalidate a network-only read"
+    );
+    app.native().desktop = false;
+    assert_eq!(
+        marks(&app, RecordScope::Public),
+        (Value::Null, before.1.clone())
+    );
+    for (index, file) in [local::FILE, local::FILE, local::OTHER].iter().enumerate() {
+        let item = local::item(file);
+        let item_id = item.id.clone();
+        let now = 10. + index as f64 * 5.;
+        app.native_execute(AppStateRequest::AddItem {
+            schema_version: 1,
+            item,
+            requester_name: "Alice".into(),
+            requester_user_id: None,
+            position: "tail".into(),
+            reset_av_delay: false,
+            allow_repeat: true,
+            now,
+        })
+        .unwrap();
+        app.native_execute(AppStateRequest::MarkCurrentItemStarted {
+            schema_version: 1,
+            item_id: item_id.clone(),
+            now: now + 1.,
+        })
+        .unwrap();
+        app.native_execute(AppStateRequest::MarkSessionPlayedThreshold {
+            schema_version: 1,
+            item_id,
+            now: now + 2.,
+        })
+        .unwrap();
+        assert_eq!(marks(&app, restricted), before);
+        let expected_playback_generation = app.native_core_snapshot().unwrap().playback_generation;
+        app.native_execute(AppStateRequest::AdvanceToNext {
+            schema_version: 1,
+            expected_playback_generation,
+            expected_queue_version: None,
+            reset_av_delay: false,
+            now: now + 3.,
+        })
+        .unwrap();
+        assert_eq!(marks(&app, restricted), before);
+        assert_eq!(marks(&app, RecordScope::Public).1, before.1);
+        assert_ne!(marks(&app, RecordScope::Host).1, before.1);
+    }
+    let cache = scoped::Cache::default();
+    let query = json!({"scope":"session","access_revision":app.stats_capability(false).unwrap()["access_revision"]});
+    for viewer in [Some(&host), None, None, Some(&lan), Some(&host), None] {
+        let request = match viewer {
+            Some(caller) => scoped::http(&mut app, caller, "scope=session").unwrap(),
+            None => scoped::peer(&mut app, "test-peer", &query).unwrap(),
+        };
+        let value = request
+            .render(&cache)
+            .unwrap()
+            .publish(&app, &cache)
+            .unwrap();
+        if viewer.is_some() {
+            assert_eq!(value["totals"]["plays"], 3);
+            assert_eq!(value["totals"]["distinct_songs"], 2);
+            assert_eq!(value["karaoke_king"][0]["count"], 3);
+            assert_eq!(value["top_songs"][0]["count"], 2);
+            assert_eq!(value["top_songs"][0]["title"], local::TITLE);
+            assert_eq!(value["top_songs"][0]["cover_url"], "");
+            assert_eq!(value["top_songs"][0]["bvid"], "");
+        } else {
+            assert_eq!(value["totals"]["plays"], 0);
+            assert_eq!(value["top_songs"], json!([]));
+            assert_eq!(value["karaoke_king"], json!([]));
+            assert!(!value.to_string().contains("PRIVATE-"));
+        }
+        assert!(!value.to_string().contains(local::FILE));
+        assert!(!value.to_string().contains(local::OTHER));
+    }
+    for scope in [
+        RecordScope::Public,
+        RecordScope::Lan { allow_local: false },
+        RecordScope::Host,
+        RecordScope::Lan { allow_local: true },
+    ] {
+        let (events, has_local) = app.stats_events_for(scope);
+        assert!(has_local);
+        assert_eq!(events.len(), if scope.includes_local() { 3 } else { 0 });
+    }
+    let pending = scoped::http(&mut app, &lan, "scope=session")
+        .unwrap()
+        .render(&cache)
+        .unwrap();
+    app.native().desktop = true;
+    assert!(
+        pending.publish(&app, &cache).is_err(),
+        "a late open report must be refused"
+    );
+    let limited = scoped::http(&mut app, &lan, "scope=session")
+        .unwrap()
+        .render(&cache)
+        .unwrap()
+        .publish(&app, &cache)
+        .unwrap();
+    assert_eq!(limited["totals"]["plays"], 0);
+    assert!(!limited.to_string().contains("PRIVATE-"));
+}
+
 #[test]
 fn scoped_session_of_a_room_open_during_the_upgrade_starts_at_zero() {
     let song = |n| {

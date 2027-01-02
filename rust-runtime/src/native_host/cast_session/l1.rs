@@ -91,12 +91,8 @@ pub(super) fn generate(
                 // A commit holds the state until the disk has it, longer than
                 // the receiver can play on: then the last control stands.
                 let read = try_with_app(|app| read_control(app, input, item, identity));
-                if let Some(control) = read
-                    .unwrap_or(Ok(None))
-                    .map_err(|_| ProbeError::BackendFailure("L1 output context changed".into()))?
-                {
-                    last = control;
-                }
+                last = going_on(last, read.unwrap_or(Ok(None)))
+                    .map_err(|_| ProbeError::BackendFailure("L1 output context changed".into()))?;
                 Ok(last)
             },
         )
@@ -115,6 +111,20 @@ pub(super) fn pacing_due(time_us: i64, lead: Duration) -> Result<Duration, ApiEr
     let time_us = u64::try_from(time_us)
         .map_err(|_| ApiError::new(409, "cast_prepare_failed", "Negative L1 media timestamp"))?;
     Ok(Duration::from_micros(time_us).saturating_sub(lead))
+}
+
+/// The chosen track is not one of those that this output opened.
+const UNOPENED: &str = "Uncached L1 track";
+
+/// What a stream renders with after `read`. For a track that it did not open
+/// the worker starts another one here; until then the last control stands,
+/// because an error would end the whole output before the worker sees why.
+fn going_on(last: Control, read: Result<Option<Control>, ApiError>) -> Result<Control, ApiError> {
+    match read {
+        Ok(control) => Ok(control.unwrap_or(last)),
+        Err(error) if error.message == UNOPENED => Ok(last),
+        Err(error) => Err(error),
+    }
 }
 
 pub(super) fn read_control(
@@ -154,7 +164,7 @@ pub(super) fn control_of(
         .tracks
         .iter()
         .position(|(id, _)| *id == facts.track)
-        .ok_or_else(|| ApiError::invalid("Uncached L1 track"))?;
+        .ok_or_else(|| ApiError::invalid(UNOPENED))?;
     Ok(Some(Control {
         offset_ms: facts.settings.av_offset_ms,
         key_shift: facts.settings.key_shift,
@@ -168,6 +178,24 @@ pub(super) fn control_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_track_that_was_not_opened_leaves_the_stream_to_the_worker() {
+        let control = |track| Control {
+            offset_ms: 0,
+            key_shift: 0,
+            volume_percent: 100,
+            muted: false,
+            track,
+            mode: bilikara_rust::output_audio::OffsetMode::Gradual,
+        };
+        let after = |read| going_on(control(0), read).map(|control| control.track);
+        assert_eq!(after(Ok(Some(control(1)))).unwrap(), 1);
+        assert_eq!(after(Ok(None)).unwrap(), 0);
+        assert_eq!(after(Err(ApiError::invalid(UNOPENED))).unwrap(), 0);
+        let gone = ApiError::new(409, "cancelled", "Cast output replaced");
+        assert_eq!(after(Err(gone)).unwrap_err().code, "cancelled");
+    }
 
     #[test]
     fn pacing_rejects_negative_timestamps_before_waiting() {

@@ -2,6 +2,7 @@
 // Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
 // Copied, translated or ported code keeps this notice and NOTICE.
 
+use bilikara_rust::cache_download::{self, MIRROR as BILIBILI_UPOS_MIRROR_HOST};
 use reqwest::StatusCode;
 mod transport;
 use reqwest::header::{ACCEPT_ENCODING, CONTENT_RANGE, HeaderMap, HeaderName, HeaderValue, RANGE};
@@ -9,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 use transport::{Client, Response};
@@ -34,7 +35,7 @@ const SLOW_AFTER: Duration = Duration::from_secs(60);
 #[cfg(feature = "native-host")]
 const SLOW_REST: Duration = Duration::from_secs(10 * 60);
 const COPY_BUFFER_BYTES: usize = 256 * 1024;
-const MULTIPART_SEGMENT_BYTES: u64 = 5 * 1024 * 1024;
+const MULTIPART_SEGMENT_BYTES: u64 = cache_download::PIECE;
 const MAX_MULTIPART_WORKERS: usize = 16;
 pub(crate) const MEDIA_IDLE_TIMEOUT: Duration = Duration::from_secs(25);
 const SEGMENT_BACKOFF: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(2)];
@@ -49,7 +50,6 @@ const RELEASE_BACKOFF: [Duration; 6] = [
     Duration::from_secs(30),
 ];
 const PROGRESS_NOTIFY_INTERVAL: Duration = Duration::from_millis(250);
-const BILIBILI_UPOS_MIRROR_HOST: &str = "upos-sz-mirrorcoso1.bilivideo.com";
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 fn multipart_shape(url: &reqwest::Url) -> (u64, usize) {
@@ -181,8 +181,11 @@ pub struct DownloadResult {
     pub average_bytes_per_second: u64,
 }
 
-fn media_redirects() -> reqwest::redirect::Policy {
-    reqwest::redirect::Policy::custom(|attempt| {
+fn media_redirects(facts: TrackFacts) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        if facts.denied(attempt.url()).is_some() {
+            return attempt.error("media address refused");
+        }
         if attempt.previous().len() >= 10 {
             return attempt.error("Too many media redirects");
         }
@@ -211,26 +214,29 @@ where
             maximum_bytes: None,
             patient: false,
         },
-        media_redirects(),
+        media_redirects(TrackFacts::default()),
         &|| false,
         Some(MEDIA_IDLE_TIMEOUT),
         &mut |progress, _| continue_download(progress),
     )
 }
 
-pub(crate) fn download_to_path_cancellable<F>(
+pub(crate) fn download_cache<F>(
     request: &DownloadRequest,
     cancel: &AtomicBool,
     pacing: Option<Arc<crate::download_pacing::Track>>,
+    facts: TrackFacts,
+    bilibili: bool,
     mut continue_download: F,
 ) -> Result<DownloadResult, DownloadError>
 where
     F: FnMut(DownloadProgress, Option<&str>) -> bool,
 {
+    facts.0.lock().unwrap().refused.clear();
     download_with_redirects(
         request,
-        TransferPurpose::Cache(pacing),
-        media_redirects(),
+        TransferPurpose::Cache(pacing, bilibili.then(|| facts.clone())),
+        media_redirects(facts),
         &|| cancel.load(Ordering::Acquire),
         Some(MEDIA_IDLE_TIMEOUT),
         &mut continue_download,
@@ -293,6 +299,131 @@ fn unsampled(request: &DownloadRequest) -> Vec<(usize, Option<f64>)> {
     (0..request.candidates.len())
         .map(|index| (index, None))
         .collect()
+}
+
+static MEASURING: Mutex<()> = Mutex::new(());
+type Speeds = std::collections::BTreeMap<String, (Instant, u64)>;
+// Bytes per second of a host, and until when they count.
+static SPEEDS: Mutex<Speeds> = Mutex::new(Speeds::new());
+const REMEMBER: Duration = Duration::from_secs(30 * 60);
+const ASK_AGAIN: Duration = Duration::from_secs(2 * 60);
+#[derive(Clone, Default)]
+pub(crate) struct TrackFacts(pub(crate) Arc<Mutex<Facts>>);
+#[derive(Default, Serialize)]
+pub(crate) struct Facts {
+    pub address: &'static str,
+    speeds: Vec<u64>,
+    retries: usize,
+    cuts: usize,
+    #[serde(skip)]
+    refused: std::collections::HashMap<String, u16>,
+}
+impl TrackFacts {
+    pub fn summary(&self) -> serde_json::Value {
+        serde_json::to_value(&*self.0.lock().unwrap()).unwrap()
+    }
+    fn denied(&self, url: &reqwest::Url) -> Option<u16> {
+        self.0.lock().unwrap().refused.get(url.host_str()?).copied()
+    }
+}
+fn range_total(response: &Response, size: u64) -> Option<u64> {
+    let range = response.headers().get(CONTENT_RANGE)?.to_str().ok()?;
+    cache_download::first_total(range, response.content_length(), size)
+}
+fn choose(client: &Client, request: &DownloadRequest) -> Option<usize> {
+    if !client.media {
+        return None;
+    }
+    let mut hosts = Vec::new();
+    for (i, c) in request.candidates.iter().enumerate() {
+        let url = reqwest::Url::parse(c.url.trim()).ok()?;
+        let host = url.domain().unwrap_or_default();
+        if cache_download::class(&url) != "given" || hosts.iter().any(|(h, _, _)| h == host) {
+            continue;
+        }
+        hosts.push((host.to_owned(), i, c.url.trim().to_owned()));
+        if hosts.len() == 2 {
+            break;
+        }
+    }
+    let (_, i, url) = hosts.first()?;
+    hosts.insert(
+        0,
+        (
+            BILIBILI_UPOS_MIRROR_HOST.into(),
+            *i,
+            bilibili_mirror_url(url)?,
+        ),
+    );
+    let guard = loop {
+        let mut memory = SPEEDS.lock().unwrap();
+        memory.retain(|_, (until, _)| Instant::now() < *until);
+        if client.limited() || hosts.iter().all(|h| memory.contains_key(&h.0)) {
+            break None;
+        }
+        if let Ok(lock) = MEASURING.try_lock() {
+            break Some(lock);
+        }
+        drop(memory);
+        if client.cancelled() || client.expired() {
+            return None;
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let (mut samples, at, limit) = ([None; 3], Instant::now(), AtomicU64::new(6_000_000));
+    let stop =
+        || client.cancelled() || at.elapsed().as_micros() >= limit.load(Ordering::Acquire) as u128;
+    let probe = client.interruptible(&stop, 2);
+    thread::scope(|scope| {
+        for ((host, i, url), sample) in hosts.iter().zip(&mut samples) {
+            if guard.is_none() || SPEEDS.lock().unwrap().contains_key(host) || client.limited() {
+                continue;
+            }
+            *sample = Some(0);
+            scope.spawn(|| {
+                let Ok(mut headers) = candidate_headers(&request.candidates[*i]) else { return };
+                headers.insert(RANGE, HeaderValue::from_static("bytes=0-524287"));
+                let sent = Instant::now();
+                let Ok(response) = probe.get(url, headers) else { return };
+                // While nobody answers there is nothing to compare and nothing to gain.
+                limit.fetch_min((at.elapsed().as_micros() as u64) + 1_500_000, Ordering::Release);
+                let size = match response.status().as_u16() {
+                    206 => range_total(&response, 524288).unwrap_or(0).min(524288),
+                    200 => response.content_length().unwrap_or(524288).min(524288),
+                    _ => return,
+                };
+                let mut body = response.take(size);
+                while body.limit() > 0 {
+                    let result = body.read(&mut [0; 16384]);
+                    if matches!(&result, Err(e) if e.kind() == std::io::ErrorKind::Interrupted && stop()) { break; }
+                    if !matches!(result, Ok(1..)) { return; }
+                }
+                let elapsed = sent.elapsed();
+                if size > 0 && body.limit() == 0 {
+                    limit.fetch_min((at.elapsed() + elapsed / 2).as_micros() as u64, Ordering::Release);
+                }
+                *sample = Some(((size - body.limit()) as f64 / elapsed.as_secs_f64()) as u64);
+            });
+        }
+    });
+    if client.cancelled() {
+        return None;
+    }
+    let mut memory = SPEEDS.lock().unwrap();
+    let mut facts = client.facts.0.lock().unwrap();
+    facts.speeds = hosts
+        .iter()
+        .zip(samples)
+        .map(|((host, _, _), speed)| {
+            if let Some(speed) = speed {
+                // Silence may be a hiccup, and the next song should not pay for it.
+                let keep = if speed == 0 { ASK_AGAIN } else { REMEMBER };
+                memory.entry(host.clone()).or_insert((at + keep, speed));
+            }
+            memory.get(host).map_or(0, |s| s.1)
+        })
+        .collect();
+    cache_download::preferred(&facts.speeds).map(|i| hosts[i].1)
 }
 
 /// Which source is quick depends on the network: GitHub in one country, the
@@ -504,7 +635,10 @@ fn needs_more_than(rest: Duration, progress: DownloadProgress, elapsed: Duration
 }
 
 enum TransferPurpose {
-    Cache(Option<Arc<crate::download_pacing::Track>>),
+    Cache(
+        Option<Arc<crate::download_pacing::Track>>,
+        Option<TrackFacts>,
+    ),
     /// `patient`: a broken connection resumes instead of starting over elsewhere.
     Other {
         maximum_bytes: Option<u64>,
@@ -529,24 +663,37 @@ fn download_with_redirects(
     }
 
     let maximum_bytes = match purpose {
-        TransferPurpose::Cache(_) => None,
+        TransferPurpose::Cache(..) => None,
         TransferPurpose::Other { maximum_bytes, .. } => maximum_bytes,
     };
     let client = Client::new(request, redirects, cancelled, idle_timeout, purpose)?;
 
     let mut last_error =
         DownloadError::new(DownloadErrorKind::Network, "all download candidates failed");
+    let preferred = choose(&client, request);
+    let mut promoted = preferred.map(|i| (i, request.candidates[i].url.trim().to_owned(), false));
     for (candidate_index, candidate) in request.candidates.iter().enumerate() {
-        let headers = candidate_headers(candidate).map_err(|error| {
-            DownloadError::new(DownloadErrorKind::InvalidRequest, error)
-                .for_candidate(candidate_index)
-        })?;
         let mut variants = Vec::with_capacity(2);
         if let Some(url) = bilibili_mirror_url(candidate.url.trim()) {
             variants.push((url, true));
         }
         variants.push((candidate.url.trim().to_string(), false));
         for (url, host_rewritten) in variants {
+            let mut entry = (candidate_index, url, host_rewritten);
+            if let Some(next) = &mut promoted
+                && cache_download::class(&reqwest::Url::parse(&entry.1).unwrap()) != "other"
+            {
+                std::mem::swap(next, &mut entry);
+                if preferred == Some(candidate_index) && !host_rewritten {
+                    promoted = None;
+                }
+            }
+            let (candidate_index, url, host_rewritten) = entry;
+            let headers =
+                candidate_headers(&request.candidates[candidate_index]).map_err(|error| {
+                    DownloadError::new(DownloadErrorKind::InvalidRequest, error)
+                        .for_candidate(candidate_index)
+                })?;
             for attempt in 1..=request.attempts_per_candidate {
                 if cancelled() {
                     return Err(DownloadError::new(
@@ -619,6 +766,15 @@ fn download_with_redirects(
                         return Err(error);
                     }
                     Err(error) => last_error = error,
+                }
+                if client.media
+                    && let Ok(addr) = reqwest::Url::parse(&url)
+                    && let Some(v) = SPEEDS
+                        .lock()
+                        .unwrap()
+                        .get_mut(addr.host_str().unwrap_or_default())
+                {
+                    v.1 = 0;
                 }
             }
         }
@@ -736,10 +892,34 @@ fn download_candidate(
     })?;
     let transport = parsed_url.scheme().to_string();
     let final_host = parsed_url.host_str().unwrap_or_default().to_string();
-    let response = client.get(url, headers.clone()).map_err(|_| {
-        DownloadError::new(DownloadErrorKind::Network, "HTTP request failed")
-            .for_candidate(candidate_index)
-    })?;
+    let (mut shape, mut first) = (multipart_shape(&parsed_url), headers.clone());
+    if client.media {
+        let class = cache_download::class(&parsed_url);
+        if class == "given" {
+            shape.1 = 8;
+        }
+        client.facts.0.lock().unwrap().address = class;
+        first.insert(RANGE, format!("bytes=0-{}", shape.0 - 1).parse().unwrap());
+    }
+    let failed = |_| {
+        let code = client.facts.denied(&parsed_url);
+        let kind = code.map_or(DownloadErrorKind::Network, |_| {
+            DownloadErrorKind::HttpStatus
+        });
+        DownloadError {
+            http_status: code,
+            ..DownloadError::new(kind, "HTTP request failed").for_candidate(candidate_index)
+        }
+    };
+    let mut response = client.get(url, first).map_err(failed)?;
+    let code = response.status().as_u16();
+    if client.media && code == 206 {
+        response.total = range_total(&response, shape.0);
+    }
+    if client.media && (matches!(code, 400 | 416) || (code == 206 && response.total.is_none())) {
+        drop(response);
+        response = client.get(url, headers.clone()).map_err(failed)?;
+    }
     let status = response.status();
     if !status.is_success() {
         let mut error = DownloadError::new(
@@ -760,7 +940,6 @@ fn download_candidate(
         .for_candidate(candidate_index));
     }
     let temp_path = temporary_path(destination);
-    let shape = multipart_shape(&parsed_url);
     let result = if content_length.is_some_and(|length| length > shape.0) {
         drop(response);
         match stream_multipart(
@@ -962,6 +1141,21 @@ enum SegmentMessage {
     Finished,
 }
 
+fn multipart_failure(
+    error: MultipartError,
+    pending: mpsc::Receiver<SegmentMessage>,
+) -> MultipartError {
+    if !matches!(&error, MultipartError::Download(e) if e.kind == DownloadErrorKind::Cancelled)
+        && pending
+            .into_iter()
+            .any(|m| matches!(m, SegmentMessage::Failed(MultipartError::RangeUnsupported)))
+    {
+        MultipartError::RangeUnsupported
+    } else {
+        error
+    }
+}
+
 fn retry_segment(
     client: &Client,
     next_byte: &mut u64,
@@ -973,8 +1167,6 @@ fn retry_segment(
         let before = *next_byte;
         let result = transfer(next_byte);
         let advanced = *next_byte > before;
-        // A CDN that drops a cached song is left for the next one; a package
-        // goes on where its connection broke, as long as something arrives.
         let again = match &result {
             Err(MultipartError::Idle) => true,
             Err(MultipartError::Download(error)) if client.patient => match error.kind {
@@ -989,7 +1181,8 @@ fn retry_segment(
             },
             _ => false,
         };
-        if client.patient && advanced {
+        let productive = client.media && *next_byte - before >= 256 * 1024;
+        if (client.patient && advanced) || productive {
             retry = 0;
         }
         let Some(delay) = client.backoff().get(retry) else {
@@ -998,8 +1191,8 @@ fn retry_segment(
         if !again || client.cancelled() || client.expired() {
             return result;
         }
-        retry += 1;
-        notify(retry);
+        notify(retry + 1);
+        retry += usize::from(!productive);
         let resume = Instant::now() + *delay;
         while !client.cancelled() && !client.expired() && Instant::now() < resume {
             thread::sleep(
@@ -1036,41 +1229,45 @@ fn stream_multipart(
         )
     })?;
 
-    let segments: Vec<(u64, u64)> = (0..content_length)
+    let mut count = content_length.div_ceil(segment_bytes) as usize;
+    let worker_count = count.clamp(1, max_workers);
+    let (dispatch, tails) = mpsc::channel();
+    let initial = (0..content_length)
         .step_by(segment_bytes as usize)
         .map(|start| {
-            let end = start
-                .saturating_add(segment_bytes - 1)
-                .min(content_length - 1);
-            (start, end)
-        })
-        .collect();
-    let worker_count = segments.len().clamp(1, max_workers);
-    let segments = Arc::new(segments);
-    let next_segment = Arc::new(AtomicUsize::new(0));
+            (
+                start,
+                start.saturating_add(segment_bytes).min(content_length),
+            )
+        });
+    let jobs = Mutex::new(initial.chain(tails).enumerate());
     let stopped = Arc::new(AtomicBool::new(false));
     let downloaded_bytes = Arc::new(AtomicU64::new(0));
     let (sender, receiver) = mpsc::channel();
     let mut first_error = None;
-    let mut range_unsupported = false;
 
+    let (started, mut policy) = (Instant::now(), cache_download::Adapt::default());
+    let slots: Vec<(Mutex<cache_download::Piece>, AtomicBool)> =
+        (0..worker_count).map(|_| Default::default()).collect();
     thread::scope(|scope| {
-        for _ in 0..worker_count {
+        for (piece, silent) in &slots {
+            let jobs = &jobs;
             let client = client.with_stop(stopped.clone());
             let url = url.to_string();
             let headers = headers.clone();
             let temp_path = temp_path.to_path_buf();
-            let segments = Arc::clone(&segments);
-            let next_segment = Arc::clone(&next_segment);
             let stopped = Arc::clone(&stopped);
             let downloaded_bytes = Arc::clone(&downloaded_bytes);
             let sender = sender.clone();
             scope.spawn(move || {
+                let cancel = || client.cancelled() || silent.load(Ordering::Acquire);
+                let client = client.interruptible(&cancel, 50);
                 while !stopped.load(Ordering::Acquire) {
-                    let index = next_segment.fetch_add(1, Ordering::Relaxed);
-                    let Some(&(start, end)) = segments.get(index) else {
+                    let Some((index, (start, end))) = jobs.lock().unwrap().next() else {
                         break;
                     };
+                    silent.store(false, Ordering::Release);
+                    *piece.lock().unwrap() = cache_download::Piece::new(start, end, u64::MAX);
                     let mut next_byte = start;
                     let result = retry_segment(
                         &client,
@@ -1082,55 +1279,75 @@ fn stream_multipart(
                                 headers.clone(),
                                 &temp_path,
                                 next_byte,
-                                end,
+                                piece,
+                                started,
                                 content_length,
                                 candidate_index,
                                 &downloaded_bytes,
                             )
                         },
                         |retry| {
+                            piece.lock().unwrap().sent(u64::MAX);
+                            client.facts.0.lock().unwrap().retries += 1;
                             let _ = sender.send(SegmentMessage::Retrying {
                                 segment: index,
                                 retry,
                             });
                         },
                     );
-                    if let Err(error) = result {
+                    if let Err(error) = result
+                        && !(matches!(error, MultipartError::Idle)
+                            && silent.load(Ordering::Acquire))
+                    {
                         let _ = sender.send(SegmentMessage::Failed(error));
                         stopped.store(true, Ordering::Release);
                         break;
                     }
+                    let _ = sender.send(SegmentMessage::Finished);
                 }
-                let _ = sender.send(SegmentMessage::Finished);
             });
         }
         drop(sender);
 
         let mut finished = 0_usize;
-        while finished < worker_count {
-            let retry = match receiver.recv_timeout(PROGRESS_NOTIFY_INTERVAL) {
-                Ok(SegmentMessage::Retrying { segment, retry }) => Some(format!(
-                    "candidate {} (mirror={host_rewritten}) segment {} idle; retry {retry}/{}",
-                    candidate_index + 1,
-                    segment + 1,
-                    client.backoff().len()
-                )),
-                Ok(SegmentMessage::Failed(error)) => {
-                    if matches!(error, MultipartError::RangeUnsupported) {
-                        range_unsupported = true;
-                    }
-                    if first_error.is_none() {
+        let mut notify = started + PROGRESS_NOTIFY_INTERVAL;
+        while finished < count && first_error.is_none() {
+            if client.media && !client.limited() {
+                let mut pieces: Vec<_> = slots.iter().map(|s| s.0.lock().unwrap()).collect();
+                let now = started.elapsed().as_millis() as u64;
+                let bytes = downloaded_bytes.load(Ordering::Relaxed);
+                if let Some((i, start, end)) =
+                    policy.cut(&mut pieces, now, bytes, count - finished < worker_count)
+                {
+                    slots[i].1.store(pieces[i].next == start, Ordering::Release);
+                    client.facts.0.lock().unwrap().cuts += 1;
+                    let _ = dispatch.send((start, end));
+                    count += 1;
+                }
+            }
+            let retry =
+                match receiver.recv_timeout(notify.saturating_duration_since(Instant::now())) {
+                    Ok(SegmentMessage::Retrying { segment, retry }) => Some(format!(
+                        "candidate {} (mirror={host_rewritten}) segment {} idle; retry {retry}/{}",
+                        candidate_index + 1,
+                        segment + 1,
+                        client.backoff().len()
+                    )),
+                    Ok(SegmentMessage::Failed(error)) => {
                         first_error = Some(error);
+                        continue;
                     }
-                    continue;
-                }
-                Ok(SegmentMessage::Finished) => {
-                    finished += 1;
-                    continue;
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => None,
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            };
+                    Ok(SegmentMessage::Finished) => {
+                        finished += 1;
+                        if Instant::now() < notify {
+                            continue;
+                        }
+                        None
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                };
+            notify = Instant::now() + PROGRESS_NOTIFY_INTERVAL;
             if first_error.is_none()
                 && !continue_download(
                     DownloadProgress {
@@ -1147,13 +1364,11 @@ fn stream_multipart(
                 ));
             }
         }
+        drop(dispatch);
     });
 
-    if range_unsupported {
-        return Err(MultipartError::RangeUnsupported);
-    }
     if let Some(error) = first_error {
-        return Err(error);
+        return Err(multipart_failure(error, receiver));
     }
     let downloaded_bytes = downloaded_bytes.load(Ordering::Relaxed);
     if downloaded_bytes != content_length {
@@ -1186,7 +1401,7 @@ fn stream_multipart(
         Some(content_length),
         candidate_index,
         attempt,
-        segments.len(),
+        count,
         worker_count,
         host_rewritten,
     )
@@ -1200,18 +1415,30 @@ fn download_segment(
     mut headers: HeaderMap,
     temp_path: &Path,
     next_byte: &mut u64,
-    end: u64,
+    piece: &Mutex<cache_download::Piece>,
+    started: Instant,
     total: u64,
     candidate_index: usize,
     downloaded_bytes: &AtomicU64,
 ) -> Result<(), MultipartError> {
     let start = *next_byte;
+    let limit = piece.lock().unwrap().end;
+    if start == limit {
+        return Ok(());
+    }
+    let end = limit - 1;
     headers.insert(
         RANGE,
         HeaderValue::from_str(&format!("bytes={start}-{end}")).expect("numeric range header"),
     );
-    let mut response = client.get(url, headers).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::TimedOut {
+    let sent = || {
+        piece
+            .lock()
+            .unwrap()
+            .sent(started.elapsed().as_millis() as u64)
+    };
+    let mut response = client.get_when_ready(url, headers, sent).map_err(|error| {
+        if client.media || error.kind() == std::io::ErrorKind::TimedOut {
             return MultipartError::Idle;
         }
         MultipartError::Download(
@@ -1289,7 +1516,7 @@ fn download_segment(
         let remaining = expected_length - written;
         let limit = remaining.min(buffer.len() as u64) as usize;
         let count = response.read(&mut buffer[..limit]).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::TimedOut {
+            if client.media || error.kind() == std::io::ErrorKind::TimedOut {
                 return MultipartError::Idle;
             }
             MultipartError::Download(
@@ -1301,6 +1528,9 @@ fn download_segment(
             )
         })?;
         if count == 0 {
+            if client.media {
+                return Err(MultipartError::Idle);
+            }
             return Err(MultipartError::Download(
                 DownloadError::new(
                     DownloadErrorKind::LengthMismatch,
@@ -1309,6 +1539,10 @@ fn download_segment(
                 .for_candidate(candidate_index),
             ));
         }
+        let (count, done) = piece
+            .lock()
+            .unwrap()
+            .claim(count, started.elapsed().as_millis() as u64);
         output.write_all(&buffer[..count]).map_err(|_| {
             MultipartError::Download(
                 DownloadError::new(
@@ -1321,6 +1555,9 @@ fn download_segment(
         written += count as u64;
         *next_byte += count as u64;
         downloaded_bytes.fetch_add(count as u64, Ordering::Relaxed);
+        if done {
+            break;
+        }
     }
     Ok(())
 }
@@ -1424,7 +1661,36 @@ fn temporary_path(destination: &Path) -> PathBuf {
 }
 
 #[cfg(test)]
+pub(crate) fn download_to_path_cancellable<F>(
+    request: &DownloadRequest,
+    cancel: &AtomicBool,
+    pacing: Option<Arc<crate::download_pacing::Track>>,
+    progress: F,
+) -> Result<DownloadResult, DownloadError>
+where
+    F: FnMut(DownloadProgress, Option<&str>) -> bool,
+{
+    download_cache(
+        request,
+        cancel,
+        pacing,
+        TrackFacts::default(),
+        true,
+        progress,
+    )
+}
+
+#[cfg(test)]
+mod cache;
+
+#[cfg(test)]
 mod tests {
+    mod adaptive;
+
+    fn media_redirects() -> reqwest::redirect::Policy {
+        super::media_redirects(TrackFacts::default())
+    }
+
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -1486,6 +1752,64 @@ mod tests {
             url,
             headers: Vec::new(),
         }
+    }
+
+    fn authenticated(url: String) -> DownloadCandidate {
+        let headers = [
+            ("cOoKiE", "SESSDATA=secret"),
+            ("Cookie", "bili_jct=secret"),
+            ("AUTHORIZATION", "Bearer secret"),
+            ("Proxy-Authorization", "Basic secret"),
+            ("Referer", "https://www.bilibili.com/"),
+            ("User-Agent", "fixture-agent"),
+        ]
+        .into_iter()
+        .map(|(name, value)| HttpHeader {
+            name: name.into(),
+            value: value.into(),
+        })
+        .collect();
+        DownloadCandidate { url, headers }
+    }
+
+    #[test]
+    fn credentials_follow_the_actual_variant_without_mutating_the_candidate() {
+        let input = authenticated("https://cdn.bilivideo.com/track".into());
+        let mirror = bilibili_mirror_url(&input.url).unwrap();
+        let headers = candidate_headers(&input).unwrap();
+        let download = request("unused".into(), vec![input.clone()]);
+        let client = Client::new(
+            &download,
+            media_redirects(),
+            &|| false,
+            None,
+            TransferPurpose::Cache(None, Some(TrackFacts::default())),
+        )
+        .unwrap();
+        for url in [
+            mirror.as_str(),
+            "http://cdn.bilivideo.com/track",
+            &input.url,
+        ] {
+            let outgoing = client.build_get(url, headers.clone()).unwrap();
+            let sent = outgoing.headers();
+            if url == input.url {
+                assert_eq!(sent, &headers);
+                assert_eq!(sent.get_all("cookie").iter().count(), 2);
+                assert_eq!(sent["cookie"], "SESSDATA=secret");
+            } else {
+                for name in ["cookie", "authorization", "proxy-authorization"] {
+                    assert!(!sent.contains_key(name));
+                }
+            }
+            assert_eq!(sent["referer"], "https://www.bilibili.com/");
+            assert_eq!(sent["user-agent"], "fixture-agent");
+            assert_eq!(sent["accept-encoding"], "identity");
+        }
+        let basic = client
+            .build_get("http://user:secret@example.test/", HeaderMap::new())
+            .unwrap();
+        assert!(!basic.headers().contains_key("authorization"));
     }
 
     #[test]
@@ -1565,6 +1889,7 @@ mod tests {
         let handle = thread::spawn(move || {
             let active = Arc::new(AtomicUsize::new(0));
             let mut handlers = Vec::new();
+            let mut first = true;
             loop {
                 if !matches!(
                     stopping.try_recv(),
@@ -1577,6 +1902,7 @@ mod tests {
                         stream
                             .set_nonblocking(false)
                             .expect("make range stream blocking");
+                        let discovery = std::mem::take(&mut first);
                         let ranges = Arc::clone(&captured_ranges);
                         let active = Arc::clone(&active);
                         let maximum = Arc::clone(&captured_maximum);
@@ -1595,11 +1921,23 @@ mod tests {
                                 assert!(request.len() <= 16 * 1024);
                             }
                             let request = String::from_utf8(request).unwrap();
+                            assert!(!request.contains("secret"));
+                            assert!(!request.to_ascii_lowercase().contains("cookie:"));
+                            assert!(!request.to_ascii_lowercase().contains("authorization:"));
                             let range = request.lines().find_map(|line| {
                                 let value = line.strip_prefix("range: bytes=")?;
                                 let (start, end) = value.split_once('-')?;
                                 Some((start.parse::<u64>().ok()?, end.parse::<u64>().ok()?))
                             });
+                            if discovery && let Some((start, end)) = range {
+                                assert_eq!((start, end), (0, MULTIPART_SEGMENT_BYTES - 1));
+                                let headers = format!(
+                                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{end}/{file_bytes}\r\nConnection: close\r\n\r\n",
+                                    end + 1
+                                );
+                                stream.write_all(headers.as_bytes()).unwrap();
+                                return;
+                            }
                             if let Some((start, end)) = range {
                                 let stall_response = {
                                     let mut captured = ranges.lock().expect("capture range");
@@ -1718,17 +2056,19 @@ mod tests {
         ]);
         let root = test_dir("headers");
         let destination = root.join("track.m4s");
-        let mut input = candidate(format!("{base}/media"));
-        input.headers.push(HttpHeader {
-            name: "Cookie".to_string(),
-            value: "SESSDATA=secret".to_string(),
-        });
-        download_to_path(&request(destination, vec![input]), |_| true).expect("download succeeds");
+        let input = authenticated(format!("{base}/media"));
+        let result = download_to_path(&request(destination, vec![input]), |_| true)
+            .expect("download succeeds");
         server.join().expect("server joins");
 
         let request_text = &requests.lock().expect("request capture")[0];
-        assert!(request_text.contains("cookie: SESSDATA=secret"));
+        assert!(!request_text.contains("secret"));
+        assert!(!request_text.to_ascii_lowercase().contains("cookie:"));
+        assert!(!request_text.to_ascii_lowercase().contains("authorization:"));
+        assert!(request_text.contains("referer: https://www.bilibili.com/"));
+        assert!(request_text.contains("user-agent: fixture-agent"));
         assert!(request_text.contains("accept-encoding: identity"));
+        assert!(!serde_json::to_string(&result).unwrap().contains("secret"));
         fs::remove_dir_all(root).expect("remove test directory");
     }
 
@@ -1743,7 +2083,7 @@ mod tests {
             let root = test_dir("idle-range");
             let input = request(
                 root.join("track"),
-                vec![candidate(format!("{base}/media?sig=private"))],
+                vec![authenticated(format!("{base}/media?sig=private"))],
             );
             let mut retries = Vec::new();
             let mut previous = 0;
@@ -1751,7 +2091,7 @@ mod tests {
             // still for a moment must not look like a second one.
             let result = download_with_redirects(
                 &input,
-                TransferPurpose::Cache(None),
+                TransferPurpose::Cache(None, Some(TrackFacts::default())),
                 media_redirects(),
                 &|| false,
                 Some(Duration::from_secs(2)),
@@ -1805,7 +2145,7 @@ mod tests {
             let mut notices = 0;
             let result = download_with_redirects(
                 &input,
-                TransferPurpose::Cache(None),
+                TransferPurpose::Cache(None, Some(TrackFacts::default())),
                 media_redirects(),
                 &|| cancel.load(Ordering::Acquire),
                 Some(Duration::from_millis(400)),
@@ -1924,7 +2264,10 @@ mod tests {
                         }
                         None => ("200 OK".to_owned(), 0, total),
                     };
-                    let head = format!("HTTP/1.1 {head}\r\nContent-Length: {}\r\n\r\n", to - from);
+                    let head = format!(
+                        "HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        to - from
+                    );
                     if stream.write_all(head.as_bytes()).is_err() {
                         return;
                     }
@@ -2193,7 +2536,7 @@ mod tests {
         let mut retries = 0;
         let result = download_with_redirects(
             &input,
-            TransferPurpose::Cache(Some(gate.track(8))),
+            TransferPurpose::Cache(Some(gate.track(8)), Some(TrackFacts::default())),
             media_redirects(),
             &|| false,
             Some(Duration::from_millis(500)),
@@ -2504,7 +2847,8 @@ mod tests {
             thread::scope(|scope| {
                 let download = scope
                     .spawn(|| download_to_path_cancellable(&input, &cancel, None, |_, _| true));
-                for _ in 0..if stage == "ranges" { 2 } else { 1 } {
+                // The first request names a range too; both pieces follow it.
+                for _ in 0..if stage == "ranges" { 3 } else { 1 } {
                     ready.recv_timeout(Duration::from_secs(3)).unwrap();
                 }
                 let started = Instant::now();

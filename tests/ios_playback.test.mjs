@@ -7,6 +7,48 @@ import vm from 'node:vm';
 const app=readFileSync(new URL('../static/app.js',import.meta.url),'utf8');
 const volume=app.slice(app.indexOf('function applyMediaVolume('),app.indexOf('function setupAudioPitchShifter('));
 
+test('an iOS Host keeps the prepared local track when original access stops and the lock-screen switch changes', async () => {
+  const read = name => readFileSync(new URL('../static/' + name + '.js', import.meta.url), 'utf8');
+  const row = {hidden: true}, settings = new Map(), switches = [];
+  const toggle = {
+    setAttribute() {},
+    addEventListener(name, action) { assert.equal(name, 'change'); this.change = action; },
+  };
+  const context = vm.createContext({
+    document: {
+      documentElement: {dataset: {nativeHost: 'true', hostPlatform: 'ios'}},
+      getElementById: id => ({'background-playback-settings': row, 'background-playback-toggle': toggle})[id],
+    },
+    localStorage: {getItem: key => settings.get(key), setItem: (key, value) => settings.set(key, value)},
+    BilikaraIosPlatform: {backgroundPlayback(active) { switches.push(active); return {active}; }},
+    t: key => key,
+  });
+  vm.runInContext('window = globalThis', context);
+  vm.runInContext(read('local-video-playback'), context);
+  context.localVideo = context.BilikaraLocalVideoPlayback;
+  vm.runInContext(app.slice(app.indexOf('function audioVariantsForItem('), app.indexOf('function serverAvOffsetMs(')), context);
+  const directory = '/media/artifacts/fixture/ready/';
+  const item = {
+    media_source: {provider: 'local', device_id: 'host', file_id: 'a'.repeat(32)}, cache_status: 'ready',
+    video_media_url: directory + 'video-p1.mp4', selected_audio_variant_id: 'second',
+    audio_variants: ['first', 'second'].map((id, i) => ({id, page: i + 1, audio_url: directory + 'audio-p' + (i + 1) + '.m4a'})),
+  };
+  // A prepared program has no dependency on an open picker or a source.
+  Object.defineProperty(context, 'BilikaraLocalVideoPicker', {get: () => assert.fail('original read')});
+  for (const enabled of [true, false]) {
+    vm.runInContext(read('ios-background-playback'), context);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(row.hidden, false);
+    assert.equal(toggle.checked, enabled);
+    assert.equal(context.selectedVideoUrlForItem(item), directory + 'video-p1.mp4');
+    assert.equal(context.selectedAudioUrlForItem(item), directory + 'audio-p2.m4a');
+    toggle.checked = !enabled;
+    toggle.change();
+  }
+  assert.deepEqual(switches, [true, false, false, true]);
+  assert.equal(settings.get('bilikara.playback.background'), 'on');
+});
+
 test('iOS captures only for a non-unity level, before playback when mounted so; other engines retain native unity-range volume',()=>{
   // Unity volume keeps the native element on every engine (its clock is the
   // audible position). A song mounted at a non-unity iOS level is captured

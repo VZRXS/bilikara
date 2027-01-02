@@ -536,7 +536,12 @@ pub(crate) fn project_remote_state(snapshot: &AppSnapshot) -> RemoteStateV1 {
         },
         current_item: snapshot.current_item.as_ref().map(project_item),
         playlist: snapshot.playlist.iter().map(project_item).collect(),
-        history: snapshot.history.iter().map(project_history).collect(),
+        history: snapshot
+            .history
+            .iter()
+            .filter(|entry| !entry.source().is_local())
+            .map(project_history)
+            .collect(),
         session_users: snapshot.session_users.clone(),
         session_user_entries: snapshot
             .session_user_entries
@@ -570,14 +575,7 @@ pub(crate) fn project_remote_state(snapshot: &AppSnapshot) -> RemoteStateV1 {
 fn project_history(entry: &HistoryEntry) -> RemoteHistoryEntryV1 {
     let (bvid, page) = public_history_identity(&entry.key);
     RemoteHistoryEntryV1 {
-        media_source: entry
-            .key
-            .strip_prefix("youtube:")
-            .filter(|id| bilikara_rust::media_source::valid_youtube_id(id))
-            .map(|id| bilikara_rust::media_source::MediaSource::YouTube {
-                video_id: id.into(),
-            })
-            .unwrap_or_default(),
+        media_source: entry.source(),
         bvid,
         page,
         display_title: bilikara_rust::clean_display_title(
@@ -624,7 +622,62 @@ fn public_cache_failure(item: &PlaylistItem) -> String {
         .map_or_else(String::new, |m| m.as_str().to_owned())
 }
 
+/// V1 omits the default source on the wire. Empty legacy fields cannot
+/// construct a link. Only the queue handles and numbered controls survive.
+pub(crate) fn local_controls(item: &PlaylistItem) -> bilikara_rust::RemotePlaylistItemV1 {
+    use crate::app_state::local_source::track_page;
+    let audio_variants: Vec<_> = item
+        .audio_variants
+        .iter()
+        .filter_map(|v| {
+            let id = v.get("id")?.as_str()?;
+            let page = track_page(id)?;
+            Some(RemoteAudioVariantV1 {
+                id: id.into(),
+                label: String::new(),
+                page,
+            })
+        })
+        .collect();
+    let selected_audio_variant_id = audio_variants
+        .iter()
+        .find(|v| v.id == item.selected_audio_variant_id)
+        .map(|v| v.id.clone())
+        .unwrap_or_default();
+    bilikara_rust::RemotePlaylistItemV1 {
+        media_source: Default::default(),
+        id: item.id.clone(),
+        item_incarnation_id: item.item_incarnation_id.clone(),
+        display_title: item.display_title.clone(),
+        cache_status: cache_status(&item.cache_status),
+        audio_variants,
+        selected_audio_variant_id,
+        bvid: String::new(),
+        page: 1,
+        cover_url: String::new(),
+        owner_mid: 0,
+        owner_name: String::new(),
+        requester_name: String::new(),
+        requester_user_id: None,
+        cache_message: String::new(),
+        cache_progress: 0.0,
+        cache_activity_at: 0.0,
+        cache_download_current_bytes: 0,
+        cache_download_total_bytes: 0,
+        cache_download_tracks: vec![],
+        selected_pages: vec![],
+        selected_durations: vec![],
+        selected_parts: vec![],
+        available_pages: vec![],
+        available_durations: vec![],
+        available_parts: vec![],
+    }
+}
+
 fn project_item(item: &PlaylistItem) -> bilikara_rust::RemotePlaylistItemV1 {
+    if item.media_source.is_local() {
+        return local_controls(item);
+    }
     let (selected_pages, selected_durations, selected_parts) = project_parts(
         &item.selected_pages,
         &item.selected_durations,
@@ -982,6 +1035,9 @@ mod tests {
     fn projection_includes_bounded_public_history_without_raw_urls() {
         let mut snapshot = empty_snapshot();
         snapshot.history = vec![HistoryEntry {
+            local_size: None,
+            media_source: None,
+            artist: String::new(),
             key: "BV1ab411c7mD:p2:a1".to_owned(),
             display_title: "Song P2".to_owned(),
             original_url: "https://private.example/secret".to_owned(),
@@ -1037,6 +1093,10 @@ mod tests {
     #[test]
     fn projection_preserves_public_part_and_audio_variant_metadata() {
         let item = PlaylistItem {
+            local_size: None,
+            artist: String::new(),
+            duration_ms: None,
+            preferred_audio_page: None,
             media_source: Default::default(),
             id: "song-a".to_owned(),
             original_url: "https://www.bilibili.com/video/BV1ab411c7mD".to_owned(),

@@ -219,12 +219,13 @@ fn initialize(app: &tauri::App) -> Result<NativeHost, String> {
     crate::android_compositor::initialize(app);
     crate::android_media::initialize(app);
     crate::android_samples::initialize(app);
+    crate::android_local_video::initialize(app);
     let directory = app
         .path()
         .app_data_dir()
         .map_err(|_| "Android app-private storage directory is unavailable".to_owned())?;
     let resolver = app.asset_resolver();
-    bilikara_runtime::native_host::mobile::start(
+    let host = bilikara_runtime::native_host::mobile::start(
         &directory,
         Arc::new(move |path| {
             resolver.get(path.to_owned()).map(|asset| Asset {
@@ -232,7 +233,9 @@ fn initialize(app: &tauri::App) -> Result<NativeHost, String> {
                 mime: asset.mime_type,
             })
         }),
-    )
+    )?;
+    crate::android_local_video::attach(host.local_videos());
+    Ok(host)
 }
 
 fn exit_android_process() -> ! {

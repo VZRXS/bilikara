@@ -2,14 +2,14 @@
 // Copyright 2026 bilikara contributors (https://github.com/VZRXS/bilikara)
 // Copied, translated or ported code keeps this notice and NOTICE.
 
-//! Turns an older library into v5 while it is being opened, under its lock and
+//! Turns an older library into v5 or v8 while it is being opened, under its lock and
 //! before anybody uses it. Whatever goes wrong, the older checkpoint is in
 //! place again before the Host continues.
 use super::*;
 
 /// Names the copy that belongs to an upgrade in progress. The file is gone
 /// before the first change of the upgraded library.
-pub(super) const JOURNAL: &str = "host-state.upgrade";
+pub(super) use super::super::upgrade_files::JOURNAL;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Reason {
@@ -60,7 +60,7 @@ fn mismatch() -> NativeStorageError {
 }
 
 /// An incomplete or altered file, and not one that cannot be read right now.
-fn damaged(error: &NativeStorageError) -> bool {
+pub(super) fn damaged(error: &NativeStorageError) -> bool {
     error.kind == "native_storage_invalid" || error.details["io_kind"] == "NotFound"
 }
 
@@ -78,7 +78,8 @@ impl NativeHostStorage {
         layouts: &mut stats_parts::Layouts,
     ) -> Loaded {
         let journal = self.directory.join(JOURNAL);
-        let loaded = if fs::symlink_metadata(&journal).is_ok() {
+        let foreign = self.foreign_journal(&journal);
+        let loaded = if !foreign && fs::symlink_metadata(&journal).is_ok() {
             let settled = self.finish_interrupted(loaded, layouts);
             // What a refused start leaves may still help somebody.
             if settled.is_ok() {
@@ -99,10 +100,33 @@ impl NativeHostStorage {
             Some(old)
                 if asked(&old) && old.stats_v2.is_none() && self.upgrade_failure.is_none() =>
             {
+                // The journal and its scratch file have fixed names.
+                if foreign || self.held_pending.contains(&MANIFEST_PENDING) {
+                    self.upgrade_failure = Some(Reason::Other);
+                    return Ok(Some(old));
+                }
                 self.upgrade(old, layouts).map(Some)
             }
             loaded => Ok(loaded),
         }
+    }
+
+    /// A registered original under the journal's name is no journal. Its
+    /// content comes first: a file system can give a new journal the number
+    /// of a deleted video, and recovery from an interrupted upgrade must
+    /// still work. If the private table cannot tell either, a real one is at
+    /// most a marker long.
+    fn foreign_journal(&self, journal: &Path) -> bool {
+        if read_marker(journal).is_ok_and(|name| name.starts_with("pre-stats-")) {
+            return false;
+        }
+        let foreign = originals::original_at(&self.directory, journal).unwrap_or_else(|| {
+            !fs::symlink_metadata(journal).is_ok_and(|m| m.len() <= MARKER_LIMIT)
+        });
+        if foreign {
+            self.integrity.cleanup_deferred.set(true);
+        }
+        foreign
     }
 
     fn upgrade(
@@ -118,13 +142,14 @@ impl NativeHostStorage {
             }
         };
         let next = crate::app_state::upgraded(&older.checkpoint.state);
+        let target = self.version_for(STATS_VERSION);
         self.stats_format = true;
         // Collects no records. The older checkpoint may still need them.
         if let Err(error) = self.write(next.clone()) {
             self.abandon(&error, Some(&copy));
             return Ok(old);
         }
-        let error = match self.read_back(&next).and_then(|read| {
+        let error = match self.read_back(&next, target).and_then(|read| {
             self.forget_journal()?;
             Ok(read)
         }) {
@@ -144,6 +169,9 @@ impl NativeHostStorage {
 
     fn prepare(&self) -> Result<(Older, Backup), NativeStorageError> {
         let (checkpoint, bytes) = Self::read_checkpoint(&self.directory)?.ok_or_else(mismatch)?;
+        if self.stored_version != Some(checkpoint.schema_version) {
+            return Err(mismatch());
+        }
         let copy = self.backup_before_upgrade(&checkpoint, &bytes)?;
         let journal = (|| {
             #[cfg(test)]
@@ -170,7 +198,11 @@ impl NativeHostStorage {
         Ok((older, copy))
     }
 
-    fn read_back(&self, next: &AppStateSeed) -> Result<stats_parts::Layouts, NativeStorageError> {
+    fn read_back(
+        &self,
+        next: &AppStateSeed,
+        target: u32,
+    ) -> Result<stats_parts::Layouts, NativeStorageError> {
         #[cfg(test)]
         {
             self.crash_point("read_back")?;
@@ -188,7 +220,7 @@ impl NativeHostStorage {
         };
         let mut layouts = stats_parts::Layouts::default();
         match Self::read_with_layouts(&self.directory, &mut layouts)? {
-            Some((c, _)) if c.schema_version == STATS_VERSION && c.state == *next => Ok(layouts),
+            Some((c, _)) if c.schema_version == target && c.state == *next => Ok(layouts),
             _ => Err(mismatch()),
         }
     }
@@ -303,7 +335,7 @@ impl NativeHostStorage {
         let Some(older) = self.unfinished_copy() else {
             return Err(error);
         };
-        if self.older_program_saved(&older.bytes) {
+        if self.older_program_saved(&older) {
             return Err(error);
         }
         self.put_back(&older)?;
@@ -314,11 +346,24 @@ impl NativeHostStorage {
 
     /// An older program knows neither the journal nor the copy. What it saved
     /// is newer than the copy, even if it is damaged now.
-    fn older_program_saved(&self, copied: &[u8]) -> bool {
+    fn older_program_saved(&self, older: &Older) -> bool {
+        // Only the exact source or the target of this upgrade may be
+        // restored. In particular, v6/v7 are newer than v5 numerically but
+        // still pre-statistics. A journal for v5 cannot undo a local library.
+        let target = if has_local_records(older.checkpoint.schema_version) {
+            STATS_VERSION + LOCAL_OFFSET
+        } else {
+            STATS_VERSION
+        };
+        // A malformed song or record map must not hide a readable version.
+        #[derive(Deserialize)]
+        struct Header {
+            schema_version: u32,
+        }
         Self::read_backup(&self.directory.join(CHECKPOINT_FILE)).is_ok_and(|bytes| {
-            bytes != copied
-                && serde_json::from_slice::<Checkpoint>(&bytes)
-                    .is_ok_and(|c| c.schema_version < STATS_VERSION)
+            bytes != older.bytes
+                && serde_json::from_slice::<Header>(&bytes)
+                    .is_ok_and(|c| c.schema_version != target)
         })
     }
 
@@ -327,6 +372,7 @@ impl NativeHostStorage {
     /// stay, so the next start can do all of it again.
     fn put_back(&mut self, older: &Older) -> Result<(), NativeStorageError> {
         self.older_format();
+        self.stored_version = Some(older.checkpoint.schema_version);
         let result = (|| {
             let from = older.copy.join("host-records");
             let records = self.record_directory()?;
@@ -360,7 +406,7 @@ impl NativeHostStorage {
     }
 
     fn publish_manifest(&self, bytes: &[u8]) -> Result<(), NativeStorageError> {
-        let pending = self.directory.join("host-state.pending");
+        let pending = self.pending_file(&self.directory, MANIFEST_PENDING)?;
         check_regular_or_missing(&pending)?;
         let write = || -> io::Result<()> {
             let mut file = private_options()

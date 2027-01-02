@@ -41,6 +41,14 @@ pub(crate) mod load_cache;
     all(test, target_os = "linux")
 ))]
 pub(crate) mod local_pcm;
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "windows"
+))]
+pub mod local_video;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use local_pcm::LocalPcm;
 mod pcm;

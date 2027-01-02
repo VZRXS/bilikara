@@ -10,7 +10,7 @@ fn main() {
     let args: Vec<_> = env::args().skip(1).collect();
     if args.iter().any(|v| v == "--help=#all") {
         println!(
-            "--no-netrc --input-file --load-cookies --max-connection-per-server --human-readable --file-allocation --check-certificate --allow-overwrite --enable-rpc"
+            "--no-netrc --input-file --max-connection-per-server --human-readable --file-allocation --check-certificate --allow-overwrite --enable-rpc"
         );
         return;
     }
@@ -63,8 +63,9 @@ fn main() {
     assert!(input.contains("header=Referer: https://www.bilibili.com"));
     assert!(input.contains("header=User-Agent:"));
     assert!(!input.contains("SESSDATA"));
-    let cookies = fs::read_to_string(value("--load-cookies")).unwrap();
-    assert!(cookies.contains("api.bilibili.com\tFALSE\t/\tFALSE\t0\tSESSDATA\tsynthetic"));
+    // The login stays with the API. No media request may carry it in any form.
+    assert!(!input.to_ascii_lowercase().contains("cookie"));
+    assert!(!args.iter().any(|v| v.to_ascii_lowercase().contains("cookie")));
     let output = input.lines().find_map(|s| s.strip_prefix(" out=")).unwrap();
     let root = PathBuf::from(env::var_os("BILIKARA_ARIA2_FIXTURE_ROOT").unwrap());
     let media = PathBuf::from(env::var_os("BILIKARA_ARIA2_MEDIA").unwrap());

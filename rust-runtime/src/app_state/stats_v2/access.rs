@@ -134,6 +134,7 @@ impl AppState {
                         .take(LIMIT)
                         .flat_map(|s| s.items.iter().rev()),
                 )
+                .filter(|s| s.source().is_bilibili())
                 .take(LIMIT)
                 .map(|s| {
                     (
@@ -145,23 +146,29 @@ impl AppState {
                 });
             // History is newest first. Both the native and legacy identity
             // keys have a page suffix. Never search arbitrary links or text.
-            let history = d.history.iter().take(LIMIT).filter_map(|h| {
-                let (id, suffix) = h.key.split_once(":p").or_else(|| h.key.split_once("_p"))?;
-                let page = suffix.split(':').next()?.parse().ok()?;
-                if !song(id, page) {
-                    return None;
-                }
-                Some((
-                    id,
-                    label(&h.title, &h.display_title),
-                    h.owner_name.as_str(),
-                    "",
-                ))
-            });
+            let history = d
+                .history
+                .iter()
+                .filter(|h| h.source().is_bilibili())
+                .take(LIMIT)
+                .filter_map(|h| {
+                    let (id, suffix) = h.key.split_once(":p").or_else(|| h.key.split_once("_p"))?;
+                    let page = suffix.split(':').next()?.parse().ok()?;
+                    if !song(id, page) {
+                        return None;
+                    }
+                    Some((
+                        id,
+                        label(&h.title, &h.display_title),
+                        h.owner_name.as_str(),
+                        "",
+                    ))
+                });
             let cached = d
                 .current_item
                 .iter()
                 .chain(&d.playlist)
+                .filter(|s| s.media_source.is_bilibili())
                 .take(LIMIT)
                 .map(|s| {
                     (
@@ -223,6 +230,13 @@ impl AppState {
     }
 
     pub(crate) fn stats_capability(&self, host: bool) -> Result<Value, ApiError> {
+        self.stats_capability_for(self.record_scope(host))
+    }
+    pub(in crate::app_state) fn stats_capability_for(
+        &self,
+        scope: native_session::RecordScope,
+    ) -> Result<Value, ApiError> {
+        let host = scope == native_session::RecordScope::Host;
         let c = self.stats_context(if host { Viewer::Host } else { Viewer::Lan })?;
         let access = c.access;
         let account = access
@@ -232,7 +246,7 @@ impl AppState {
         let revisions = &self.native_session.stats_revisions;
         let mut value = json!({"session":true,"account":account,
             "access_revision":access.revision.to_string(),
-            "session_revision":revisions.session(epoch,c.session)});
+            "session_revision":revisions.session(epoch,c.session,scope.includes_local())});
         if account {
             value["account_revision"] = json!(revisions.account(epoch, c.generation, host));
         }

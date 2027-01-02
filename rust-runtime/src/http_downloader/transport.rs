@@ -9,14 +9,33 @@ use super::*;
 use std::future::Future;
 use std::io;
 
+/// The end of a file never waits for a name lookup that no request needs any more.
+struct Background(Option<tokio::runtime::Runtime>);
+impl std::ops::Deref for Background {
+    type Target = tokio::runtime::Runtime;
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().expect("kept until the drop")
+    }
+}
+impl Drop for Background {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Client<'a> {
     #[cfg(feature = "native-host")]
     cache_transfer: bool,
+    pub(super) media: bool,
+    pub(super) facts: TrackFacts,
     pacing: Option<Arc<crate::download_pacing::Track>>,
     http: reqwest::Client,
-    runtime: Arc<tokio::runtime::Runtime>,
+    runtime: Arc<Background>,
     cancel: &'a CancelCheck<'a>,
+    poll: Duration,
     stopped: Option<Arc<AtomicBool>>,
     /// Goes on with a piece whose connection broke.
     pub(super) patient: bool,
@@ -45,14 +64,32 @@ impl<'a> Client<'a> {
                     "failed to initialize HTTP runtime",
                 )
             })?;
+        let media = matches!(_purpose, TransferPurpose::Cache(_, Some(_)));
         let http = {
             let _entered = runtime.enter();
+            let redirects = if request.candidates.iter().any(|candidate| {
+                crate::http_client::has_credentials(
+                    &candidate.url,
+                    candidate.headers.iter().map(|h| h.name.as_str()),
+                )
+            }) {
+                crate::http_client::credential_redirects(redirects)
+            } else {
+                redirects
+            };
             let mut builder = crate::http_client::async_builder()
                 .redirect(redirects)
                 .connect_timeout(Duration::from_millis(request.connect_timeout_ms));
+            if media {
+                builder = builder.http1_only();
+            }
+            #[cfg(test)]
+            if let Some(address) = super::cache::PROXY.get() {
+                builder = builder.proxy(reqwest::Proxy::http(format!("http://{address}")).unwrap());
+            }
             // reqwest's wall timer also runs while the body is deliberately
             // not polled. Paced cache reads use wait()'s active and idle clocks.
-            if idle_timeout.is_none() || !matches!(_purpose, TransferPurpose::Cache(Some(_))) {
+            if idle_timeout.is_none() || !matches!(_purpose, TransferPurpose::Cache(Some(_), _)) {
                 builder = builder.timeout(Duration::from_millis(request.request_timeout_ms));
             }
             builder.build().map_err(|_| {
@@ -64,20 +101,38 @@ impl<'a> Client<'a> {
         };
         Ok(Self {
             #[cfg(feature = "native-host")]
-            cache_transfer: matches!(_purpose, TransferPurpose::Cache(_)),
+            cache_transfer: matches!(_purpose, TransferPurpose::Cache(..)),
+            media,
+            facts: if let TransferPurpose::Cache(_, Some(f)) = &_purpose {
+                f.clone()
+            } else {
+                TrackFacts::default()
+            },
             patient: matches!(_purpose, TransferPurpose::Other { patient: true, .. }),
             pacing: match _purpose {
-                TransferPurpose::Cache(track) => track,
+                TransferPurpose::Cache(track, _) => track,
                 _ => None,
             },
             http,
-            runtime: Arc::new(runtime),
+            runtime: Arc::new(Background(Some(runtime))),
             cancel,
+            poll: Duration::from_millis(50),
             stopped: None,
             idle_timeout,
             deadline: idle_timeout
                 .map(|_| Instant::now() + Duration::from_millis(request.request_timeout_ms)),
         })
+    }
+
+    pub(super) fn limited(&self) -> bool {
+        self.pacing.as_ref().is_some_and(|p| p.limited())
+    }
+    pub(super) fn interruptible(&self, cancel: &'a CancelCheck<'a>, ms: u64) -> Self {
+        Self {
+            cancel,
+            poll: Duration::from_millis(ms),
+            ..self.clone()
+        }
     }
 
     pub(super) fn with_stop(&self, stopped: Arc<AtomicBool>) -> Self {
@@ -142,7 +197,7 @@ impl<'a> Client<'a> {
                         "download idle timeout",
                     ));
                 }
-                match tokio::time::timeout(Duration::from_millis(50), &mut future).await {
+                match tokio::time::timeout(self.poll, &mut future).await {
                     Ok(result) => return result.map_err(io::Error::other),
                     Err(_) => continue,
                 }
@@ -163,17 +218,69 @@ impl<'a> Client<'a> {
         }
     }
 
+    pub(super) fn build_get(
+        &self,
+        url: &str,
+        headers: HeaderMap,
+    ) -> Result<reqwest::Request, reqwest::Error> {
+        // Check the actual variant, including any Basic auth derived from its URL.
+        // reqwest 0.13.4 also strips these on scheme changes after a redirect.
+        let mut request = self.http.get(url).headers(headers).build()?;
+        if request.url().scheme() != "https" {
+            crate::http_client::remove_credentials(request.headers_mut());
+        }
+        Ok(request)
+    }
+
     pub(super) fn get(&self, url: &str, headers: HeaderMap) -> io::Result<Response<'a>> {
+        self.get_when_ready(url, headers, || {})
+    }
+    pub(super) fn get_when_ready(
+        &self,
+        url: &str,
+        headers: HeaderMap,
+        sent: impl FnOnce(),
+    ) -> io::Result<Response<'a>> {
         let slot = self
             .pacing
             .as_ref()
             .map(|t| t.request(false, || self.admit()))
             .transpose()?;
+        let mut request = self.build_get(url, headers).map_err(io::Error::other)?;
+        if self.media {
+            request.headers_mut().remove(reqwest::header::COOKIE);
+        }
+        let parsed = request.url().clone();
+        if self.media && self.facts.denied(&parsed).is_some() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let last_data = Instant::now();
-        let response = self.wait(last_data, || self.http.get(url).headers(headers).send())?;
+        let response = self.wait(last_data, || async move {
+            sent();
+            self.http.execute(request).await
+        })?;
+        let code = response.status().as_u16();
+        if self.media && cache_download::refused(code) {
+            for host in [parsed.host_str(), response.url().host_str()]
+                .into_iter()
+                .flatten()
+            {
+                self.facts
+                    .0
+                    .lock()
+                    .unwrap()
+                    .refused
+                    .insert(host.into(), code);
+                SPEEDS
+                    .lock()
+                    .unwrap()
+                    .insert(host.into(), (Instant::now() + REMEMBER, 0));
+            }
+        }
         Ok(Response {
             client: self.clone(),
             _slot: slot,
+            total: None,
             response,
             buffer: Vec::new(),
             offset: 0,
@@ -183,6 +290,7 @@ impl<'a> Client<'a> {
 }
 
 pub(super) struct Response<'a> {
+    pub(super) total: Option<u64>,
     _slot: Option<crate::download_pacing::Slot>,
     client: Client<'a>,
     response: reqwest::Response,
@@ -199,7 +307,7 @@ impl Response<'_> {
         self.response.headers()
     }
     pub(super) fn content_length(&self) -> Option<u64> {
-        self.response.content_length()
+        self.total.or_else(|| self.response.content_length())
     }
 }
 
@@ -251,4 +359,40 @@ impl Read for Response<'_> {
         self.offset += count;
         Ok(count)
     }
+}
+
+#[cfg(test)]
+impl Client<'_> {
+    pub(super) fn local_proxy(&mut self, address: std::net::SocketAddr) {
+        self.http = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::http(format!("http://{address}")).unwrap())
+            .http1_only()
+            .build()
+            .unwrap();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_end_does_not_wait_for_a_lookup_that_hangs() {
+    let (release, hangs) = std::sync::mpsc::channel::<()>();
+    let (ended, end) = std::sync::mpsc::channel();
+    let (started, start) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .build()
+            .unwrap();
+        let runtime = Background(Some(runtime));
+        runtime.spawn_blocking(move || {
+            started.send(()).unwrap();
+            let _ = hangs.recv();
+        });
+        start.recv().unwrap();
+        drop(runtime);
+        ended.send(()).unwrap();
+    });
+    end.recv_timeout(Duration::from_secs(5))
+        .expect("dropped at once");
+    drop(release);
 }

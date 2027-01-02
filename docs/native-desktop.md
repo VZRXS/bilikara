@@ -298,6 +298,12 @@ source, and run the backend from its directory (`_internal/` on Windows, the emb
 For a shell launch set `BILIKARA_NATIVE_DATA_DIR` and `BILIKARA_DESKTOP_RUST_IMPORT_FROM`. Import
 causes no login, catalog upload or refresh.
 
+### Local videos
+
+[Local videos](local-videos.md) describes their grants, index, preparation and protection. Their private
+records stay beside the checkpoint and never move to another machine: a desktop import keeps those of this
+machine in the new data and in the complete backup, and leaves out those of the source.
+
 ### Checkpoint format
 
 `host-state.json` is a manifest of at most 32 MiB that is replaced atomically. History, played
@@ -406,7 +412,14 @@ changes only when the user selects the audio.
 **Downloaders.** Rust Native may download as a guest, DownKyi needs a login. A saved `bbdown` source
 stays visible as unavailable until the user chooses another one; `bbdown` and `yt-dlp` answer 501. A
 saved DownKyi selection prepares its tool before cache scheduling; a merely probed aria2c installs
-nothing.
+nothing. Login cookies stay with the Bilibili API. Native media requests, samples and aria2 omit them.
+Native Bilibili cache downloads use bounded HTTP/1.1 ranges. An eligible CDN can precede the mirror
+at 1.5 times its sampled speed. The comparison ends 1.5 seconds after the first answer, or after six
+seconds without any. Samples and refusals are remembered by host in memory for 30 minutes, silence for two.
+A refusal blocks the host until the next URL resolution. During the 30 minutes it cannot be sampled
+or promoted. Spare workers can take unclaimed tails of slow ranges, even a single silent byte.
+The first byte gets five seconds, later gaps get 2.5 seconds, with three handoffs per original range.
+Receiver pacing suspends sampling and splitting. Every request still passes the pacing gate.
 
 **Source refresh.** Only a complete manual refresh starts the 60-second cooldown; after a partial
 one the next refresh tries the failed UIDs first and still covers everything. Refresh and import
@@ -447,10 +460,10 @@ data keeps played archives and resets all pool preferences.
 
 ### Schemas, upgrades and rollback
 
-**Release requirement.** Ship the rollback safeguards below with the
-account statistics storage changes in every release, including builds that
-cannot upgrade to schema 5. Ordinary schema 1 and 2 upgrades and the first schema 3
-to 4 migration already use this backup path.
+**Release requirement.** Ship the rollback safeguards below in every build,
+including those that cannot initiate a statistics upgrade to schema 5 or 8.
+Ordinary schema 1 and 2 upgrades and the first schema 3 to 4 migration retain
+the earlier manifest and its referenced pieces.
 
 Ordinary native Hosts write schema 3, or schema 4 when v1
 [account sync](user-sync.md) records are present. An older application refuses a
@@ -503,22 +516,70 @@ Later edits stay in your separate backup. A fresh v3
 installation has no earlier manifest. Migration preserves loaded preferences
 and cannot recover preferences discarded by an earlier build.
 
-### Schema 5: account statistics
+### Schemas 6–8 and permanent local-video backups
+
+Request the storage switch only when the first folder is added or the first
+single video is requested. Choosing a video alone does not request it.
+Opening, inspecting, importing or saving a library alone keeps the existing
+queue format. Schema 3 becomes 6, 4 becomes 7 and 5 becomes 8. Each retains its
+original records and adds separate `current_item` and `playlist` records,
+even when empty. The corresponding inline fields must be `null` and `[]`.
+This lets the previous Host read the envelope, report an unsupported version
+and leave the files alone. Removing the last local item keeps this format.
+Adding v1 account data to schema 6 uses schema 7. A statistics upgrade of
+schema 6 or 7 uses 8.
+
+After saving the queue, call `NativeHostStorage::enable_local_videos` under
+the AppState mutation lock before registering a source. A fresh library
+or a schema 1 or 2 library first gets an ordinary checkpoint. The switch
+checks the live records, copies the exact manifest and referenced pieces into
+`upgrade-backups/pre-local-vN-…/`, syncs the copy and verifies its contents.
+It then writes the two queue records, checks the pending manifest, atomically
+replaces `host-state.json` and compares every record read back from disk.
+The switch leaves earlier pieces intact. Later saves collect unreferenced
+pieces while protecting every rollback manifest. A repeat call verifies
+the active library and returns its schema without making another backup.
+
+Only `UnchangedRetryable` allows retry on the same writer. This includes a
+temporary sharing or permission error reading the manifest. Confirmed damage
+before the switch returns `UnchangedBlocked`. An error after replacement
+returns `CommittedUnverified` with the new schema. Both block writes until
+reopen. Preserve the files and let startup validate the library. A power
+loss leaves the old or new manifest authoritative. A successful normal
+open can remove an interrupted `.staging` copy with a matching owner marker.
+If a schema 6–8 library has no verified published permanent copy, the Host
+checks any remaining stage with a final marker. It finishes the rename and
+syncs the parent only after verifying the original manifest and every record.
+If validation or rename fails, startup continues with the stage preserved
+and diagnostics report the missing verified backup.
+After matching the outcome, use `source.is_space_failure()` to distinguish
+confirmed disk or quota exhaustion from an unavailable capacity estimate.
+
+The permanent inventory uses its own `local-upgrade-1` owner markers. These
+copies never expire or enter statistics rotation or automatic recovery.
+They can retain singers and history deleted later. Explicit diagnostics
+verify the contents outside the AppState lock. For an enabled library,
+`checkpoint_storage.local_video_backup_verified` is true only when at least
+one owned copy exists and all recognized copies verify. A false result
+calls for checking the backups before relying on them. This check publishes
+only a boolean and never changes files.
+
+### Schemas 5 and 8 for account statistics
 
 Schema 5 adds a ninth record, `stats_v2`
 (private format 1), and always includes `user_sync`, even when empty. The
-file alone decides the format. The Host, the read-only inspection and the import
-tool read schema 5, refuse the same damage and size, and keep it schema 5 on
-every save. Schemas 3 and 4 keep their exact bytes. A Host asks for an
+file alone decides the format. Schema 8 has the same statistics records
+with the two additional queue records. The Host, read-only inspection and
+import tool enforce the same size and integrity checks. Both formats retain
+their statistics on every save. A Host asks for a statistics
 upgrade only for the saved login and a service that declared the statistics
 (`native_host/user_sync/service.rs`, [rules](user-sync.md#升级到新统计)). The
-list holds the official service only. Being on it is not enough: while the
-service declares nothing, no start upgrades. Tests can upgrade only
-a library in a UUID-named temporary fixture. Reading schema 5 does not admit any
-statistics service.
+list holds the official service only. While the service declares nothing,
+no start upgrades. Tests can upgrade only a library in a UUID-named
+temporary fixture. Reading schema 5 or 8 does not admit any statistics service.
 
-An upgrade runs while the Host opens its library, under the directory lock and
-before anything uses the records (`upgrade/at_start.rs`):
+The Host upgrades statistics while opening the library, under the directory
+lock and before anything uses the records (`upgrade/at_start.rs`).
 
 1. Make and verify the copy described below.
 2. Name that copy in `host-state.upgrade`.
@@ -537,35 +598,42 @@ After a power loss `host-state.upgrade` tells the next start that there was a
 library, also a start that would not upgrade by itself:
 
 - A complete checkpoint stays, in either format, and the file is removed. This
-  includes a schema 5 checkpoint that differs from the copy: somebody may have
+  includes a schema 5 or 8 checkpoint that differs from the copy. Somebody may have
   used it, and the file may have come back from another backup. After a power
   loss directly after step 3 the start checks only that the new checkpoint is
   complete. It does not compare its contents with the copy, which stays for its
   30 days.
-- If `host-state.json` or one of its records is missing or damaged, the older
-  checkpoint comes back from the copy. The copy must pass its full check and
-  must not have started its 30 days, which begin with the first complete start
-  after it was made. If the file itself is damaged, the last such copy counts.
+- If `host-state.json` or one of its records is missing or damaged, recovery
+  can use only a fully verified `pre-stats-vN-…` copy whose 30 days have
+  yet to start. A `pre-stats-` journal entry requires that exact copy.
+  Without that prefix, the Host checks the untimed statistics copy with
+  the highest sequence. It refuses recovery if that copy fails verification.
+  If a damaged manifest still has a readable version, recovery requires the
+  exact original manifest or the target schema of this statistics upgrade.
 - Otherwise the Host does not start and changes nothing, `host-state.pending`
   included. This applies without a usable copy, and when an older program saved
   a checkpoint that is damaged now. The Host never begins an empty library
   beside this file.
 
 The desktop launcher, the choice between `data` and `native`, and the import
-tool also treat a directory with this file as a native library. The import tool
-and the inspection neither finish nor undo an upgrade.
+tool treat a journal or a missing manifest beside recognizable upgrade files
+as evidence of a native library. Even a remaining owner marker or staging
+name can prevent fallback to an older preview. Without a journal, a missing
+manifest beside this evidence stops startup and preserves the files.
+Import and inspection leave recovery to the Host.
 
 A start attempts one upgrade at most after a failure, and the next start tries
 again. The Host reports a failure once per start in `startup_warning`, with one
 of four sentences that `static/login-messages.js` words in the language of the
-page. Diagnostics contain only `upgrade_failure`: `storage_full`,
-`permission_denied`, `busy` or `other`.
+page. Diagnostics classify the statistics upgrade failure as `storage_full`,
+`permission_denied`, `busy` or `other` in `upgrade_failure`.
 
-Before an upgrade the writer owns the directory lock, validates the source,
-checks the free space and stages a copy in `upgrade-backups/` inside the data
-directory. It writes nothing above the data directory, which a phone does not
-allow. A copy holds `host-state.json` and the pieces it names in
-`host-records/`, and nothing else: no login, preferences, media or WebView data.
+Before a statistics upgrade the writer owns the directory lock, validates the
+source, checks free space and stages a `pre-stats-vN-…` copy in
+`upgrade-backups/` inside the data directory. The writer stays inside the
+app's data directory on every platform. A copy holds `host-state.json` and
+the pieces it names in `host-records/`. It excludes separate login files,
+preference sidecars, media and WebView data.
 There is no further schema 4 backup beside the checkpoint. The writer verifies
 the copy in full before the upgrade continues. A retry with identical manifest
 bytes reuses the verified copy and updates its order. A different manifest gets
@@ -575,14 +643,14 @@ replacement under a separate name if needed. Insufficient space reports the
 required bytes and leaves the old format usable. So does anything else that
 occupies the name `upgrade-backups`.
 
-The `.owner` marker next to a copy records its use sequence, a fingerprint of
+The `.owner` marker next to a statistics copy records its use sequence, a fingerprint of
 relative paths, file sizes and modification times, and since when the upgraded
 checkpoint has been in use. A missing marker leaves the copy unclaimed. An
 unreadable, oversized (over 320 bytes) or malformed marker also reports
 `unreadable_rollback_owner`. Publication uses a fresh temporary name when the
 usual one is occupied. Cold opens defer cleanup of busy `host-state.pending` or
 `host-records/record.pending` files. Saves still require a writable destination.
-Ordinary cold schema 5 opens check that marker, the manifest digest and file
+Ordinary cold schema 5 and 8 opens check that marker, the manifest digest and file
 metadata only. An old Host running in a copy may download media into a new root
 `cache/`. Its presence excludes that copy without scanning the cache. Metadata
 can miss an edit within one filesystem clock tick. Reuse always requires a full
@@ -591,16 +659,17 @@ owner record as changed. Later opens preserve the directory without rescanning
 its contents. A transient read error alone never marks a copy as changed
 permanently.
 
-**A copy ends 30 days after the upgraded library was first opened.** The next
-start after that removes it, and `upgrade-backups/` with the last one. A singer
-who is deleted after the upgrade is therefore still named in the copy for up to
-30 days, or until the next start after that. The age does not depend on the file
-times, so a moved or imported library loses its copy as well. A copy that an
-unsuccessful upgrade left has the same end. A later attempt that reuses it
-starts the 30 days again.
+**Only statistics copies expire after 30 days.** The clock starts on the
+first complete open after the upgrade. The next start after expiry removes
+eligible statistics copies and removes `upgrade-backups/` only if empty.
+Permanent `pre-local-vN-…` copies stay, including their original singer records.
+A deleted singer can remain in a statistics copy until cleanup. The age
+is independent of file times, so moving or importing the library preserves
+the expiry date. A copy left by an unsuccessful upgrade expires the same
+way. A later attempt that reuses it starts the 30 days again.
 
-A successful cold schema 5 open also retires copies beyond the two most recent.
-It verifies the full contents of the two most recently used good copies before
+A successful cold schema 5 or 8 open also retires statistics copies beyond
+the two most recently used. It verifies both good copies in full before
 retiring any others, oldest first, and each retirement candidate immediately
 before renaming it to the owned staging path for deletion. Interrupted upgrades
 can temporarily leave more copies. Copies that somebody edited or ran an older Host
@@ -611,7 +680,7 @@ owner marker, reports `rollback_cleanup_deferred` and retries at the next open.
 An unfinished copy is never eligible for reuse or rotation. A new upgrade uses a
 separate name and subsequent retries can reuse the verified copy.
 
-For each v5 account record concatenate its ordered pieces into a JSON object
+For each schema 5 or 8 account record concatenate its ordered pieces into a JSON object
 with `accounts` and `state`. The latter is the ordinary record with an empty
 account map. Each UID in `accounts` has an ordered array of independent
 segments. The last segment holds the remaining account metadata and leaves
@@ -662,17 +731,35 @@ corruption as an empty library.
 A copied directory and an ordinary cold start both disable account sharing
 and clear the owner of an unfinished play before login.
 
-### Rolling back schema 5
+### Rolling back a statistics or local-video upgrade
 
-Older Hosts reject schema 5 and leave it alone. To go back, stop the Host and
-copy the entire upgraded data directory to a safe place first. Then copy the
-pieces from `host-records/` of the newest directory in `upgrade-backups/` into
-the `host-records/` of the data directory, and after that its `host-state.json`
-over the current one. Pieces have the digest of their content as their name, so
-none of them replaces a different one. Do not run a Host inside the copy.
-Without a copy, after 30 days, there is no way back to schema 4. Changes after
-the upgrade stay in the directory that was set aside, and the two histories are
-never merged automatically.
+Stop the Host and preserve the entire current data directory separately.
+Choose a completed copy in `upgrade-backups/` by **prefix, source schema and
+contents**. Directory timestamps cannot identify the upgrade you intend to undo.
+
+| Intended rollback | Copy to verify | Result |
+| --- | --- | --- |
+| Before local-video activation | `pre-local-v3-…`, `pre-local-v4-…` or `pre-local-v5-…` | Original inline queue. A v5 copy still contains scoped statistics. |
+| Before statistics activation | `pre-stats-vN-…` with N in 1–4, 6 or 7 | Original statistics state. A v6 or v7 copy still needs a Host that reads split queues. |
+
+1. Check that the target Host supports the copy's schema. For example, if
+   statistics came first, undoing both changes requires the earlier
+   `pre-stats-` copy. If local video came first, use the `pre-local-` copy.
+   Once the relevant statistics copy expires, another backup of that
+   earlier state is required.
+2. Verify the matching `.owner`, the manifest SHA-256 in the directory name
+   and the content hash of each referenced piece against its filename.
+   Leave partial, unverified and unowned entries alone. Never run a Host
+   inside the backup.
+3. Work in a separate, empty data directory. Copy the referenced
+   `host-records/` pieces first and `host-state.json` last. Inspect the
+   restored library with a compatible Host before switching to it.
+   Keep the original data directory, which contains later edits and
+   separate sidecar files. The two histories are never merged automatically.
+
+These manual steps apply to desktop installations. Mobile app data usually
+cannot be accessed directly. Uninstalling can remove both the library and
+its permanent backup.
 
 ## Requests and queue
 

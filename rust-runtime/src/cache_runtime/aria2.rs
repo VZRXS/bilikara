@@ -82,7 +82,6 @@ impl Executable {
         if [
             "--no-netrc",
             "--input-file",
-            "--load-cookies",
             "--max-connection-per-server",
             "--human-readable",
             "--file-allocation",
@@ -127,7 +126,6 @@ fn connection_limit(value: Option<&str>) -> u8 {
 
 fn command(path: &Path) -> Command {
     let mut command = Command::new(path);
-    // Only the admitted attempt's private cookie jar supplies credentials.
     for key in [
         "BILIKARA_BILIBILI_COOKIE",
         "BILIBILI_COOKIE",
@@ -199,25 +197,12 @@ fn field(value: &str) -> Result<(), CacheRuntimeError> {
         Ok(())
     }
 }
-fn trusted_cookie_host(host: &str) -> bool {
-    [
-        "bilibili.com",
-        "bilivideo.com",
-        "bilivideo.cn",
-        "biliapi.net",
-    ]
-    .iter()
-    .any(|suffix| host == *suffix || host.ends_with(&format!(".{suffix}")))
-}
-
 struct Inputs {
     input: PathBuf,
-    cookies: PathBuf,
 }
 impl Drop for Inputs {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.input);
-        let _ = fs::remove_file(&self.cookies);
     }
 }
 fn private_write(path: &Path, data: &[u8]) -> Result<(), CacheRuntimeError> {
@@ -242,10 +227,8 @@ fn inputs(
     let directory = path.parent().ok_or_else(invalid)?;
     let files = Inputs {
         input: directory.join("aria2.input"),
-        cookies: directory.join("aria2.cookies"),
     };
     let mut urls = Vec::new();
-    let mut hosts = HashSet::new();
     for candidate in &request.candidates {
         field(&candidate.url)?;
         let url = url::Url::parse(&candidate.url).map_err(|_| invalid())?;
@@ -258,36 +241,10 @@ fn inputs(
         {
             return Err(invalid());
         }
-        let host = url.host_str().unwrap();
-        if trusted_cookie_host(host) {
-            hosts.insert(host.to_owned());
-        }
         urls.push(candidate.url.as_str());
     }
     if urls.is_empty() || urls.len() > 32 {
         return Err(invalid());
-    }
-    field(&job.cookie)?;
-    // A scoped cookie jar, not a generic Cookie header: aria2 must not forward
-    // credentials to unrelated hosts on redirects. No user cookie files loaded.
-    let mut cookies = String::from("# Netscape HTTP Cookie File\n");
-    for piece in job
-        .cookie
-        .split(';')
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-    {
-        let (name, value) = piece.split_once('=').ok_or_else(invalid)?;
-        if name.is_empty()
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
-        {
-            return Err(invalid());
-        }
-        for host in &hosts {
-            cookies.push_str(&format!("{host}\tFALSE\t/\tFALSE\t0\t{name}\t{value}\n"));
-        }
     }
     let name = path
         .file_name()
@@ -296,13 +253,12 @@ fn inputs(
     field(name)?;
     let mut input = format!("{}\n out={}\n", urls.join("\t"), name);
     for header in &request.candidates[0].headers {
-        if header.name.eq_ignore_ascii_case("cookie") {
+        if crate::http_client::credential_header(&header.name) {
             continue;
         }
         field(&header.value)?;
         input.push_str(&format!(" header={}: {}\n", header.name, header.value));
     }
-    private_write(&files.cookies, cookies.as_bytes())?;
     private_write(&files.input, input.as_bytes())?;
     Ok(files)
 }
@@ -393,8 +349,6 @@ pub(super) fn download(
         ))
         .arg("--input-file")
         .arg(&files.input)
-        .arg("--load-cookies")
-        .arg(&files.cookies)
         .arg("--dir")
         .arg(directory);
     // Same trusted process-local CA override as the shared Rust HTTPS client;
@@ -560,15 +514,16 @@ mod tests {
         stream.backup_urls = vec![
             "https://two.bilivideo.com/media?token=synthetic".into(),
             stream.url.clone(),
+            "http://one.bilivideo.com/backup".into(),
             "http://127.0.0.1/unrelated".into(),
         ];
         let files = inputs(&job, &stream, &path).unwrap();
         let input = fs::read_to_string(&files.input).unwrap();
-        let cookies = fs::read_to_string(&files.cookies).unwrap();
-        assert!(input.starts_with("https://one.bilivideo.com/media?token=synthetic\thttps://two.bilivideo.com/media?token=synthetic\thttp://127.0.0.1/unrelated\n"));
+        assert!(!root.join("aria2.cookies").exists());
+        assert!(input.starts_with("https://one.bilivideo.com/media?token=synthetic\thttps://two.bilivideo.com/media?token=synthetic\thttp://one.bilivideo.com/backup\thttp://127.0.0.1/unrelated\n"));
         assert!(!input.contains("SESSDATA"));
-        assert!(cookies.contains("one.bilivideo.com\tFALSE"));
-        assert!(!cookies.contains("127.0.0.1"));
+        assert!(!input.to_ascii_lowercase().contains("header=cookie:"));
+        assert!(!input.contains("bili_jct"));
         drop(files);
         assert!(!root.join("aria2.cookies").exists());
         assert!(!root.join("aria2.input").exists());

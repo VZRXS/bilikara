@@ -1,17 +1,18 @@
 // Actual current Host offline entry; all data and environment roots are owned
 // temporary fixtures. No media prefix, tool installation or live accounts.
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { before, test } from 'node:test';
 import { buildNativeHost } from './native_runtime_artifacts.mjs';
 import { root, runNative } from './desktop_construction_support.mjs';
 import { isolatedEnvironment, RunningHost } from './native_host_support.mjs';
+import { addFolder, scanned } from './local_video_host_support.mjs';
 import { csvRows } from './native_export_support.mjs';
 
 let executable;
-before(async () => { executable = await buildNativeHost(); });
+before(async () => { executable = process.env.BILIKARA_TEST_NATIVE_HOST_BINARY || await buildNativeHost(); });
 function fixture(t) {
   const home = mkdtempSync(path.join(tmpdir(), 'bilikara import 中文 $() & '));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -188,6 +189,152 @@ function dataInventory(folder, relative = '') {
     return meta.isDirectory() ? [row, ...dataInventory(folder, key)] : [{...row, bytes: readFileSync(file).toString('base64')}];
   });
 }
+
+async function withPrivateLibrary(home, env, target, source) {
+  const native = { ...env };
+  delete native.BILIKARA_LIBAV_COMPANION;
+  await offline(['--start-without-import', '--data-dir', target], home, env);
+  const host = await RunningHost.start(executable, home,
+    ['--static-dir', path.join(root, 'static'), '--data-dir', target, '--port', '0', '--headless', '--no-browser'], native);
+  try {
+    await addFolder(host, realpathSync.native(source));
+    await scanned(host);
+  } finally { await host.close(); }
+}
+
+function privateInventory(data) {
+  return dataInventory(data).filter(row => /^local-video(?:s[.\-]|-index-)/.test(row.path));
+}
+
+test('import, source removal and failed-source isolation reject real overlapping trees before any writes', async t => {
+  const { home, env } = fixture(t);
+  const target = path.join(home, 'current/data'), old = path.join(home, 'PRIVATE_SOURCE_4742');
+  const originals = oldData(old);
+  writeFileSync(path.join(originals, 'song.mp4'), 'original');
+  await withPrivateLibrary(home, env, target, originals);
+  const source = dataInventory(old), current = dataInventory(path.dirname(target));
+  for (const flags of [['--import-only', '--replace-native'], ['--import-only', '--replace-native', '--remove-source'],
+    ['--start-without-import']]) {
+    const error = await offline([...flags, '--data-dir', target, '--import-from', old], home, env, false);
+    assert.equal(error.trim(), 'Native desktop startup failed: overlap');
+    assert.deepEqual(dataInventory(old), source);
+    assert.deepEqual(dataInventory(path.dirname(target)), current);
+  }
+  writeFileSync(path.join(target, 'local-videos.json'), 'PRIVATE_CORRUPT_951');
+  writeFileSync(path.join(target, 'local-videos.previous.json'), 'PRIVATE_PREVIOUS_951');
+  const broken = dataInventory(path.dirname(target));
+  const error = await offline(['--import-only', '--replace-native', '--remove-source', '--data-dir', target, '--import-from', old], home, env, false);
+  assert.equal(error.trim(), 'Native desktop startup failed: possible_original');
+  assert.deepEqual(dataInventory(path.dirname(target)), broken);
+  assert.deepEqual(dataInventory(old), source);
+});
+
+test('unreadable local generations preserve evidence but allow clean imports and recovery', async t => {
+  const { home, env } = fixture(t);
+  const data = path.join(home, 'current/data'), legacy = path.join(home,'legacy');
+  const local = path.join(home,'local');
+  mkdirSync(local);
+  writeFileSync(path.join(local,'song.mp4'),'original');
+  await withPrivateLibrary(home,env,data,local);
+  oldData(legacy);
+  for (const table of ['local-videos.json','local-videos.previous.json']) {
+    writeFileSync(path.join(data,table),'broken');
+  }
+  const before = privateInventory(data);
+  const successful = await offline(['--import-only','--replace-native','--data-dir',data,'--import-from',legacy], home, env);
+  assert.equal(successful.completed,true);
+  assert.deepEqual(privateInventory(data),before);
+  assert.deepEqual(privateInventory(successful.backup),before);
+  const parent = path.dirname(data), name = '.bilikara-import-' + 'f'.repeat(32);
+  const backup = path.join(parent,name,'legacy/data');
+  const pending = path.join(parent,'.data.bilikara-import.json');
+  mkdirSync(path.dirname(backup),{recursive:true});
+  writeFileSync(pending,JSON.stringify({schema_version:1,destination:'data',work:name,
+    had_data:true,replaced_native:true}),{flag:'wx'});
+  renameSync(data,backup);
+  // At this point the backup owns the private records. The staged data
+  // uses its own cache root, outside the backup but inside the same work tree.
+  const staged = path.join(parent,name,'new-data');
+  const key = c => c+'-'+'0'.repeat(32)+'-'+'a'.repeat(16);
+  const cache = path.join(staged,'cache/artifacts',key('i'),key('a'));
+  mkdirSync(cache,{recursive:true});
+  writeFileSync(path.join(staged,'host-state.json'),readFileSync(path.join(backup,'host-state.json')));
+  writeFileSync(path.join(cache,'video-p3.mp4'),'cache');
+  const pendingVideo = path.join(backup,'unknown.mov');
+  writeFileSync(pendingVideo,'keep');
+  const interrupted = dataInventory(parent);
+  const args = ['--import-only','--data-dir',data];
+  assert.equal((await offline(args,home,env,false)).trim(),'Native desktop startup failed: possible_original');
+  assert.deepEqual(dataInventory(parent),interrupted);
+  const original = path.join(cache,'unknown.mov');
+  renameSync(pendingVideo,original);
+  const mixed = dataInventory(parent);
+  assert.equal((await offline(args,home,env,false)).trim(),'Native desktop startup failed: possible_original');
+  assert.deepEqual(dataInventory(parent),mixed);
+  renameSync(original,path.join(home,'moved.mov'));
+  assert.equal((await offline(args,home,env)).completed,false);
+  assert.equal(readFileSync(path.join(cache,'video-p3.mp4'),'utf8'),'cache');
+  assert.equal(existsSync(pending), false);
+  assert.deepEqual(privateInventory(data),before);
+  assert.equal(readFileSync(path.join(local,'song.mp4'),'utf8'),'original');
+});
+
+test('recovery checks grants in the backup before touching an interrupted import', async t => {
+  const { home, env } = fixture(t);
+  const parent = path.join(home, 'current'), data = path.join(parent, 'data');
+  const originals = path.join(home, 'PRIVATE_RECOVERY_9322');
+  mkdirSync(originals);
+  writeFileSync(path.join(originals, 'song.mp4'), 'original');
+  await withPrivateLibrary(home, env, data, originals);
+  const local = privateInventory(data);
+  const name = '.bilikara-import-' + 'a'.repeat(32), work = path.join(parent, name);
+  const backup = path.join(work, 'legacy/data'), stage = path.join(work, 'new-data');
+  mkdirSync(path.dirname(backup), {recursive: true});
+  const pending = path.join(parent, '.data.bilikara-import.json');
+  writeFileSync(pending, JSON.stringify({schema_version: 1, destination: 'data', work: name,
+    had_data: true, replaced_native: true}), {flag: 'wx'});
+  renameSync(data, backup);
+  renameSync(originals, stage);
+  const before = dataInventory(parent);
+  const args = ['--import-only', '--data-dir', data];
+  assert.equal((await offline(args, home, env, false)).trim(), 'Native desktop startup failed: overlap');
+  assert.deepEqual(dataInventory(parent), before);
+  renameSync(stage, originals);
+  assert.equal((await offline(args, home, env)).completed, false);
+  assert.equal(existsSync(pending), false);
+  assert.deepEqual(privateInventory(data), local);
+  assert.equal(readFileSync(path.join(originals, 'song.mp4'), 'utf8'), 'original');
+});
+
+test('foreign sidecars stay out of an import, current grants survive both installation and the full backup', async t => {
+  const { home, env } = fixture(t);
+  const current = path.join(home, 'here/data'), other = path.join(home, 'elsewhere/data');
+  const local = path.join(home, 'local songs'), foreign = path.join(home, 'foreign songs');
+  for (const [data, songs] of [[current, local], [other, foreign]]) {
+    mkdirSync(songs);
+    writeFileSync(path.join(songs, 'song.mp4'), 'synthetic');
+    await withPrivateLibrary(home, env, data, songs);
+    // A stopped grant change carries private authority, just like either
+    // complete copy. Keep only the destination's rollback record.
+    writeFileSync(path.join(data, 'local-videos.before-grant.json'), readFileSync(path.join(data, 'local-videos.json')));
+  }
+  const localState = privateInventory(current), foreignState = privateInventory(other);
+  assert.equal(localState.length, 4);
+  assert.notDeepEqual(localState, foreignState);
+  const currentState = dataInventory(current), external = dataInventory(other);
+  const installed = await offline(['--import-only', '--replace-native', '--data-dir', current, '--import-from', other], home, env);
+  assert.equal(installed.completed, true);
+  assert.deepEqual(dataInventory(installed.backup), currentState);
+  assert.deepEqual(privateInventory(current), localState);
+  assert.deepEqual(dataInventory(other), external);
+  const clean = path.join(home, 'clean/data');
+  const result = await offline(['--import-only', '--remove-source', '--data-dir', clean, '--import-from', other], home, env);
+  assert.equal(result.completed, true);
+  assert.deepEqual(privateInventory(clean), []);
+  assert.deepEqual(dataInventory(result.source_backup), external);
+  assert.equal(readFileSync(path.join(foreign, 'song.mp4'), 'utf8'), 'synthetic');
+  assert.equal(readFileSync(path.join(local, 'song.mp4'), 'utf8'), 'synthetic');
+});
 
 test('failed known AppData moves into the current legacy-backup and is absent even for another fresh installation', async t => {
   const {home, env} = fixture(t);

@@ -5,6 +5,7 @@ import { after, before, test } from 'node:test';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { buildMediaTests } from './native_runtime_artifacts.mjs';
+import { runLocalVideoTests } from './local_video_prerequisite.mjs';
 import { asciiString, companionName, copyFile, copyTree, inventory, invoke, json, libraryVersions,
   nativeTarget, prepareRealInputs, runNative, runtimeNames, suffix, systemImports, testCompanionName } from './libav_prerequisite_support.mjs';
 
@@ -23,6 +24,10 @@ test('actual AVC remux preserves a positive presentation start and negative deco
     { ...inputs.environment, BILIKARA_LIBAV_COMPANION: inputs.companion }, 120_000, inputs.directory);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /1 passed; 0 failed; 0 ignored/);
+});
+
+test('actual local video files, cache readback, conversion, covers and cancellation', { timeout: 900_000 }, async () => {
+  await runLocalVideoTests(await buildMediaTests(), inputs);
 });
 
 test('actual cast TS/MP4 generator, AAC transcode, keyframe joins and cancellation', { timeout: 400_000 }, async () => {

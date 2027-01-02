@@ -8,12 +8,13 @@ use crate::app_state::{
 };
 use crate::bilibili_service::{BilibiliDashRequest, BilibiliStream, fetch_dash_playurl};
 use crate::http_downloader::{
-    DownloadCandidate, DownloadError, DownloadErrorKind, DownloadRequest, HttpHeader,
-    download_to_path, download_to_path_cancellable,
+    DownloadCandidate, DownloadError, DownloadErrorKind, DownloadRequest, HttpHeader, TrackFacts,
+    download_cache, download_to_path,
 };
 use crate::media_backend::{
     ExpectedMediaKind, MediaNormalizeRequest, MediaProbe, cached_audio_requires_refresh,
 };
+use bilikara_rust::media_source::MediaSource;
 use bilikara_rust::{
     AudioStreamDescriptor, AudioStreamSelection, AudioStreamSelectionRequest, CurrentDownload,
     QualityPolicyRequest, VideoCodec, VideoStreamDescriptor, VideoStreamSelection,
@@ -35,6 +36,8 @@ pub(crate) mod aria2;
 pub(crate) mod bbdown;
 mod child;
 pub(crate) mod durl;
+#[cfg(feature = "native-host")]
+pub(crate) mod local;
 
 pub(crate) mod orchestration;
 
@@ -44,6 +47,8 @@ pub(crate) mod orchestration;
 pub(crate) enum Executor {
     #[default]
     Native,
+    #[cfg(feature = "native-host")]
+    LocalSplit(crate::native_host::local_video::input::Revision),
     Downkyi {
         executable: aria2::Executable,
         force_avc: bool,
@@ -55,9 +60,19 @@ pub(crate) enum Executor {
 }
 
 impl Executor {
+    fn local(&self) -> bool {
+        #[cfg(feature = "native-host")]
+        if let Self::LocalSplit(_) = self {
+            return true;
+        }
+        false
+    }
+
     fn source(&self) -> &'static str {
         match self {
             Self::Native => "native",
+            #[cfg(feature = "native-host")]
+            Self::LocalSplit(_) => "local_split",
             Self::Bbdown { .. } => "bbdown",
             Self::Downkyi { .. } => "downkyi",
         }
@@ -66,6 +81,8 @@ impl Executor {
         match self {
             Self::Native | Self::Downkyi { .. } => TRACK_ATTEMPTS,
             Self::Bbdown { .. } => 1,
+            #[cfg(feature = "native-host")]
+            Self::LocalSplit(_) => 1,
         }
     }
 }
@@ -80,6 +97,8 @@ const TRACK_RETRY_DELAY: Duration = Duration::from_secs(3);
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(30);
 // Cancellation reason recorded for window preemption (see preempt_locked).
 const CANCEL_PREEMPTED: &str = "preempted for a waiting item";
+// This follows the yielding song into Remote state and diagnostic archives.
+pub(crate) const WAITING_FOR_PRIORITY: &str = "等待优先缓存";
 static ATTEMPT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -293,6 +312,8 @@ struct RuntimeState {
     normal_queue: VecDeque<String>,
     urgent_queue: VecDeque<String>,
     supplement_queue: VecDeque<String>,
+    #[cfg(feature = "native-host")]
+    local: local::Queue,
     queued_priorities: HashMap<String, CacheJobPriority>,
     active: HashMap<String, ActiveJob>,
     primary_active_item_id: Option<String>,
@@ -317,6 +338,7 @@ struct CacheRuntime {
     shared: Arc<SharedRuntime>,
     workers: Mutex<Vec<JoinHandle<()>>>,
     reserve_cache_attempt: CacheAttemptReserver,
+    reserve_eviction: CacheAttemptReserver,
     application: Mutex<crate::cache_application::CacheApplication>,
     orchestration: Mutex<orchestration::Orchestration>,
 }
@@ -343,6 +365,8 @@ enum WorkerKind {
     Primary,
     Urgent,
     Supplement,
+    #[cfg(feature = "native-host")]
+    Local,
 }
 
 #[derive(Clone)]
@@ -415,6 +439,7 @@ pub(crate) mod download_hook {
     pub(crate) enum Outcome {
         /// Publish one video and one audio track for page 1.
         Ready,
+        Media(Vec<u8>, Vec<u8>),
         Failed(&'static str),
         Cancelled,
     }
@@ -422,6 +447,8 @@ pub(crate) mod download_hook {
     pub(crate) struct Download<'a> {
         pub(crate) item_id: &'a str,
         pub(crate) generation: u64,
+        pub(crate) token: u64,
+        pub(crate) progress: &'a dyn Fn(u64),
         pub(crate) artifact_set_id: &'a str,
         pub(crate) cancel: &'a AtomicBool,
     }
@@ -456,7 +483,11 @@ pub(crate) mod download_hook {
 
     /// Sees every attempt that reaches a worker, including one already
     /// cancelled before it started, so a scenario can count all of them.
-    pub(super) fn run(job: &QueuedJob, cancel: &AtomicBool) -> Option<JobOutcome> {
+    pub(super) fn run(
+        shared: &SharedRuntime,
+        job: &QueuedJob,
+        cancel: &AtomicBool,
+    ) -> Option<JobOutcome> {
         let hook = {
             let installed = HOOK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let (root, hook) = installed.as_ref()?;
@@ -468,6 +499,18 @@ pub(crate) mod download_hook {
         let download = Download {
             item_id: &job.spec.item_id,
             generation: job.generation,
+            token: job.cache_attempt_token,
+            progress: &|bytes| {
+                let tracks = track_specs(&job.spec).unwrap();
+                emit_track_progress(
+                    shared,
+                    job,
+                    &tracks[0],
+                    "downloading",
+                    1,
+                    (bytes, 100_000_000),
+                );
+            },
             artifact_set_id: &job.reservation.artifact_set_id,
             cancel,
         };
@@ -476,13 +519,17 @@ pub(crate) mod download_hook {
             Outcome::Failed(message) => {
                 JobOutcome::Failed(CacheRuntimeError::new("selection", message))
             }
-            Outcome::Ready => {
+            outcome @ (Outcome::Ready | Outcome::Media(_, _)) => {
+                let (picture, sound) = match outcome {
+                    Outcome::Media(video, audio) => (video, audio),
+                    _ => (b"hook video".to_vec(), b"hook audio".to_vec()),
+                };
                 let directory = &job.reservation.artifact_relative_directory;
                 let video = format!("{directory}/video-p1.mp4");
                 let audio = format!("{directory}/audio-p1.m4a");
                 let _ = fs::create_dir_all(job.spec.cache_root.join(directory));
-                let _ = fs::write(job.spec.cache_root.join(&video), b"hook video");
-                let _ = fs::write(job.spec.cache_root.join(&audio), b"hook audio");
+                fs::write(job.spec.cache_root.join(&video), picture).unwrap();
+                fs::write(job.spec.cache_root.join(&audio), sound).unwrap();
                 JobOutcome::Ready(CacheReadyResult {
                     video_media_url: format!("/media/{video}"),
                     video_relative_path: video,
@@ -587,6 +634,22 @@ fn active_runtime() -> Result<Arc<CacheRuntime>, CacheRuntimeError> {
     Ok(runtime)
 }
 
+// A legacy caller may supply a network-looking spec for a live local queue
+// item. Check the authoritative incarnation before any reuse, logging or I/O.
+// Evictions still use ordinary cache attempt reservations for all providers.
+fn local_target(app: &crate::AppState, job: &CacheJobSpec) -> bool {
+    job.media_source.is_local() || app.is_local_cache_item(&job.item_id, &job.item_incarnation_id)
+}
+
+fn check_network_target(job: &CacheJobSpec) -> Result<(), CacheRuntimeError> {
+    if crate::app_state::with_cache_application(|app| local_target(app, job))
+        .map_err(|e| CacheRuntimeError::new(&e.kind, e.message))?
+    {
+        return Err(local_unavailable());
+    }
+    Ok(())
+}
+
 pub fn execute_cache_runtime(command: CacheRuntimeCommand) -> Result<Value, CacheRuntimeError> {
     match command {
         CacheRuntimeCommand::Start {} => Ok(active_runtime()?.snapshot()),
@@ -595,7 +658,7 @@ pub fn execute_cache_runtime(command: CacheRuntimeCommand) -> Result<Value, Cach
             current_ids,
             current_item_incarnations,
             retained_ids,
-            jobs,
+            mut jobs,
             ordered_ids,
             current_item_id,
         } => {
@@ -613,6 +676,17 @@ pub fn execute_cache_runtime(command: CacheRuntimeCommand) -> Result<Value, Cach
                     "current cache item identities are inconsistent",
                 ));
             }
+            crate::app_state::with_cache_application(|app| {
+                jobs.retain(|job| {
+                    if job.executor.local() {
+                        job.media_source.is_local()
+                            && app.is_local_cache_item(&job.item_id, &job.item_incarnation_id)
+                    } else {
+                        !local_target(app, job)
+                    }
+                })
+            })
+            .map_err(|e| CacheRuntimeError::new(&e.kind, e.message))?;
             active_runtime()?.sync(
                 &cache_root,
                 current_item_incarnations,
@@ -623,6 +697,7 @@ pub fn execute_cache_runtime(command: CacheRuntimeCommand) -> Result<Value, Cach
             )
         }
         CacheRuntimeCommand::Submit { job, priority } => {
+            check_network_target(&job)?;
             validate_job(&job)?;
             let attempt = active_runtime()?.submit(job, priority, false)?;
             Ok(json!({
@@ -635,6 +710,7 @@ pub fn execute_cache_runtime(command: CacheRuntimeCommand) -> Result<Value, Cach
             }))
         }
         CacheRuntimeCommand::Retry { job, urgent } => {
+            check_network_target(&job)?;
             validate_job(&job)?;
             let supplement = job.supplement_page.is_some();
             let attempt = active_runtime()?.submit(
@@ -743,14 +819,31 @@ pub(crate) fn process_cache_events(
 
 impl CacheRuntime {
     fn new() -> Result<Self, CacheRuntimeError> {
-        Self::new_with_attempt_reserver(Arc::new(|item_id, item_incarnation_id| {
-            begin_cache_attempt_for_runtime(item_id, item_incarnation_id)
+        let mut runtime =
+            Self::new_with_attempt_reserver(Arc::new(|item_id, item_incarnation_id| {
+                begin_cache_attempt_for_runtime(item_id, item_incarnation_id)
+                    .map_err(|error| CacheRuntimeError::new(&error.kind, error.message))
+            }))?;
+        runtime.reserve_eviction = Arc::new(|id, incarnation| {
+            crate::app_state::begin_runtime_attempt(id, incarnation, true)
                 .map_err(|error| CacheRuntimeError::new(&error.kind, error.message))
-        }))
+        });
+        Ok(runtime)
     }
 
     fn new_with_attempt_reserver(
         reserve_cache_attempt: CacheAttemptReserver,
+    ) -> Result<Self, CacheRuntimeError> {
+        Self::with_worker_factory(reserve_cache_attempt, |name, kind, state| {
+            thread::Builder::new()
+                .name(format!("bilikara-cache-{name}"))
+                .spawn(move || worker_loop(state, kind))
+        })
+    }
+
+    fn with_worker_factory(
+        reserve_cache_attempt: CacheAttemptReserver,
+        mut spawn: impl FnMut(&str, WorkerKind, Arc<SharedRuntime>) -> std::io::Result<JoinHandle<()>>,
     ) -> Result<Self, CacheRuntimeError> {
         let shared = Arc::new(SharedRuntime {
             pacing: Mutex::default(),
@@ -758,47 +851,30 @@ impl CacheRuntime {
             wake: Condvar::new(),
             preparation_cancel: Mutex::new(Default::default()),
         });
-        let primary_shared = Arc::clone(&shared);
-        let urgent_shared = Arc::clone(&shared);
-        let primary = thread::Builder::new()
-            .name("bilikara-cache-primary".to_owned())
-            .spawn(move || worker_loop(primary_shared, WorkerKind::Primary))
-            .map_err(|error| CacheRuntimeError::new("thread", error.to_string()))?;
-        let urgent = match thread::Builder::new()
-            .name("bilikara-cache-urgent".to_owned())
-            .spawn(move || worker_loop(urgent_shared, WorkerKind::Urgent))
-        {
-            Ok(handle) => handle,
-            Err(error) => {
-                {
-                    let mut state = lock_state(&shared);
-                    state.stopping = true;
+        let mut workers = Vec::new();
+        for (name, kind) in [
+            ("primary", WorkerKind::Primary),
+            ("urgent", WorkerKind::Urgent),
+            ("supplement", WorkerKind::Supplement),
+            #[cfg(feature = "native-host")]
+            ("local", WorkerKind::Local),
+        ] {
+            match spawn(name, kind, Arc::clone(&shared)) {
+                Ok(handle) => workers.push(handle),
+                Err(error) => {
+                    lock_state(&shared).stopping = true;
                     shared.wake.notify_all();
+                    for handle in workers {
+                        let _ = handle.join();
+                    }
+                    return Err(CacheRuntimeError::new("thread", error.to_string()));
                 }
-                let _ = primary.join();
-                return Err(CacheRuntimeError::new("thread", error.to_string()));
             }
-        };
-        let supplement_shared = Arc::clone(&shared);
-        let supplement = match thread::Builder::new()
-            .name("bilikara-cache-supplement".into())
-            .spawn(move || worker_loop(supplement_shared, WorkerKind::Supplement))
-        {
-            Ok(handle) => handle,
-            Err(error) => {
-                {
-                    let mut state = lock_state(&shared);
-                    state.stopping = true;
-                    shared.wake.notify_all();
-                }
-                let _ = primary.join();
-                let _ = urgent.join();
-                return Err(CacheRuntimeError::new("thread", error.to_string()));
-            }
-        };
+        }
         Ok(Self {
             shared,
-            workers: Mutex::new(vec![primary, urgent, supplement]),
+            workers: Mutex::new(workers),
+            reserve_eviction: reserve_cache_attempt.clone(),
             reserve_cache_attempt,
             application: Mutex::new(Default::default()),
             orchestration: Mutex::new(Default::default()),
@@ -815,6 +891,7 @@ impl CacheRuntime {
                 preparation_cancel: Mutex::new(Default::default()),
             }),
             workers: Mutex::new(Vec::new()),
+            reserve_eviction: reserve_cache_attempt.clone(),
             reserve_cache_attempt,
             application: Mutex::new(Default::default()),
             orchestration: Mutex::new(Default::default()),
@@ -1032,7 +1109,19 @@ impl CacheRuntime {
         item_id: &str,
         expected_item_incarnation_id: &str,
     ) -> Result<CacheAttemptReservation, CacheRuntimeError> {
-        let reservation = (self.reserve_cache_attempt)(item_id, expected_item_incarnation_id)?;
+        Self::reserve_using(
+            &self.reserve_cache_attempt,
+            item_id,
+            expected_item_incarnation_id,
+        )
+    }
+
+    fn reserve_using(
+        reserve: &CacheAttemptReserver,
+        item_id: &str,
+        expected_item_incarnation_id: &str,
+    ) -> Result<CacheAttemptReservation, CacheRuntimeError> {
+        let reservation = reserve(item_id, expected_item_incarnation_id)?;
         if reservation.cache_attempt_token == 0
             || reservation.item_id != item_id
             || reservation.item_incarnation_id != expected_item_incarnation_id
@@ -1088,9 +1177,25 @@ impl CacheRuntime {
             .into_iter()
             .filter(|value| current.contains(value))
             .collect();
-        let desired: HashSet<String> = jobs.iter().map(|job| job.item_id.clone()).collect();
         {
             let mut state = lock_state(&self.shared);
+            let desired = jobs.iter().map(|job| job.item_id.clone());
+            // Ready refreshes deliberately have no new spec. Their original
+            // attempt remains desired only while that incarnation is in N.
+            #[cfg(feature = "native-host")]
+            let desired = desired.chain(
+                state
+                    .jobs
+                    .values()
+                    .filter(|job| {
+                        job.spec.executor.local()
+                            && state.local.includes(job)
+                            && current_item_incarnations.get(&job.spec.item_id)
+                                == Some(&job.reservation.item_incarnation_id)
+                    })
+                    .map(|job| job.spec.item_id.clone()),
+            );
+            let desired: HashSet<_> = desired.collect();
             state.current_item_id = current_item_id.trim().to_owned();
             let mut eviction_tokens = HashMap::new();
             for item_id in current.difference(&retained) {
@@ -1104,7 +1209,11 @@ impl CacheRuntime {
                         })?;
                     eviction_tokens.insert(
                         item_id.clone(),
-                        self.reserve_attempt(item_id, expected_item_incarnation_id)?,
+                        Self::reserve_using(
+                            &self.reserve_eviction,
+                            item_id,
+                            expected_item_incarnation_id,
+                        )?,
                     );
                 }
             }
@@ -1152,6 +1261,7 @@ impl CacheRuntime {
                     .insert((item_id, generation), "outside cache window".to_owned());
             }
             for item_id in current.difference(&retained) {
+                state.completed.remove(item_id);
                 if state.active.contains_key(item_id) {
                     continue;
                 }
@@ -1265,7 +1375,6 @@ impl CacheRuntime {
             CurrentDownload::InOrder | CurrentDownload::Beside => None,
         };
         if let Some(previous) = yields.and_then(|id| state.jobs.get(&id).cloned()) {
-            let title = state.jobs[&current].spec.display_title.clone();
             let id = previous.spec.item_id.clone();
             let attempt = Self::submit_locked(
                 state,
@@ -1278,12 +1387,7 @@ impl CacheRuntime {
                 (id.clone(), previous.generation),
                 CANCEL_PREEMPTED.to_owned(),
             );
-            Self::queued_message_locked(
-                state,
-                &id,
-                attempt.generation,
-                &format!("等待优先缓存: {title}"),
-            );
+            Self::queued_message_locked(state, &id, attempt.generation, WAITING_FOR_PRIORITY);
             generations.insert(id.clone(), json!(attempt.generation));
             cache_attempt_tokens.insert(id, json!(attempt.cache_attempt_token));
         }
@@ -1310,6 +1414,8 @@ impl CacheRuntime {
     }
 
     fn reorder_locked(state: &mut RuntimeState, ordered_ids: &[String]) {
+        #[cfg(feature = "native-host")]
+        state.local.order(ordered_ids);
         let queued: HashSet<String> = state.normal_queue.drain(..).collect();
         if let Some((id, generation)) = &state.manual_front
             && queued.contains(id)
@@ -1357,6 +1463,10 @@ impl CacheRuntime {
         }
         state.completed.remove(item_id);
         let mut cancelled = false;
+        #[cfg(feature = "native-host")]
+        if state.local.forget(item_id) {
+            cancelled = true;
+        }
         if let Some(active) = state.active.get(item_id) {
             active.cancel.store(true, Ordering::Release);
             let generation = active.generation;
@@ -1367,7 +1477,11 @@ impl CacheRuntime {
         }
         if let Some(job) = state.jobs.remove(item_id) {
             remove_queued_locked(state, item_id);
-            if !state.active.contains_key(item_id) {
+            if state
+                .active
+                .get(item_id)
+                .is_none_or(|a| a.generation != job.generation)
+            {
                 push_event_locked(
                     state,
                     job.generation,
@@ -1401,12 +1515,18 @@ impl CacheRuntime {
         state.normal_queue.clear();
         state.urgent_queue.clear();
         state.supplement_queue.clear();
+        #[cfg(feature = "native-host")]
+        state.local.clear();
         state.queued_priorities.clear();
         state.manual_front = None;
         state.completed.clear();
         state.terminal_events.clear();
         for job in queued {
-            if !state.active.contains_key(&job.spec.item_id) {
+            if state
+                .active
+                .get(&job.spec.item_id)
+                .is_none_or(|a| a.generation != job.generation)
+            {
                 push_event_locked(
                     &mut state,
                     job.generation,
@@ -1530,6 +1650,18 @@ impl CacheRuntime {
             .unwrap_or_default()
             .as_secs_f64();
         let effects = apply(&mut application, events, now)?;
+        if !effects.rejected_groups.is_empty() {
+            let mut state = lock_state(&self.shared);
+            for (id, token) in &effects.rejected_groups {
+                if state
+                    .completed
+                    .get(id)
+                    .is_some_and(|done| done.cache_attempt_token == *token)
+                {
+                    state.completed.remove(id);
+                }
+            }
+        }
         application.retain(&ids, &sequences);
         Ok(ProcessedCacheEvents { effects, snapshot })
     }
@@ -1559,6 +1691,8 @@ impl CacheRuntime {
             state.normal_queue.clear();
             state.urgent_queue.clear();
             state.supplement_queue.clear();
+            #[cfg(feature = "native-host")]
+            state.local.clear();
             state.queued_priorities.clear();
             state.jobs.clear();
             state.completed.clear();
@@ -1619,6 +1753,8 @@ fn worker_loop(shared: Arc<SharedRuntime>, kind: WorkerKind) {
                     WorkerKind::Primary => state.normal_queue.pop_front(),
                     WorkerKind::Urgent => state.urgent_queue.pop_front(),
                     WorkerKind::Supplement => state.supplement_queue.pop_front(),
+                    #[cfg(feature = "native-host")]
+                    WorkerKind::Local => local::Queue::next(&mut state),
                 };
                 let Some(item_id) = item_id else {
                     state = shared
@@ -1632,6 +1768,8 @@ fn worker_loop(shared: Arc<SharedRuntime>, kind: WorkerKind) {
                         WorkerKind::Primary => state.normal_queue.push_back(item_id),
                         WorkerKind::Urgent => state.urgent_queue.push_back(item_id),
                         WorkerKind::Supplement => state.supplement_queue.push_back(item_id),
+                        #[cfg(feature = "native-host")]
+                        WorkerKind::Local => state.local.pending.push_back(item_id),
                     }
                     let (next, _) = shared
                         .wake
@@ -1653,13 +1791,15 @@ fn worker_loop(shared: Arc<SharedRuntime>, kind: WorkerKind) {
                         cache_attempt_token: job.cache_attempt_token,
                         reservation: job.reservation.clone(),
                         cancel: Arc::clone(&cancel),
-                        urgent: !matches!(kind, WorkerKind::Primary),
+                        urgent: matches!(kind, WorkerKind::Urgent | WorkerKind::Supplement),
                     },
                 );
                 match kind {
                     WorkerKind::Primary => state.primary_active_item_id = Some(item_id.clone()),
                     WorkerKind::Urgent => state.urgent_active_item_id = Some(item_id.clone()),
                     WorkerKind::Supplement => {}
+                    #[cfg(feature = "native-host")]
+                    WorkerKind::Local => break (job, cancel),
                 }
                 let initial_tracks = initial_track_payloads(&job.spec).unwrap_or_default();
                 push_event_locked(
@@ -1716,6 +1856,21 @@ fn terminally_failed_locked(
 }
 
 fn settle_job_locked(state: &mut RuntimeState, job: &QueuedJob, outcome: JobOutcome) {
+    let outcome = if job.spec.executor.local()
+        && (state.stopping
+            || state
+                .jobs
+                .get(&job.spec.item_id)
+                .is_none_or(|j| j.generation != job.generation)
+            || state
+                .active
+                .get(&job.spec.item_id)
+                .is_some_and(|a| a.cancel.load(Ordering::Acquire)))
+    {
+        JobOutcome::Cancelled
+    } else {
+        outcome
+    };
     if state
         .manual_front
         .as_ref()
@@ -1799,8 +1954,15 @@ fn settle_job_locked(state: &mut RuntimeState, job: &QueuedJob, outcome: JobOutc
 }
 
 fn run_job(shared: &Arc<SharedRuntime>, job: &QueuedJob, cancel: &Arc<AtomicBool>) -> JobOutcome {
+    #[cfg(feature = "native-host")]
+    if job.spec.executor.local() {
+        return local::run(shared, job, cancel);
+    }
+    if job.spec.media_source.is_local() {
+        return JobOutcome::Failed(local_unavailable());
+    }
     #[cfg(all(test, feature = "native-host"))]
-    if let Some(outcome) = download_hook::run(job, cancel) {
+    if let Some(outcome) = download_hook::run(shared, job, cancel) {
         return outcome;
     }
     if cancel.load(Ordering::Acquire) {
@@ -2084,7 +2246,26 @@ fn run_download_track(
     job: &QueuedJob,
     track: &TrackSpec,
     cancel: &Arc<AtomicBool>,
+    initial: Option<ResolvedTrack>,
+) -> Result<TrackResult, CacheRuntimeError> {
+    let facts = TrackFacts::default();
+    let result = download_attempts(shared, job, track, cancel, initial, &facts);
+    if !facts.0.lock().unwrap().address.is_empty() {
+        append_log(
+            &job.spec.log_file,
+            &format!("{}: {}", track.label, facts.summary()),
+        );
+    }
+    result
+}
+
+fn download_attempts(
+    shared: &Arc<SharedRuntime>,
+    job: &QueuedJob,
+    track: &TrackSpec,
+    cancel: &Arc<AtomicBool>,
     mut initial: Option<ResolvedTrack>,
+    facts: &TrackFacts,
 ) -> Result<TrackResult, CacheRuntimeError> {
     let mut last_error = CacheRuntimeError::new("download", "track download failed");
     for attempt in 1..=TRACK_ATTEMPTS {
@@ -2163,7 +2344,7 @@ fn run_download_track(
             // Only forward transfer activity or an explicit retry to AppState.
             let mut last_bytes = (0, 0);
             let mut phase = "downloading";
-            download_to_path_cancellable(&request, cancel, shared.transfer(job), |progress, retry| {
+            download_cache(&request, cancel, shared.transfer(job), facts.clone(), job.spec.media_source.is_bilibili(), |progress, retry| {
                 let bytes = (progress.downloaded_bytes, progress.total_bytes.unwrap_or(0));
                 if let Some(reason) = retry {
                     append_log(&job.spec.log_file, &format!("{}: {reason}", track.label));
@@ -2184,7 +2365,7 @@ fn run_download_track(
                     append_log(&job.spec.log_file, &error.message);
                     error.message = format!("P{} [durl_download] 整段视频下载失败 ({})", track.page.page, error.kind);
                 }
-                if !job.spec.media_source.is_bilibili() {
+                if matches!(job.spec.media_source, MediaSource::YouTube { .. }) {
                     // Do not suggest Bilibili login or copy signed media URLs
                     // into the queue/diagnostic message for a YouTube transfer.
                     error.message = format!("{}: YouTube media transfer failed ({}, HTTP {}); check network access or retry", track.label, error.kind, error.status_code.map_or_else(|| "n/a".into(), |code| code.to_string()));
@@ -2446,7 +2627,10 @@ fn resolve_track_stream_controlled(
     track: &TrackSpec,
     cancel: &Arc<AtomicBool>,
 ) -> Result<ResolvedTrack, CacheRuntimeError> {
-    if let bilikara_rust::media_source::MediaSource::YouTube { video_id } = &job.media_source {
+    if job.media_source.is_local() {
+        return Err(local_unavailable());
+    }
+    if let MediaSource::YouTube { video_id } = &job.media_source {
         // Both track workers share exactly one resolution; no duplicate player
         // fetch/JS execution, and no signed URLs written to persistent state.
         let streams = job
@@ -2690,13 +2874,13 @@ fn download_request(
             "selected media stream has no URL",
         ));
     }
-    let mut headers = vec![
+    let headers = vec![
         HttpHeader {
             name: "Origin".to_owned(),
-            value: if job.media_source.is_bilibili() {
-                "https://www.bilibili.com"
-            } else {
-                "https://www.youtube.com"
+            value: match &job.media_source {
+                MediaSource::Bilibili => "https://www.bilibili.com",
+                MediaSource::YouTube { .. } => "https://www.youtube.com",
+                MediaSource::Local { .. } => return Err(local_unavailable()),
             }
             .to_owned(),
         },
@@ -2709,12 +2893,6 @@ fn download_request(
             value: job.user_agent.clone(),
         },
     ];
-    if job.media_source.is_bilibili() && !job.cookie.trim().is_empty() {
-        headers.push(HttpHeader {
-            name: "Cookie".to_owned(),
-            value: job.cookie.clone(),
-        });
-    }
     Ok(DownloadRequest {
         schema_version: 1,
         candidates: urls
@@ -2895,7 +3073,20 @@ fn validate_job(job: &CacheJobSpec) -> Result<(), CacheRuntimeError> {
     validate_cache_root(&job.cache_root)
 }
 
-fn validate_job_fields(job: &CacheJobSpec) -> Result<(), CacheRuntimeError> {
+fn local_unavailable() -> CacheRuntimeError {
+    CacheRuntimeError::new("missing_component", "missing_component")
+}
+
+pub(crate) fn validate_job_fields(job: &CacheJobSpec) -> Result<(), CacheRuntimeError> {
+    #[cfg(feature = "native-host")]
+    if job.executor.local() {
+        return local::validate(job).map_err(local::error);
+    }
+    let bilibili = match &job.media_source {
+        MediaSource::Bilibili => true,
+        MediaSource::YouTube { .. } => false,
+        MediaSource::Local { .. } => return Err(local_unavailable()),
+    };
     if job.schema_version != 1 {
         return Err(CacheRuntimeError::new(
             "invalid_request",
@@ -2915,8 +3106,7 @@ fn validate_job_fields(job: &CacheJobSpec) -> Result<(), CacheRuntimeError> {
         ));
     }
     if !job.media_source.is_valid()
-        || (job.media_source.is_bilibili()
-            && (!job.bvid.starts_with("BV") || job.bvid.len() < 10 || job.bvid.len() > 32))
+        || (bilibili && (!job.bvid.starts_with("BV") || job.bvid.len() < 10 || job.bvid.len() > 32))
     {
         return Err(CacheRuntimeError::new(
             "invalid_request",
@@ -2937,10 +3127,7 @@ fn validate_job_fields(job: &CacheJobSpec) -> Result<(), CacheRuntimeError> {
     }
     let mut pages = HashSet::new();
     for page in job.pages.iter().chain(job.video_only_page.iter()) {
-        if page.page == 0
-            || (job.media_source.is_bilibili() && page.cid == 0)
-            || !pages.insert(page.page)
-        {
+        if page.page == 0 || (bilibili && page.cid == 0) || !pages.insert(page.page) {
             return Err(CacheRuntimeError::new(
                 "invalid_request",
                 "cache job pages must be unique and have valid CIDs",
@@ -2962,7 +3149,7 @@ fn validate_job_fields(job: &CacheJobSpec) -> Result<(), CacheRuntimeError> {
             "cache video page is not selected",
         ));
     }
-    if !job.media_source.is_bilibili()
+    if matches!(job.media_source, MediaSource::YouTube { .. })
         && (!matches!(job.executor, Executor::Native)
             || !job.bvid.is_empty()
             || job.aid != 0
@@ -3009,6 +3196,16 @@ fn valid_item_id(value: &str) -> bool {
 
 fn queue_locked(state: &mut RuntimeState, item_id: &str, priority: CacheJobPriority) {
     remove_queued_locked(state, item_id);
+    #[cfg(feature = "native-host")]
+    if state
+        .jobs
+        .get(item_id)
+        .is_some_and(|j| j.spec.executor.local())
+    {
+        state.local.forget(item_id);
+        state.local.pending.push_back(item_id.to_owned());
+        return;
+    }
     match priority {
         CacheJobPriority::Normal => state.normal_queue.push_back(item_id.to_owned()),
         CacheJobPriority::Front => state.normal_queue.push_front(item_id.to_owned()),
@@ -3019,6 +3216,8 @@ fn queue_locked(state: &mut RuntimeState, item_id: &str, priority: CacheJobPrior
 }
 
 fn remove_queued_locked(state: &mut RuntimeState, item_id: &str) {
+    #[cfg(feature = "native-host")]
+    state.local.pending.retain(|value| value != item_id);
     state.normal_queue.retain(|value| value != item_id);
     state.urgent_queue.retain(|value| value != item_id);
     state.supplement_queue.retain(|value| value != item_id);
@@ -3113,12 +3312,19 @@ fn snapshot_locked(state: &RuntimeState) -> Value {
     urgent_ids.sort();
     let mut terminal_events: Vec<RuntimeEvent> = state.terminal_events.values().cloned().collect();
     terminal_events.sort_by_key(|event| event.sequence);
+    let pending = state
+        .normal_queue
+        .iter()
+        .chain(&state.urgent_queue)
+        .chain(&state.supplement_queue);
+    #[cfg(feature = "native-host")]
+    let pending = pending.chain(&state.local.pending);
     json!({
         "stopping": state.stopping,
         "primary_active_item_id": state.primary_active_item_id,
         "active_item_ids": active_ids,
         "urgent_item_ids": urgent_ids,
-        "pending_ids": state.normal_queue.iter().chain(state.urgent_queue.iter()).chain(state.supplement_queue.iter()).cloned().collect::<Vec<_>>(),
+        "pending_ids": pending.cloned().collect::<Vec<_>>(),
         "terminal_events": terminal_events,
         "event_count": state.events.len(),
         "last_event_sequence": state.next_event_sequence,
@@ -3226,7 +3432,86 @@ fn clear_directory(root: &Path) -> Result<(), CacheRuntimeError> {
     Ok(())
 }
 
+/// No job, source lookup, hard-link reuse or network audio profile is
+/// involved in checking a published local group after the drive went away.
+pub(crate) fn local_artifacts_ready(root: &Path, item: &crate::PlaylistItem) -> bool {
+    local_group_intact(root, item, None)
+}
+
+/// An imported or older committed group need not have in-memory measurements.
+/// Fresh native publications also have to match their exact final byte counts.
+pub(crate) fn local_group_intact(
+    root: &Path,
+    item: &crate::PlaylistItem,
+    measured: Option<&[u64]>,
+) -> bool {
+    use crate::app_state::{
+        local_source::track_page, valid_artifact_relative_directory, valid_authoritative_identity,
+    };
+    let relative = &item.artifact_relative_directory;
+    if !item.media_source.is_local()
+        || item.cache_status != "ready"
+        || item.audio_variants.is_empty()
+        || !valid_authoritative_identity(&item.item_incarnation_id, 'i')
+        || !valid_authoritative_identity(&item.artifact_set_id, 'a')
+        || !valid_artifact_relative_directory(
+            relative,
+            &item.item_incarnation_id,
+            &item.artifact_set_id,
+        )
+        || item.video_relative_path != format!("{relative}/video-p1.mp4")
+        || item.video_media_url != media_url(&item.video_relative_path)
+        || measured.is_some_and(|lengths| lengths.len() != 1 + item.audio_variants.len())
+    {
+        return false;
+    }
+    let ordinary = |p: &Path| {
+        let meta = fs::symlink_metadata(p).ok()?;
+        #[cfg(feature = "native-host")]
+        if crate::native_host::local_video::protection::redirect(&meta) {
+            return None;
+        }
+        (!meta.is_symlink()).then_some(meta)
+    };
+    let mut directory = root.to_path_buf();
+    for part in relative.split('/') {
+        directory.push(part);
+        if !ordinary(&directory).is_some_and(|m| m.is_dir()) {
+            return false;
+        }
+    }
+    let intact = |path: &Path, index: usize| {
+        ordinary(path).is_some_and(|m| {
+            m.is_file() && m.len() > 0 && measured.is_none_or(|sizes| m.len() == sizes[index])
+        })
+    };
+    let mut pages = HashSet::new();
+    let mut selected = false;
+    intact(&directory.join("video-p1.mp4"), 0)
+        && item.audio_variants.iter().enumerate().all(|(n, v)| {
+            let Some(id) = v.get("id").and_then(Value::as_str) else {
+                return false;
+            };
+            let Some(page) = track_page(id) else {
+                return false;
+            };
+            selected |= id == item.selected_audio_variant_id;
+            let name = format!("audio-p{page}.m4a");
+            let path = directory.join(&name);
+            pages.insert(page)
+                && v.get("page").and_then(Value::as_u64) == Some(page.into())
+                && v.get("audio_url").and_then(Value::as_str)
+                    == Some(format!("/media/{relative}/{name}").as_str())
+                && intact(&path, n + 1)
+                && !cached_audio_requires_refresh(&path)
+        })
+        && selected
+}
+
 pub(crate) fn existing_artifacts_ready(job: &CacheJobSpec) -> bool {
+    if job.media_source.is_local() {
+        return false;
+    }
     if !job.reported_ready || job.existing_audio_variants.is_empty() {
         return false;
     }
@@ -4190,7 +4475,9 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
             [
                 "bilikara-cache-primary",
                 "bilikara-cache-urgent",
-                "bilikara-cache-supplement"
+                "bilikara-cache-supplement",
+                #[cfg(feature = "native-host")]
+                "bilikara-cache-local",
             ]
         );
         let mut queues = RuntimeState::default();
@@ -5498,8 +5785,9 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
             } else {
                 "third-b"
             });
-            let [a, b, w] =
+            let [a, b, mut w] =
                 ["a-first", "b-running", "w-third"].map(|id| tick_item(&root, id, "pending"));
+            w.job.display_title = "PRIVATE-DRIVE-TITLE".into();
             tick(&runtime, &root, &[&b], 3);
             let (_, b_cancel) = claim_primary(&runtime);
             tick(&runtime, &root, &[&a, &b], 3);
@@ -5516,6 +5804,19 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
             assert_eq!(b_cancel.load(Ordering::Acquire), ordinary_is_later);
             assert_eq!(a_cancel.load(Ordering::Acquire), !ordinary_is_later);
             assert_eq!(state.cancel_reasons.len(), 1, "{:?}", state.cancel_reasons);
+            let yielded = if ordinary_is_later {
+                "b-running"
+            } else {
+                "a-first"
+            };
+            let event = state
+                .events
+                .iter()
+                .rev()
+                .find(|e| e.item_id == yielded && e.kind == "queued")
+                .unwrap();
+            assert_eq!(event.payload["message"], "等待优先缓存");
+            assert!(!event.payload.to_string().contains("PRIVATE-"));
             assert!(
                 state
                     .cancel_reasons
@@ -5730,6 +6031,36 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
     fn variant_ids_match_the_python_compatibility_format() {
         assert_eq!(variant_id(2, "Off Vocal", 0), "p2_off_vocal");
         assert_eq!(variant_id(1, "伴奏", 1), "p1_track_2");
+    }
+
+    #[test]
+    fn signed_in_media_candidates_never_receive_the_api_cookie() {
+        let root = std::env::temp_dir().join("bilikara-cache-authenticated-media");
+        let mut signed_in = job(&root);
+        signed_in.cookie = "SESSDATA=synthetic".into();
+        let stream = BilibiliStream {
+            url: "https://upos-edge.bilivideo.com/video.m4s".into(),
+            backup_urls: vec!["https://edge.akamaized.net/video.m4s".into()],
+            codec_id: None,
+            codec_name: None,
+            codecs: None,
+            mime_type: None,
+            width: None,
+            height: None,
+            quality_id: None,
+            bandwidth: None,
+            order: None,
+        };
+        let request = download_request(&signed_in, &stream, root.join("signed-in.m4s")).unwrap();
+        assert_eq!(request.candidates.len(), 2);
+        for item in request.candidates {
+            assert!(
+                item.headers
+                    .iter()
+                    .all(|h| !h.name.eq_ignore_ascii_case("cookie"))
+            );
+        }
+        assert_eq!(signed_in.cookie, "SESSDATA=synthetic");
     }
 
     #[test]

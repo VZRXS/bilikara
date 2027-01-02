@@ -99,6 +99,10 @@ claimed program at the preserved position. The fallback stays in effect, and is 
 Settings, until the user selects an engine again; there is no retry loop and no
 application restart.
 
+A local video that the native engine cannot decode falls back for that song alone, because
+its format says nothing about the engine. If the WebView cannot decode it either, the stage
+says so and waits ([local videos](local-videos.md)).
+
 ### Common rules of the native engines
 
 - Every command and observation carries the complete program identity. `eos` is reported

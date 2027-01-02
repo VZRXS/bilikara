@@ -78,3 +78,24 @@ test('legacy helper absence preserves payload shape and stale/unready sessions d
   f.session.readyCommitted = true; f.state.hostPlaybackSession = null;
   assert.equal(f.observe(), null); assert.equal(f.reads, 0);
 });
+
+test('only a buffer that is known to be short holds back the preparation of the next local song', () => {
+  const f = fixture(), { video, session } = f, { audio } = session;
+  const media = (readyState, ...ranges) => ({ readyState, duration: 90, ended: false, seeking: false,
+    buffered: { length: ranges.length, start: i => ranges[i][0], end: i => ranges[i][1] } });
+  const report = (picture, sound = media(4, [0, 90])) => {
+    Object.assign(video, picture, { duration: 90 });
+    Object.assign(audio, sound, { currentTime: 12 });
+    return f.observe().local_cache_hold;
+  };
+  assert.equal(report(media(4, [0, 90])), undefined, 'a queue without local songs sends no hint');
+  f.state.data.capabilities.local_videos = 1;
+  f.state.data.playlist = [{ media_source: { provider: 'local' } }];
+  assert.equal(report(media(4, [0, 90])), false);
+  assert.equal(report(media(4, [0, 12.5])), true);
+  assert.equal(report(media(4, [30, 90])), true);
+  assert.equal(report(media(4), media(4, [0, 12.5])), true);
+  assert.equal(report(media(2)), true);
+  // WebKit reads a short file to its end and then names no range at all.
+  assert.equal(report(media(4)), false);
+});

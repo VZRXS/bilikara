@@ -136,6 +136,21 @@ pub(crate) fn build_job(
     inputs: JobInputs,
     contract: JobContract,
 ) -> Result<CacheJobSpec, CacheRuntimeError> {
+    let (cookie, user_agent, referer, executor) = match &item.media_source {
+        MediaSource::Bilibili => (
+            inputs.cookie,
+            inputs.user_agent,
+            inputs.referer,
+            inputs.executor,
+        ),
+        MediaSource::YouTube { .. } => (
+            String::new(),
+            crate::youtube::USER_AGENT.into(),
+            "https://www.youtube.com/".into(),
+            Executor::Native,
+        ),
+        MediaSource::Local { .. } => return Err(local_unavailable()),
+    };
     let mut selected = Vec::new();
     // Audio selection is ordered and independent from the video page.
     for page in &item.selected_pages {
@@ -243,30 +258,14 @@ pub(crate) fn build_job(
         pages,
         cache_root: inputs.cache_root,
         log_file: inputs.log_file,
-        cookie: if item.media_source.is_bilibili() {
-            inputs.cookie
-        } else {
-            String::new()
-        },
-        user_agent: if item.media_source.is_bilibili() {
-            inputs.user_agent
-        } else {
-            crate::youtube::USER_AGENT.into()
-        },
-        referer: if item.media_source.is_bilibili() {
-            inputs.referer
-        } else {
-            "https://www.youtube.com/".into()
-        },
+        cookie,
+        user_agent,
+        referer,
         timeout_ms: 15_000,
         video_quality: inputs.video_quality,
         avc_quality_cap: inputs.avc_quality_cap,
         audio_hires: inputs.audio_hires,
-        executor: if item.media_source.is_bilibili() {
-            inputs.executor
-        } else {
-            Executor::Native
-        },
+        executor,
         selected_audio_variant_id: item.selected_audio_variant_id.clone(),
         reported_ready: item.cache_status == "ready",
         existing_video_relative_path: item.video_relative_path.clone(),
@@ -699,6 +698,9 @@ impl Reuse {
             reported: items
                 .iter()
                 .filter(|item| {
+                    if item.media_source.is_local() {
+                        return local_artifacts_ready(&facts.cache_root, item);
+                    }
                     default_job(item, facts)
                         .as_ref()
                         .is_ok_and(existing_artifacts_ready)
@@ -735,6 +737,9 @@ impl Reuse {
     }
 }
 fn default_job(item: &PlaylistItem, facts: &Facts) -> Result<CacheJobSpec, CacheRuntimeError> {
+    if item.media_source.is_local() {
+        return Err(local_unavailable());
+    }
     build_job(
         item,
         JobInputs {
@@ -891,7 +896,7 @@ impl Orchestration {
             .iter()
             .map(|item| {
                 let job = default_job(item, facts).and_then(|mut job| {
-                    if item.media_source.is_bilibili() && facts.download_source == "downkyi" {
+                    if matches!(item.media_source, MediaSource::Bilibili) && facts.download_source == "downkyi" {
                         if let Some(message) = crate::desktop_login::download_login_error("downkyi", &facts.cookie) {
                             return Err(CacheRuntimeError::new("authentication", message));
                         }
@@ -900,7 +905,7 @@ impl Orchestration {
                             force_avc: facts.hevc_supported == Some(false),
                         };
                     }
-                    if item.media_source.is_bilibili() && facts.download_source == "bbdown" {
+                    if matches!(item.media_source, MediaSource::Bilibili) && facts.download_source == "bbdown" {
                         if let Some(message) = crate::desktop_login::download_login_error("bbdown", &facts.cookie) {
                             return Err(CacheRuntimeError::new("authentication", message));
                         }
@@ -982,7 +987,10 @@ impl Orchestration {
                 *force,
                 native && plan.desired_ids.contains(item_id),
             )?;
-            if item.media_source.is_bilibili()
+            if item.media_source.is_local() {
+                return Err(local_unavailable());
+            }
+            if matches!(item.media_source, MediaSource::Bilibili)
                 && matches!(facts.download_source.as_str(), "bbdown" | "downkyi")
                 && let Some(message) = crate::desktop_login::download_login_error(
                     &facts.download_source,
@@ -1087,7 +1095,7 @@ impl Orchestration {
                 }
                 continue;
             }
-            if !native || !plan.desired_ids.contains(&item.id) {
+            if item.media_source.is_local() || !native || !plan.desired_ids.contains(&item.id) {
                 continue;
             }
             if recache {
@@ -1260,6 +1268,9 @@ fn retry_native_host_locked(
     job: CacheJobSpec,
     force: bool,
 ) -> Result<(), CacheRuntimeError> {
+    if job.media_source.is_local() && !job.executor.local() {
+        return Err(local_unavailable());
+    }
     let items = app.cache_items().map_err(app_error)?;
     let position = items
         .iter()
@@ -1267,11 +1278,45 @@ fn retry_native_host_locked(
             item.id == job.item_id && item.item_incarnation_id == job.item_incarnation_id
         })
         .ok_or_else(|| CacheRuntimeError::new("item_incarnation_mismatch", "此歌曲已更换"))?;
+    if items[position].media_source.is_local() != job.executor.local()
+        || job.executor.local() && job.media_source != items[position].media_source
+    {
+        return Err(local_unavailable());
+    }
     validate_manual_retry(
         &items[position].cache_status,
         force,
         position < app.native().cache_policy.max_cache_items,
     )?;
+    if job.executor.local() {
+        if items[position].cache_status == "failed"
+            && matches!(
+                items[position].cache_message.as_str(),
+                "source_changed"
+                    | "unsupported_format"
+                    | "unsupported_codec"
+                    | "unsupported_layout"
+                    | "no_audio"
+            )
+        {
+            let code = items[position].cache_message.as_str();
+            return Err(CacheRuntimeError::new(code, code));
+        }
+        local::input(app, &job).map_err(local::error)?;
+        local::Queue::refresh(state, app.local_cache_window(), Instant::now());
+        if items[position].cache_status == "ready" {
+            let token = app.local_attempt_token(&job.item_id, &job.item_incarnation_id);
+            return local::Queue::request_refresh(state, job, token);
+        }
+        CacheRuntime::submit_locked(
+            state,
+            job,
+            CacheJobPriority::Normal,
+            true,
+            |id, incarnation| reserve(app, id, incarnation),
+        )?;
+        return Ok(());
+    }
     let urgent = manual_retry_is_urgent(
         force,
         app.current_cache_item_id() == Some(job.item_id.as_str()),

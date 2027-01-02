@@ -12,8 +12,37 @@ thread_local! {
     pub(super) static CONTENT_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+const CREATE_DIRECTORY: &str = "Cannot create private import staging directory";
+
+/// Keep the existing offline import text while retaining a typed write
+/// failure for callers that stage an upgrade backup.
+#[derive(Debug)]
+pub(super) struct WalkError {
+    message: &'static str,
+    pub(super) space_failure: bool,
+}
+
+impl WalkError {
+    fn write(message: &'static str, error: io::Error) -> Self {
+        Self {
+            message,
+            space_failure: out_of_space(&error),
+        }
+    }
+}
+
+impl From<&'static str> for WalkError {
+    fn from(message: &'static str) -> Self {
+        Self {
+            message,
+            space_failure: false,
+        }
+    }
+}
+
+#[cfg(feature = "native-host")]
 pub(crate) fn directory(path: &Path) -> Result<(), String> {
-    create_private(path).map_err(|_| "Cannot create private import staging directory".into())
+    create_private(path).map_err(|_| CREATE_DIRECTORY.into())
 }
 
 pub(super) fn create_private(path: &Path) -> io::Result<()> {
@@ -33,7 +62,9 @@ pub(crate) fn data_tree(
     copy_to: Option<&Path>,
     skip_storage_lock: bool,
 ) -> Result<Vec<u8>, String> {
-    walk::<false>(data, copy_to, (skip_storage_lock, false), None).map(|v| v.0)
+    walk::<false>(data, copy_to, (skip_storage_lock, false), None)
+        .map(|v| v.0)
+        .map_err(|e| e.message.to_owned())
 }
 
 pub(crate) fn snapshot(
@@ -41,7 +72,7 @@ pub(crate) fn snapshot(
     copy_to: Option<&Path>,
     skip_storage_lock: bool,
 ) -> Result<(Vec<u8>, u64), String> {
-    walk::<false>(data, copy_to, (skip_storage_lock, true), None)
+    walk::<false>(data, copy_to, (skip_storage_lock, true), None).map_err(|e| e.message.to_owned())
 }
 
 /// Only the named files, and the directories on the way to them. A copy of
@@ -50,7 +81,7 @@ pub(super) fn archive(
     data: &Path,
     copy_to: Option<&Path>,
     files: &BTreeSet<PathBuf>,
-) -> Result<(Vec<u8>, u64), String> {
+) -> Result<(Vec<u8>, u64), WalkError> {
     walk::<false>(data, copy_to, (true, true), Some(files))
 }
 
@@ -59,6 +90,7 @@ pub(super) fn archive(
 pub(super) fn rollback_stamp(data: &Path) -> Result<String, String> {
     walk::<true>(data, None, (true, false), None)
         .map(|(digest, _)| format!("{:x}", Sha256::digest(digest)))
+        .map_err(|e| e.message.to_owned())
 }
 
 fn walk<const STAMPS: bool>(
@@ -66,7 +98,7 @@ fn walk<const STAMPS: bool>(
     copy_to: Option<&Path>,
     skip: (bool, bool),
     only: Option<&BTreeSet<PathBuf>>,
-) -> Result<(Vec<u8>, u64), String> {
+) -> Result<(Vec<u8>, u64), WalkError> {
     #[allow(clippy::too_many_arguments)]
     fn visit<const STAMPS: bool>(
         root: &Path,
@@ -77,7 +109,7 @@ fn walk<const STAMPS: bool>(
         size: &mut u64,
         skip: (bool, bool),
         only: Option<&BTreeSet<PathBuf>>,
-    ) -> Result<(), String> {
+    ) -> Result<(), WalkError> {
         if depth > 64 {
             return Err("Native data nesting exceeds the import limit; source unchanged".into());
         }
@@ -112,7 +144,8 @@ fn walk<const STAMPS: bool>(
             if let Some(to) = to
                 && !relative.as_os_str().is_empty()
             {
-                directory(&to.join(relative))?;
+                create_private(&to.join(relative))
+                    .map_err(|e| WalkError::write(CREATE_DIRECTORY, e))?;
             }
             let mut children = fs::read_dir(&path)
                 .map_err(|_| "Cannot read native source; ensure cloud files are available locally; source unchanged")?
@@ -163,7 +196,7 @@ fn walk<const STAMPS: bool>(
                         .open(to.join(relative))
                 })
                 .transpose()
-                .map_err(|_| "Cannot stage native data")?;
+                .map_err(|e| WalkError::write("Cannot stage native data", e))?;
             let mut buffer = vec![0_u8; 65536];
             loop {
                 let length = input
@@ -177,20 +210,22 @@ fn walk<const STAMPS: bool>(
                 hash.update(&buffer[..length]);
                 if let Some(file) = &mut output {
                     file.write_all(&buffer[..length])
-                        .map_err(|_| "Cannot copy native source")?;
+                        .map_err(|e| WalkError::write("Cannot copy native source", e))?;
                 }
             }
             if let Some(file) = output {
                 file.sync_all()
-                    .map_err(|_| "Cannot persist copied native data")?;
+                    .map_err(|e| WalkError::write("Cannot persist copied native data", e))?;
             }
         }
         if let Some(to) = to {
             fs::set_permissions(to.join(relative), meta.permissions())
-                .map_err(|_| "Cannot preserve native data permissions")?;
+                .map_err(|e| WalkError::write("Cannot preserve native data permissions", e))?;
             if meta.is_dir() {
-                sync_directory(&to.join(relative))
-                    .map_err(|_| "Cannot persist native directory")?;
+                sync_directory(&to.join(relative)).map_err(|e| WalkError {
+                    message: "Cannot persist native directory",
+                    space_failure: e.is_space_failure(),
+                })?;
             }
         }
         Ok(())

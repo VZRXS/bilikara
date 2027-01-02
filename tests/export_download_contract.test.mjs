@@ -249,6 +249,7 @@ script = concatenate(concatenate(concatenate(`
         global.URLSearchParams = NativeURLSearchParams;
         const state = { clientId: "client-1" };
         const elements = {};
+        const localVideo = null;
         function t(key) { return key; }
         function clientHeaders() { return { "X-Bilikara-Client": state.clientId }; }
         function normalizedHistoryExportSource(value) { return value === "history" ? "history" : "played"; }

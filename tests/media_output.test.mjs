@@ -82,12 +82,35 @@ test('IOS-R2-04b retry success clears local failure while server failures retain
 
 test('a composited cast that passes over an unsupported song says why and offers no output retry',()=>{
   const f=fixture();
-  f.output({target:'cast',requested_target:'cast',status:'streaming',pipeline_level:'L2',last_error:'cast_media_unsupported_codec'});
+  const reason='cast_media_unsupported_codec';
+  f.output({target:'cast',requested_target:'cast',status:'streaming',pipeline_level:'L2',last_error:reason});
   assert.equal(f.node('.media-output-error').hidden,false);
-  assert.equal(f.node('.media-output-error').textContent,'cast.error.cast_media_unsupported_codec');
+  assert.equal(f.node('.media-output-error').textContent,'cast.error.'+reason);
   assert.equal(f.node('.media-output-retry').hidden,true,'the output itself goes on');
   f.output({last_error:null});
   assert.equal(f.node('.media-output-error').hidden,true);
+});
+
+test('a song that only the Host plays keeps the switch on, says so once and is no failure',async()=>{
+  const f=fixture(),notices=[],requests=[];
+  f.options.onNotice=(text,failed)=>notices.push([text,failed]);
+  f.options.request=async(...args)=>{requests.push(args);return {};};
+  const aside={target:'local',requested_target:'cast',status:'error',last_error:'cast_local_only',
+    failure:{code:'cast_local_only',stage:'media_preparation'}};
+  f.sync({current_item:{id:'one'},media_output:{target:'local',requested_target:'local',status:'authorized',
+    authorized:true,available:true,can_manage:true,busy:false,...aside}});
+  const toggle=f.node('.media-output-toggle');
+  assert.equal(toggle.checked,true);assert.equal(toggle.disabled,false);
+  assert.equal(f.status(),'cast.error.cast_local_only');
+  assert.equal(f.node('.media-output-status').hidden,false);
+  assert.equal(f.node('.media-output-error').hidden,true);
+  assert.equal(f.node('.media-output-retry').hidden,true);
+  // Only the switch turns the output off for the songs after it as well.
+  toggle.checked=false;await toggle.listeners.change();
+  assert.match(JSON.stringify(requests),/"local"/);assert.doesNotMatch(JSON.stringify(requests),/"cast"/);
+  f.output({requested_target:'local',status:'authorized',last_error:null,failure:null});
+  assert.equal(toggle.checked,false);
+  assert.ok(!notices.some(([,failed])=>failed));
 });
 
 test('IOS-R2-04b closing/re-entering a group and disabling output retire only its temporary error',async()=>{
@@ -192,6 +215,17 @@ test('local output shows each automatic retry and the exhaustion error',()=>{
   f.sync({cast:{auto_reconnect:null,error_code:'cast_reconnect_exhausted'}});
   assert.equal(f.node('.media-output-error').hidden,false);
   assert.equal(f.node('.media-output-error').textContent,'cast.error.cast_reconnect_exhausted');
+});
+
+test('a TV that stayed stopped is named when the cast ends, and not before',()=>{
+  const f=fixture();
+  f.output({target:'local',requested_target:'local',status:'error',authorized:false,last_error:'cast_output_interrupted'});
+  const cast={phase:'recovering',connected:false,error_code:'cast_transport_stopped'};
+  f.sync({player_status:{is_paused:false},cast:{...cast,auto_reconnect:{attempt:3,limit:3}}});
+  assert.equal(f.status(),'cast.autoReconnect');assert.equal(f.node('.media-output-error').hidden,true);
+  f.sync({cast:{...cast,auto_reconnect:null}});
+  assert.equal(f.node('.media-output-error').hidden,false);
+  assert.equal(f.node('.media-output-error').textContent,'cast.error.cast_transport_stopped');
 });
 
 test('after an iPhone left the App a lost cast names that reason, once and for a minute',()=>{

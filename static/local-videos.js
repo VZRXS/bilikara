@@ -30,12 +30,17 @@
       + (drawings[kind] || drawings.video) + "</svg>";
     return span;
   }
+  const playbackHints = new Map([
+    ["device", "hint.device"], ["host", "hint.host"], ["cast", "hint.cast"]
+  ]);
   const failures = {
     offline:"localVideo.offline", interrupted:"localVideo.interrupted", cancelled:"localVideo.cancelled",
     unsupported:"localVideo.unsupported", storage:"cache.reason.storage", file_gone:"localVideo.fileGone",
     not_found:"localVideo.notFound", transfer_disabled:"localVideo.disabled", too_many_files:"localVideo.limit",
     no_files:"localVideo.empty", permission:"localVideo.permission", unavailable:"localVideo.unavailable",
     block_refused:"localVideo.refused", library_changed:"localVideo.changed", wrong_file:"localVideo.wrongFile",
+    overlap:"localVideo.reason.overlap", missing_component:"localVideo.reason.missing_component",
+    possible_original:"localVideo.saveUnchecked", busy:"display.reason.busy", no_space:"cache.reason.storage",
     invalid_file:"localVideo.invalid", invalid_block:"localVideo.refused",
   };
   function reason(t, code, device) {
@@ -44,7 +49,12 @@
   function status(item, t) {
     const local = item?.local_video;
     if (!local || item.cache_status === "ready" || root.BilikaraRemoteTransport?.mode === "internet") return "";
-    if (item.cache_status === "failed") return reason(t, local.reason, local.device_name);
+    if (item.cache_status === "failed") {
+      if (local.detail && root.BilikaraLocalVideoPlayback?.reasonText) {
+        return root.BilikaraLocalVideoPlayback.reasonText(local.detail, t);
+      }
+      return reason(t, local.reason, local.device_name);
+    }
     if (!local.transferring) return "";
     return t(item.cache_status === "downloading" ? "localVideo.receiving" : "localVideo.waiting", {device:local.device_name});
   }
@@ -64,7 +74,9 @@
     return {grant, name, size};
   }
 
-  function create({remote, t, language, headers, get, post, requester, add, requested, duplicate,
+  // Without transfers only the Host has files: a Remote keeps the list and its
+  // requests, without a picker, a device of its own or anything to manage.
+  function create({remote, transfers, t, language, headers, get, post, requester, add, requested, duplicate,
     turn, notify, detail, formatBytes, formatDuration, bindInfo, closeInfo, modal, active, positionDialog}) {
     const {writeLabel, createExportGuard, bindBackdropDismiss} = root.BilikaraExportGuard;
     const browse = root.BilikaraBrowseSearch;
@@ -83,9 +95,10 @@
       if (!response.ok || !result.ok) throw Object.assign(new Error(), {code:result.code});
       return result.data;
     };
-    const native = remote && root.BilikaraLocalVideoPicker?.library?.bind(root.BilikaraLocalVideoPicker);
-    const web = remote && !native ? files.library(api, session) : null;
+    const native = remote && transfers && root.BilikaraLocalVideoPicker?.library?.bind(root.BilikaraLocalVideoPicker);
+    const web = remote && transfers && !native ? files.library(api, session) : null;
     const own = native || api;
+    const changed = Symbol("index revision changed");
     async function listing(action) {
       const fetchPage = params => native && action === "folders" ? native(action, params) : read(action, params);
       const first = await fetchPage({});
@@ -94,7 +107,8 @@
         const offset = first[action].length;
         if (!offset || page.next_offset !== offset) throw new Error();
         page = await fetchPage({offset});
-        if (page.revision !== first.revision || !page[action].length) throw new Error();
+        if (page.revision !== first.revision && !disposed) return listing(action);
+        if (!page[action].length) throw new Error();
         first[action].push(...page[action]);
       }
       return first;
@@ -208,7 +222,8 @@
         while (ticket === generation && page.has_more) {
           const offset = mine.length;
           page = await native("search", {q, offset, limit:48});
-          if (page.offset !== offset || !page.items.length || first.revision !== page.revision) throw new Error();
+          if (first.revision !== page.revision) throw changed;
+          if (page.offset !== offset || !page.items.length) throw new Error();
           mine.push(...page.items);
         }
       }
@@ -229,7 +244,7 @@
         const result = await readPage({offset, limit});
         while (result.has_more && result.items.length < limit && ticket === generation) {
           const next = await readPage({offset:result.next_offset, limit:limit - result.items.length});
-          if (next.revision !== result.revision) throw new Error();
+          if (next.revision !== result.revision) throw changed;
           result.items.push(...next.items);
           result.has_more = next.has_more;
           result.next_offset = next.next_offset;
@@ -238,9 +253,16 @@
       };
       const first = await batch({offset:0, limit:48});
       if (!mine.length) return {...first, load:async params => {
-        const page = await batch(params);
-        if (page.revision !== first.revision) throw new Error();
-        return page;
+        try {
+          const page = await batch(params);
+          if (page.revision !== first.revision) throw changed;
+          return page;
+        } catch (error) {
+          if (error !== changed) throw error;
+          if (ticket === generation) await load(true);
+          // The refreshed pager discards this abandoned read.
+          return {items:[], has_more:false, offset:params.offset};
+        }
       }};
       const hits = new Map();
       let page = first;
@@ -248,7 +270,7 @@
         for (const item of page.items) hits.set(files.key(item), item);
         if (!page.has_more) break;
         page = await batch({offset:page.next_offset, limit:48});
-        if (page.revision !== first.revision) throw new Error();
+        if (page.revision !== first.revision) throw changed;
       }
       for (const item of localHits) {
         const key = files.key(item);
@@ -256,7 +278,7 @@
       }
       return {items:[...hits.values()], matched_count:hits.size};
     }
-    async function load() {
+    async function load(restart = false) {
       const ticket = ++generation;
       dirty = false;
       header();
@@ -277,7 +299,7 @@
       const show = data => {
         list.frame.classList.remove("is-loading");
         browse.wait(list.grid, false);
-        list.pager.update({key:ticket, positionKey, items:data.items, total:data.matched_count,
+        list.pager.update({key:ticket, positionKey:restart === true ? undefined : positionKey, items:data.items, total:data.matched_count,
           itemKey:item => list === home ? item.id : JSON.stringify([item.device.id, item.file_id]),
           hasMore:Boolean(data.has_more), load:data.load, pageSize:root.BilikaraResultPager.documentPageSize.compact,
           language:language()});
@@ -289,7 +311,7 @@
         } else if (list === home || !devices.length || device) {
           const data = await listing("devices");
           if (ticket !== generation) return;
-          devices = data.devices;
+          devices = data.devices.filter(item => transfers || !remote || !item.own);
           const self = devices.find(item => item.own);
           if (web && self) self.count = web.count;
           if (native && self) self.count = (await native("folders", {})).count;
@@ -304,8 +326,9 @@
         const data = list === home ? {items:devices, matched_count:devices.length} : await results(device, query, ticket);
         if (ticket !== generation) return;
         show(data);
-      } catch {
+      } catch (error) {
         if (ticket === generation) {
+          if (error === changed) return load(true);
           list.failure = true;
           show({items:[], matched_count:0});
         }
@@ -389,7 +412,7 @@
       cancel.focus();
       return new Promise(resolve => dialog.addEventListener("close", () => resolve(dialog.returnValue === "confirm"), {once:true}));
     }
-    function help(label, key) {
+    function help(label, key, text = key + "Help") {
       const [wrap, trigger, bubble] = remote ? ["info-trigger-wrap", "remote-info-button", "remote-tooltip-bubble"]
         : ["cache-advanced-info", "cache-advanced-info-button", "cache-advanced-tooltip"];
       const info = node("span", wrap), action = button(trigger), tip = node("span", bubble);
@@ -397,7 +420,7 @@
       action.id = tip.id + "-button";
       tip.setAttribute("role", "tooltip");
       tip.setAttribute("popover", "manual");
-      root.BilikaraHelpText.fill(tip, tr(key + "Help"));
+      root.BilikaraHelpText.fill(tip, tr(text));
       action.setAttribute("aria-label", t("common.moreInfo"));
       action.setAttribute("aria-expanded", "false");
       action.setAttribute("aria-describedby", tip.id);
@@ -424,18 +447,60 @@
     function settings() {
       return web ? {folders:web.folders(), sharing:web.sharing} : listing("folders");
     }
+    function describeFolder(copy, folder) {
+      copy.classList.toggle("is-unreadable", folder.state === "unreadable");
+      const info = folder.state === "unreadable" ? reason(t, folder.reason)
+        : tr("count", {count:folder.count}) + (folder.unsupported ? " · " + tr("unsupportedCount", {count:folder.unsupported}) : "");
+      copy.replaceChildren(node("strong", "", folder.name || tr("selectedFiles")), node("span", "", info));
+    }
+    function updateAge(updatedAt) {
+      const minutes = Math.max(0, Math.floor((Date.now() / 1000 - updatedAt) / 60));
+      return updatedAt == null ? tr("never")
+        : minutes < 1 ? tr("updatedNow")
+        : minutes < 60 ? tr("updated", {count:minutes})
+        : minutes < 1440 ? tr("updatedHours", {count:Math.floor(minutes / 60)})
+        : tr("updatedDays", {count:Math.floor(minutes / 1440)});
+    }
+    // Scan revisions are paced by the Host. The final revision can arrive
+    // during a read or a picker, so keep one trailing read for this dialog.
+    async function refreshSettings(owner) {
+      if (!owner.pending || owner.busy || owner.reading || owner !== managing || !dialog.open) return;
+      owner.reading = true;
+      owner.pending = false;
+      const previous = owner.data;
+      try {
+        // Leave the active controls and any action message alone on failure.
+        const data = await settings().catch(() => null);
+        if (!data || owner !== managing || !dialog.open || owner.busy || previous !== owner.data) return;
+        owner.data = data;
+        const scroll = body.scrollTop;
+        if (previous && data.revision === previous.revision) {
+          // A scan changes the counts, not the settings revision or the
+          // controls. Keep even a focused button or an open help tip intact.
+          const copies = body.querySelectorAll(".local-video-folder");
+          data.folders.forEach((folder, index) => describeFolder(copies[index], folder));
+          body.querySelector(".local-video-updated").textContent = updateAge(data.updated_at);
+        } else renderSettings(data);
+        body.scrollTop = scroll;
+      } finally {
+        owner.reading = false;
+        refreshSettings(owner);
+      }
+    }
     async function edit(control, operation) {
       const owner = managing;
       if (!owner || owner.busy) return;
       message.textContent = "";
       const guard = createExportGuard(body.querySelectorAll('button:not([aria-describedby]), input[type="checkbox"]'));
       owner.busy = true;
+      if (owner.reading) owner.pending = true;
       try {
         await guard.run(async () => {
           await operation();
           if (disposed) return;
           dirty = true;
           if (owner === managing && dialog.open) {
+            owner.pending = false;
             owner.data = await settings();
             if (owner === managing && dialog.open) renderSettings(owner.data, control);
           }
@@ -446,7 +511,10 @@
           if (control.type === "checkbox") control.checked = !control.checked;
           report(error);
         }
-      } finally { owner.busy = false; }
+      } finally {
+        owner.busy = false;
+        refreshSettings(owner);
+      }
     }
     function renderSettings(data, fallbackFocus) {
       // Disabling the action can leave focus on the body. A move to Close wins.
@@ -462,6 +530,9 @@
         return line;
       };
       body.replaceChildren();
+      if (data.notice === "archived" || data.notice === "disabled") {
+        body.append(node("p", "local-video-note", tr(data.notice === "archived" ? "archived" : "disabledLibrary")));
+      }
       const addFolder = pill(web ? "localVideo.chooseFolder" : "localVideo.add");
       addFolder.id = "local-video-add-folder";
       const tools = row(node("strong", "", tr(web ? "videos" : "folders")));
@@ -492,18 +563,15 @@
         const remove = pill("common.remove");
         remove.id = "local-video-remove-" + folder.id;
         const copy = node("div", "local-video-folder");
-        copy.classList.toggle("is-unreadable", folder.state === "unreadable");
-        const info = folder.state === "unreadable" ? reason(t, folder.reason)
-          : tr("count", {count:folder.count}) + (folder.unsupported ? " · " + tr("unsupportedCount", {count:folder.unsupported}) : "");
-        copy.append(node("strong", "", folder.name || tr("selectedFiles")), node("span", "", info));
+        describeFolder(copy, folder);
         row(icon("folder"), copy, remove);
         remove.addEventListener("click", () => edit(remove, () => web ? web.remove(folder.id)
           : own("remove", {folder_id:folder.id, expected_revision:data.revision})));
       }
       if (web) body.append(node("p", "local-video-note", tr("forget")));
-      function toggle(key, field) {
+      function toggle(key, field, text) {
         const label = node("div", "help-label");
-        help(label, key);
+        help(label, key, text);
         const track = node("label", "cache-preview-field");
         const control = document.createElement("input");
         control.type = "checkbox";
@@ -520,17 +588,13 @@
         control.addEventListener("change", () => edit(control, () => web ? web.share(control.checked)
           : own("settings", {expected_revision:data.revision, [field]:control.checked})));
       }
-      toggle("share", "sharing");
-      if (!remote) toggle("receive", "accept_transfers");
+      toggle("share", "sharing", transfers ? undefined : "shareListHelp");
+      if (!remote && transfers) toggle("receive", "accept_transfers");
       if (!web) {
         const refresh = pill("localVideo.refresh");
         refresh.id = "local-video-refresh";
-        const minutes = Math.max(0, Math.floor((Date.now() / 1000 - data.updated_at) / 60));
-        const age = data.updated_at == null ? tr("never")
-          : minutes < 60 ? tr("updated", {count:minutes})
-          : minutes < 1440 ? tr("updatedHours", {count:Math.floor(minutes / 60)})
-          : tr("updatedDays", {count:Math.floor(minutes / 1440)});
-        row(node("span", "", age), refresh);
+        const age = node("span", "local-video-updated", updateAge(data.updated_at));
+        row(age, refresh);
         refresh.addEventListener("click", () => edit(refresh, () => own("update", {expected_revision:data.revision})));
       }
       positionDialog?.(dialog);
@@ -542,7 +606,7 @@
     }
     manage.addEventListener("click", async () => {
       if (dialog.open || manage.disabled) return;
-      const owner = {};
+      const owner = {busy:true, reading:false, pending:false};
       managing = owner;
       const heading = node("span", "help-label");
       title.replaceChildren(heading);
@@ -557,6 +621,9 @@
         });
       } catch (error) {
         if (managing === owner && dialog.open) { body.textContent = ""; report(error); }
+      } finally {
+        owner.busy = false;
+        refreshSettings(owner);
       }
     });
 
@@ -576,7 +643,8 @@
     function select(item) {
       chosen = item;
       selection.hidden = !item;
-      choose.hidden = link.hidden = Boolean(item);
+      link.hidden = Boolean(item);
+      choose.hidden = link.hidden || remote && !transfers;
       filename.textContent = item?.name || "";
       size.textContent = item ? formatBytes(item.size) : "";
       single.value = "";
@@ -634,6 +702,11 @@
         return true;
       } catch (error) {
         if (!disposed) report(error);
+        // A picker may already have replaced this selection during register or add.
+        if (!disposed && chosen === item && ["invalid_file", "file_gone", "permission"].includes(error?.code)) {
+          select(null);
+          choose.focus();
+        }
         return false;
       } finally {
         if (release) release();
@@ -658,10 +731,67 @@
         }
       });
     }
+    // Search, queue and history carry opaque IDs, never arbitrary image URLs.
+    // Remember stale IDs across paints and reopened details for this session.
+    const covers = new URL(base + "covers/", root.location.href).href;
+    const failedCovers = new Set();
+    function coverUrl(id) {
+      return files.opaque(id) && !failedCovers.has(id) ? covers + id : "";
+    }
+    function failedCover({target}) {
+      if (target.tagName !== "IMG" || !target.src.startsWith(covers)) return;
+      const id = target.src.slice(covers.length);
+      if (!files.opaque(id) || !target.complete || target.naturalWidth) return;
+      if (failedCovers.size >= 128) failedCovers.delete(failedCovers.values().next().value);
+      failedCovers.add(id);
+    }
+    document.addEventListener("error", failedCover, true);
+
+    let snapshot;
+    function detailCoverUrl(item) {
+      if (item.id && item.item_incarnation_id) {
+        const row = root.BilikaraLocalVideoPlayback.snapshotRow(item, snapshot);
+        return coverUrl(row?.local_video?.cover);
+      }
+      // The search result may predate the cover. Only join on both IDs:
+      // LAN queue rows without source IDs cannot be matched by title.
+      const direct = coverUrl(item.cover);
+      if (direct || !files.opaque(item.file_id) || !files.opaque(item.device?.id)) return direct;
+      const matches = entry => {
+        const source = entry?.media_source;
+        return source?.provider === "local" && source.device_id === item.device.id && source.file_id === item.file_id;
+      };
+      const playing = matches(snapshot.current_item) ? snapshot.current_item : snapshot.playlist?.find(matches);
+      const queued = coverUrl(playing?.local_video?.cover);
+      if (queued) return queued;
+      for (const records of [snapshot.history, snapshot.session_history]) {
+        const record = records?.find(entry => entry.local_video?.file_id === item.file_id
+          && entry.local_video.device?.id === item.device.id);
+        const url = coverUrl(record?.local_video.cover);
+        if (url) return url;
+      }
+      return "";
+    }
+    function syncDetailCover(container, item) {
+      const url = detailCoverUrl(item);
+      const previous = container.querySelector(".local-video-cover");
+      if (!url) return previous?.remove();
+      if (previous?.src === url) return;
+      const cover = previous || node("img", "local-video-cover");
+      if (!previous) {
+        cover.alt = "";
+        cover.referrerPolicy = "no-referrer";
+        cover.addEventListener("error", () => cover.remove());
+        container.prepend(cover);
+      }
+      cover.src = url;
+    }
     function facts(container, item) {
       const line = node("div", "local-video-origin");
       line.append(icon(item.device.kind), node("span", "", name(item.device)));
       container.replaceChildren(line);
+      if (item.artist) container.prepend(node("div", "local-video-artist", item.artist));
+      syncDetailCover(container, item);
       if (item.folder) {
         const folder = node("div", "local-video-origin");
         folder.append(icon("folder"), node("span", "", item.folder));
@@ -677,6 +807,8 @@
       if (item.duration > 0) metric("duration", formatDuration(item.duration));
       if (item.audio_tracks > 0) metric("tracks", tr("trackCount", {count:item.audio_tracks}));
       container.append(metrics);
+      const hint = playbackHints.get(item.hint);
+      if (hint) container.append(node("p", "local-video-origin", tr(hint)));
     }
 
     const sendingRow = node("div", "local-video-sending");
@@ -768,13 +900,20 @@
     }
     localize();
     return {
-      search, up, facts, request, quick, localize,
+      search, up, facts, request, quick, localize, coverUrl,
       get selected() { return Boolean(chosen); },
       show() { if (dirty && active()) load(); },
-      sync(mark) {
+      sync(data) {
+        snapshot = data;
+        const mark = data.local_videos?.revision;
+        if (detail.localItem) syncDetailCover(detail.root.querySelector(".local-video-facts"), detail.localItem);
         if (seen !== mark) {
           dirty = true;
           seen = mark;
+          if (managing && !remote) {
+            managing.pending = true;
+            refreshSettings(managing);
+          }
         }
         this.show();
       },
@@ -784,6 +923,7 @@
       },
       dispose() {
         disposed = true;
+        document.removeEventListener("error", failedCover, true);
         generation++;
         sending?.reset();
         web?.clear();
@@ -822,15 +962,16 @@
       if (!options) return;
       const allowed = snapshot?.capabilities?.local_videos === 1 && (!options.remote ||
         (root.BilikaraRemoteTransport?.mode === "local" && options.registered(snapshot)));
-      const key = JSON.stringify([snapshot?.state_epoch, snapshot?.remote_session_id, options.identity?.()]);
+      const transfers = snapshot?.capabilities?.local_video_transfers === 1;
+      const key = JSON.stringify([snapshot?.state_epoch, snapshot?.remote_session_id, options.identity?.(), transfers]);
       if (current && (!allowed || session !== key)) {
         current.dispose();
         current = null;
       }
       if (!allowed) return;
       session = key;
-      if (!current) current = create(options);
-      current.sync(snapshot.local_videos?.revision);
+      if (!current) current = create({...options, transfers});
+      current.sync(snapshot);
     },
     get current() { return current; },
     status,

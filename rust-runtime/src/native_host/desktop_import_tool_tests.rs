@@ -725,7 +725,7 @@ fn failed_external_appdata_is_preserved_in_current_backup_and_absent_from_new_in
         },
     )
     .unwrap();
-    quarantine_failed_source(&source, &f.target(), &mut report);
+    quarantine_failed_source(&source, &f.target(), &mut report).unwrap();
     assert!(report["cleanup_warning"].is_null());
     let backup = Path::new(report["source_backup"].as_str().unwrap());
     assert!(backup.starts_with(f.target().parent().unwrap().join("legacy-backup")));
@@ -769,7 +769,7 @@ fn failed_source_is_not_moved_while_another_import_or_host_owns_it() {
         },
     )
     .unwrap();
-    quarantine_failed_source(&source, &f.target(), &mut report);
+    quarantine_failed_source(&source, &f.target(), &mut report).unwrap();
     assert!(report["cleanup_warning"].as_str().unwrap().contains("owns"));
     assert!(report["source_backup"].is_null());
     assert_eq!(
@@ -805,7 +805,7 @@ fn failed_source_or_backup_links_are_preserved_without_following_them() {
         } else {
             symlink(&outside, f.target().parent().unwrap().join("legacy-backup")).unwrap();
         }
-        quarantine_failed_source(&source, &f.target(), &mut report);
+        quarantine_failed_source(&source, &f.target(), &mut report).unwrap();
         assert!(report["cleanup_warning"].as_str().unwrap().contains("link"));
         assert!(source.join("data/history.json").is_file());
         assert_eq!(

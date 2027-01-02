@@ -57,7 +57,11 @@ pub(super) fn enrich(
 
 pub(super) fn visit(value: &mut Value, mut f: impl FnMut(&mut Value, &str)) {
     let mut apply = |song: &mut Value| {
-        if let Some(id) = song["bvid"].as_str().map(str::to_owned) {
+        if let Some(id) = song["bvid"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+        {
             f(song, &id);
         }
     };
@@ -137,10 +141,11 @@ pub(super) fn render(
             let rows = room
                 .rows
                 .values()
+                .filter(|r| key.include_local || !bilikara_rust::media_source::is_local_key(&r.key))
                 .map(|r| {
-                    let song = if r.bvid.is_empty() { &r.key } else { &r.bvid };
+                    let song = bilikara_rust::media_source::stats_song_key(&r.key, &r.bvid);
                     if r.qualified && r.ended_ms.is_some_and(|t| t >= r.started_ms && t <= now) {
-                        let latest = metadata.entry(song.as_str()).or_insert(r);
+                        let latest = metadata.entry(song).or_insert(r);
                         if (r.ended_ms, &r.event_id) > (latest.ended_ms, &latest.event_id) {
                             *latest = r;
                         }
@@ -164,7 +169,13 @@ pub(super) fn render(
                     }
                 })
                 .collect::<Vec<_>>();
-            let tags = tags(catalog, metadata.keys().copied());
+            let tags = tags(
+                catalog,
+                metadata
+                    .keys()
+                    .copied()
+                    .filter(|key| !bilikara_rust::media_source::is_local_key(key)),
+            );
             (
                 "session",
                 None,
@@ -284,6 +295,10 @@ pub(super) fn render(
         "top_songs":songs,"karaoke_king":kings,"night_owl":owl,"top_tags":top_tags,
         "tag_coverage":stats.tag_coverage,"tag_unavailable":stats.tag_unavailable.is_some()
     });
+    // As in the device report. Without local videos the reply stays as it was.
+    if stats.tag_unavailable.is_none() && stats.tag_plays != stats.plays {
+        value["tag_plays"] = json!(stats.tag_plays);
+    }
     if let Some(mirror) = &p.mirror {
         mirror.annotate(&mut value, &s, p.history.is_some());
         if let Some(history) = &p.history {

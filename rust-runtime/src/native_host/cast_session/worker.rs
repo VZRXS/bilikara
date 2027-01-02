@@ -1336,6 +1336,7 @@ fn is_local_pipeline_failure(error: &ApiError) -> bool {
         "cast_backend_unavailable"
             | "cast_prepare_failed"
             | "cast_publish_failed"
+            | media::LOCAL_ONLY
             | media::UNSUPPORTED_CODEC
     )
 }
@@ -1343,7 +1344,8 @@ fn is_local_pipeline_failure(error: &ApiError) -> bool {
 /// Turn output off after a failed output and hand playback back locally,
 /// keeping the connection. During an automatic reconnect this normally
 /// returns the failure (the recovery path owns the outcome). With
-/// `end_recovery` (a receiver admitted again that only cannot play live) the
+/// `end_recovery` (a receiver admitted again that only cannot play live, or a
+/// song that only the Host can play) the
 /// recovery ends here instead, but only if it is still current under the same
 /// lock: same operation, program, room, before its deadline, no local or
 /// self-test owner. A stale recovery keeps its record for the existing
@@ -1359,6 +1361,7 @@ fn suspend_failed_output(
         if state.operation != id || state.cancel.is_cancelled() {
             return Err(error("cancelled"));
         }
+        let mut plays_on = false;
         if let Some(retry) = state.reconnect.clone() {
             if !end_recovery || Instant::now() >= retry.deadline || !reconnect_current(app, &retry)
             {
@@ -1368,10 +1371,26 @@ fn suspend_failed_output(
             s.reconnect = None;
             s.position = retry.position;
             s.paused = true;
+            if failure.code == media::LOCAL_ONLY {
+                // The Host got the song back when the receiver was lost. What it
+                // plays since then goes on and is neither stopped nor set back.
+                s.position = retry.local_progress.unwrap_or(retry.position);
+                s.paused = retry.was_paused;
+                plays_on =
+                    !s.owns_playback && !s.resume_status_pending && retry.local_progress.is_some();
+            }
             s.clear_published_resume();
+            if plays_on {
+                // Or the end of this connection would hand it back once more.
+                s.resume = None;
+            }
         }
+        let aside = (app.current_program()?.current_item)
+            .filter(|_| failure.code == media::LOCAL_ONLY)
+            .map(|item| item.item_incarnation_id);
         let s = &mut app.native().cast;
         s.recent = Default::default();
+        s.aside = aside;
         s.output_failure = Some((failure.code.clone(), stage));
         s.error_code = Some(failure.code);
         s.output_enabled = false;
@@ -1387,7 +1406,9 @@ fn suspend_failed_output(
         s.control_busy = false;
         s.delivered = false;
         s.receiver_state = None;
-        hand_back_local(app, id)?;
+        if !plays_on {
+            hand_back_local(app, id)?;
+        }
         app.native().revision += 1;
         Ok(())
     })
@@ -2168,6 +2189,7 @@ impl FileReopen {
 }
 
 mod early_switch;
+mod host_only;
 mod live_pause;
 mod show_control;
 mod tail_start;
@@ -2756,7 +2778,9 @@ async fn play_session(
         }
         _ => error("cast_endpoint"),
     })?;
-    let files = match CastSession::new(&context.cache_root, media::MAX_BYTES) {
+    let files = match CastSession::new_checked(&context.cache_root, media::MAX_BYTES, false, |p| {
+        context.cleanup.permits(p)
+    }) {
         Ok(files) => Arc::new(files),
         Err(_) => {
             endpoint.shutdown().await;
@@ -2778,6 +2802,8 @@ async fn play_session(
     let mut output_ids = std::collections::BTreeMap::new();
     let mut prefetched: Option<Prefetch> = None;
     let mut attempted_output = false;
+    // The receiver may still play what it buffered of an earlier output.
+    let mut fed = false;
     let suppress = with_app(|app| Ok(app.native().cast.handoff.suppress.clone()))?;
     let mut leaving_show = None;
     let mut entry = with_app(|app| {
@@ -2867,6 +2893,18 @@ async fn play_session(
                     let _ = record(trace, connection, None, soap(client.stop(cancel)).await);
                     continue;
                 }
+                Ok(ShowExit::HostOnly) => {
+                    // Silent before the Host begins.
+                    if std::mem::take(&mut attempted_output) && !endpoint.is_closed() {
+                        let _ = record(trace, connection, None, soap(client.stop(cancel)).await);
+                    }
+                    if let Err(error) =
+                        suspend_failed_output(id, media::local_only(), "media_preparation", true)
+                    {
+                        break Err(error);
+                    }
+                    continue;
+                }
                 Ok(exit) => {
                     leaving_show = Some(exit);
                     continue;
@@ -2939,7 +2977,7 @@ async fn play_session(
             Ok((position, paused, available && !wait))
         })?;
         if start_now {
-        attempted_output = true;
+        fed = std::mem::replace(&mut attempted_output, true);
         output = start_output(
                 OutputContext {
                     playing_live_seek: false,
@@ -3022,6 +3060,9 @@ async fn play_session(
             }
             let enabled = with_app(|app| Ok(app.native().cast.output_enabled))?;
             if !enabled {
+                if output.is_none() && host_only::take_up(id)? {
+                    continue;
+                }
                 let had_output = output.is_some();
                 if let Some(mut previous) = output.take() {
                     trace.ended(previous.id, EndedBy::Manual);
@@ -3162,7 +3203,7 @@ async fn play_session(
                     continue;
                 };
                 paused_switch = false;
-                attempted_output = true;
+                fed = std::mem::replace(&mut attempted_output, true);
                 failure_stage = "media_preparation";
                 let cached = take_prefetch(&mut prefetched, cancel).await;
                 // A selection while waiting for cache can replace the reserved head.
@@ -3505,6 +3546,7 @@ async fn play_session(
                             tokio::time::sleep(Duration::from_millis(20)).await;
                         }
                         let cached = take_prefetch(&mut prefetched, cancel).await;
+                        fed = true;
                         failure_stage = "media_preparation";
                         output = start_output(
                                 OutputContext {
@@ -4193,6 +4235,7 @@ async fn play_session(
             || result.as_ref().is_err_and(|e| {
                 matches!(e.code.as_str(), "cast_live_rejected" | "cast_retry_live")
             });
+        let host_only = result.as_ref().is_err_and(|e| e.code == media::LOCAL_ONLY);
         if !cancel.is_cancelled()
             && (rejected_delivery || result.as_ref().is_err_and(is_local_pipeline_failure))
         {
@@ -4222,7 +4265,7 @@ async fn play_session(
                             unanswered = true;
                             false
                         }),
-                    None => false,
+                    None => host_only && fed,
                 }
             {
                 let _ = record(trace, connection, None, soap(client.stop(cancel)).await);
@@ -4244,8 +4287,8 @@ async fn play_session(
             // delivery is unusable. A still-current automatic reconnect ends
             // with the same kept connection as a first connection: local
             // playback resumes paused at the recovery position.
-            if let Err(error) =
-                suspend_failed_output(id, result.unwrap_err(), stage, unsupported_delivery)
+            let end_recovery = unsupported_delivery || host_only;
+            if let Err(error) = suspend_failed_output(id, result.unwrap_err(), stage, end_recovery)
             {
                 break Err(error);
             }
@@ -4408,6 +4451,8 @@ enum ShowExit {
     Pure,
     /// Composited output cannot run here: fall back to pure media, reason.
     Refused(&'static str),
+    /// Only the Host can play this song.
+    HostOnly,
     /// The receiver did not fetch a new address. The Host plays on from there,
     /// and the connection stays.
     Unfetched(ApiError),
@@ -4493,6 +4538,10 @@ fn with_picture_dispatch<T>(
 
 /// Seconds of the current song the receiver shows from the show's clock.
 pub(super) fn item_duration(item: &PlaylistItem) -> f64 {
+    if item.media_source.is_local() {
+        // Its pages have no lengths of their own.
+        return item.duration_ms.unwrap_or(0) as f64 / 1000.0;
+    }
     item.selected_durations.first().copied().unwrap_or(0).max(0) as f64
 }
 
@@ -4565,6 +4614,12 @@ async fn play_show(
         loop {
             if cancel.is_cancelled() {
                 return Err(error("cancelled"));
+            }
+            // Before anybody's choice leads the receiver to a new address.
+            let shared = running.as_ref().map(|r| r.show.shared.clone());
+            let before = opening.as_ref().map(|next| &next.before);
+            if host_only::ends_show(id, shared.as_deref(), before)? {
+                return Ok(ShowExit::HostOnly);
             }
             if let Some(r) = &mut running && leaving.is_none() {
                 leaving = stage.follow(r).await?;
@@ -4641,6 +4696,9 @@ async fn play_show(
                 shown = wanted;
             }
             if !enabled {
+                if !owned && host_only::take_up(id)? {
+                    continue;
+                }
                 if owned {
                     let output = running.as_ref().map(|r| r.output);
                     if !endpoint.is_closed() {
@@ -4682,6 +4740,10 @@ async fn play_show(
             }
             if let Some(next) = &mut opening {
                 with_app(|app| next.take(app))?;
+                // What was pressed just now can have led to such a song.
+                if host_only::ends_show(id, None, Some(&next.before))? {
+                    return Ok(ShowExit::HostOnly);
+                }
                 if next.parked {
                     tokio::time::sleep(Duration::from_millis(30)).await;
                     continue;
@@ -5950,11 +6012,7 @@ async fn start_output(
         let same_program = generation == anchor.0;
         let position = if same_program { anchor.1 } else { 0.0 };
         let settings = settings.filter(|_| same_program);
-        let duration = input
-            .current_item
-            .as_ref()
-            .and_then(|item| item.selected_durations.first().copied())
-            .unwrap_or(0) as f64;
+        let duration = input.current_item.as_ref().map_or(0.0, item_duration);
         let cancel = resources.cancel.child_token();
         let attempt = start_output_once(
             OutputContext {
@@ -6476,7 +6534,7 @@ async fn start_output_once(
         match publication {
             Ok(p) => {
                 live = Some(producer);
-                duration = item.selected_durations.first().copied().unwrap_or(0) as f64;
+                duration = item_duration(&item);
                 p
             }
             Err(cause) => {

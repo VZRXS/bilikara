@@ -64,6 +64,9 @@ impl Leases {
         item: &PlaylistItem,
         l1: bool,
     ) -> Result<(), ApiError> {
+        if host_only(app, item) {
+            return Err(local_only());
+        }
         for route in routes(item, l1)? {
             self.handles.push(app.native_pin_media(&route)?);
             self.routes.push(route);
@@ -128,7 +131,7 @@ pub(super) fn inputs(context: &HostContext, item: &PlaylistItem) -> Result<Input
 /// item order). Uncached variants are left out instead of refusing L1;
 /// selecting a variant outside these restarts the stream at the current
 /// position (worker.rs).
-pub(super) fn l1_track_ids(
+pub(in crate::native_host) fn l1_track_ids(
     variants: &[serde_json::Map<String, Value>],
     selected: &str,
 ) -> Vec<String> {
@@ -178,6 +181,19 @@ fn l1_refusal(probe: &LibavMetadataProbe) -> Option<&'static str> {
     (!probe.live_l1_available()).then_some("l1_unavailable")
 }
 pub(super) const UNSUPPORTED_CODEC: &str = "cast_media_unsupported_codec";
+pub(super) const LOCAL_ONLY: &str = "cast_local_only";
+pub(super) fn local_only() -> ApiError {
+    ApiError::new(409, LOCAL_ONLY, "这首只能在主机播放")
+}
+/// A finished local video that no receiver gets. Its group says so; one
+/// without that record is not sent either.
+pub(super) fn host_only(app: &crate::app_state::AppState, item: &PlaylistItem) -> bool {
+    item.media_source.is_local()
+        && item.cache_status == "ready"
+        && !app
+            .local_artifact(item)
+            .is_some_and(|group| group.cast_eligible && group.cast_block_reason.is_none())
+}
 /// Source-codec refusals are the user's actionable case (re-cache as H.264);
 /// every other preparation failure keeps the generic code.
 pub(super) fn prepare_error(error: ProbeError, message: &'static str) -> ApiError {

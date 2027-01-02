@@ -100,6 +100,9 @@ export class RunningHost extends HttpClient {
     if (child.pid) { liveHosts.add(host); child.once('close', () => liveHosts.delete(host)); }
     if (!exitGuard) { exitGuard = true; process.on('exit', () => { if (reapLiveHosts()) process.exitCode = 1; }); }
     let output = '', diagnostics = '', size = 0;
+    // Let privacy tests include startup and shutdown without exposing the
+    // bootstrap URL or the complete diagnostics in an assertion failure.
+    host.outputContains = marker => output.includes(marker) || diagnostics.includes(marker);
     host.finished = new Promise((resolve, reject) => { child.on('error', reject); child.on('close', (status, signal) => resolve({ status, signal })); });
     child.stdout.on('data', data => { size += data.length; if (size < 1024 * 1024) output += data.toString(); else host.kill(); });
     child.stderr.on('data', data => { size += data.length; if (size < 1024 * 1024) diagnostics += data.toString(); else host.kill(); });
