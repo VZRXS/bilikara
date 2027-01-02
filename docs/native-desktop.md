@@ -791,6 +791,7 @@ payloads; it never recreates or removes a request.
 | Play Next (`顶歌`) | Move the selected ID to index 0 as `priority`; the latest one comes first. Repeating it on a first priority changes nothing. | Unchanged. |
 | Drag | Move the selected ID to the requested index and mark it `manual`. Its own index changes nothing. | Unchanged. |
 | Re-sort (`重新排序`) | Clear every `priority` / `manual` marker and rebuild the rotation. Each singer's songs keep their **current** relative order. | Unchanged. |
+| Away (`暂离`) | All waiting songs of the singer stand behind those of the others, as do later ordinary requests. Play Next or a drag since then counts: that song stays where it was put. On the return rotating songs take their turns again, and songs with a place of their own go back behind those that stood before them. | Pauses when nobody is left, by the same pause as the button, and stays paused on a return. |
 | Next (`切歌`) | Consume the committed index 0 without reshuffling. Only a `cycle` item advances the rotation cursor. Stale or repeated playback generations are rejected. | Finishes the previous program. |
 | Play now (`立即播放`) | Remove the selected waiting ID. | Finishes and replaces the previous program with it. |
 
@@ -808,6 +809,8 @@ and then Re-sort yields B1/A2/B2/A1.
 - Removing a singer keeps the songs; the same name added again is a new identity that does not take
   them over. Renaming keeps identity, devices, queue ownership and cursor, and request and history
   labels stay as they were. Changing the seating rebuilds the cycle slots only.
+- Who is away is kept in memory only. After a restart everybody counts as present, and the songs stay where
+  they are until Re-sort. The same holds for a new session; a singer who is removed is no longer away.
 - A checkpoint without a cursor is migrated once; saved songs are never reordered. Backup restore
   keeps exact order and markers. Restart and restore create fresh media incarnations, and a newer
   playback generation than the saved one, so that a late EOS cannot match.

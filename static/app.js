@@ -1308,9 +1308,9 @@ function requesterBadgeText(requesterName) {
   return normalized ? t("request.requesterBadge", { name: normalized }) : "";
 }
 
-function renderListRequester(node, name, userId) {
+function renderListRequester(node, name, userId, away) {
   if (window.BilikaraMediaList) {
-    window.BilikaraMediaList.renderRequester(node, name, t, userId);
+    window.BilikaraMediaList.renderRequester(node, name, t, userId, away);
   } else {
     const label = requesterBadgeText(name);
     setTextContent(node, label);
@@ -21017,20 +21017,14 @@ function renderPlaylist(playlist, currentItem, cachePolicy) {
     const badgeState = badgeStateForItem(item, index, currentItem, cachePolicy);
     const sizeText = cacheSizeLabelForItem(item);
     const ownerTooltip = ownerTooltipForEntry(item);
-    const requesterEntries = Array.isArray(state.data?.session_user_entries) ? state.data.session_user_entries : [];
-    const requesterAway = Boolean(
-      typeof item.requester_user_id === "string" && item.requester_user_id
-        ? requesterEntries.some((entry) => entry.id === item.requester_user_id && entry.away)
-        : false
-    );
     const requesterText = requesterBadgeText(item.requester_name);
+    const requesterAway = Boolean(window.BilikaraMediaList?.isAway(item.requester_user_id));
     const noteText = noteForItem(item);
     const cover = songCoverUrl(item);
     const staticSignature = JSON.stringify({
       title: item.display_title,
       ownerTooltip,
       requesterText,
-      requesterAway,
       cover,
       language: state.language,
     });
@@ -21046,18 +21040,9 @@ function renderPlaylist(playlist, currentItem, cachePolicy) {
         }
       });
     }
-    // Render the base requester label cleanly, then apply away suffix without
-    // leaving stale text or breaking structured styling on return.
-    renderListRequester(requesterNode, item.requester_name, item.requester_user_id);
-    if (requesterNode) {
-      const baseText = requesterBadgeText(item.requester_name);
-      const nextText = baseText && requesterAway ? `${baseText} · ${t("session.away")}` : baseText;
-      if (requesterNode.textContent !== nextText) {
-        requesterNode.textContent = nextText;
-      }
-      setClassToggle(requesterNode, "hidden", !nextText);
-    }
-    setClassToggle(node, "is-requester-away", requesterAway);
+    // The label may stay while its member changes (a departed owner becomes
+    // null); an unchanged label only refreshes the tone.
+    renderListRequester(requesterNode, item.requester_name, item.requester_user_id, requesterAway);
 
     const badgeDelay = badgeAnimationDelay(item.id);
     const dynamicSignature = JSON.stringify({

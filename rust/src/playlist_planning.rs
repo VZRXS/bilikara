@@ -43,7 +43,8 @@ pub struct PlaylistOrderRequest {
     /// The wire name is retained for version-1 compatibility, not an instruction
     /// to derive the anchor from whichever priority/manual item is playing.
     pub current_requester: Option<String>,
-    pub away_users: Vec<String>,
+    /// Songs that wait behind all others while their singer is away.
+    pub away_items: Vec<String>,
     pub items: Vec<PlaylistOrderItem>,
     pub candidate: Option<PlaylistOrderItem>,
 }
@@ -132,13 +133,8 @@ fn validate_order_request(request: &PlaylistOrderRequest) -> Result<(), Playlist
             return Err(PlaylistPlanError::DuplicateSessionUser);
         }
     }
-    if request.away_users.len() > MAX_SESSION_USERS {
-        return Err(PlaylistPlanError::TooManyUsers);
-    }
-    for user in &request.away_users {
-        if !valid_string(user, MAX_STRING_BYTES, false) {
-            return Err(PlaylistPlanError::InvalidString);
-        }
+    if request.away_items.len() > request.items.len() + 1 {
+        return Err(PlaylistPlanError::TooManyItems);
     }
     if request
         .current_requester
@@ -227,30 +223,10 @@ fn cycle_state(request: &PlaylistOrderRequest) -> PlaylistCycleState<'_> {
     }
 }
 
-fn partition_away_users(request: &PlaylistOrderRequest, ordered_ids: Vec<String>) -> Vec<String> {
-    if request.away_users.is_empty() || ordered_ids.len() <= 1 {
-        return ordered_ids;
-    }
-    let away: HashSet<&str> = request.away_users.iter().map(String::as_str).collect();
-    let mut requester_by_id: HashMap<&str, &str> =
-        HashMap::with_capacity(request.items.len() + usize::from(request.candidate.is_some()));
-    for item in &request.items {
-        requester_by_id.insert(item.item_id.as_str(), item.requester_name.as_str());
-    }
-    if let Some(candidate) = &request.candidate {
-        requester_by_id.insert(
-            candidate.item_id.as_str(),
-            candidate.requester_name.as_str(),
-        );
-    }
-    let (present, deferred): (Vec<String>, Vec<String>) = ordered_ids.into_iter().partition(|id| {
-        requester_by_id
-            .get(id.as_str())
-            .is_none_or(|requester| !away.contains(*requester))
-    });
-    let mut result = present;
-    result.extend(deferred);
-    result
+/// Songs whose singer is away come after all others, in their own order.
+fn away_last(away: &HashSet<&str>, mut ordered_ids: Vec<String>) -> Vec<String> {
+    ordered_ids.sort_by_key(|id| away.contains(id.as_str()));
+    ordered_ids
 }
 
 pub fn plan_playlist_order(
@@ -258,6 +234,7 @@ pub fn plan_playlist_order(
 ) -> Result<PlaylistOrderPlan, PlaylistPlanError> {
     validate_order_request(&request)?;
     let cycle_state = cycle_state(&request);
+    let away: HashSet<&str> = request.away_items.iter().map(String::as_str).collect();
     let ordered_ids = match request.operation {
         PlaylistOrderOperation::InsertCycle => {
             let candidate = request
@@ -283,8 +260,13 @@ pub fn plan_playlist_order(
                         .unwrap_or(&0),
                     *candidate_order,
                 );
+                let waits = away.contains(candidate.item_id.as_str());
                 let mut insert_index = 0;
                 for (index, existing) in request.items.iter().enumerate() {
+                    // Only songs of its own part of the queue say where it goes.
+                    if away.contains(existing.item_id.as_str()) != waits {
+                        continue;
+                    }
                     if existing.slot_type != PlaylistSlotType::Cycle {
                         insert_index = index + 1;
                         continue;
@@ -324,8 +306,9 @@ pub fn plan_playlist_order(
             ordered_ids
         }
     };
-    let ordered_ids = partition_away_users(&request, ordered_ids);
-    Ok(PlaylistOrderPlan { ordered_ids })
+    Ok(PlaylistOrderPlan {
+        ordered_ids: away_last(&away, ordered_ids),
+    })
 }
 
 fn validate_identity(identity: &PlaylistIdentity) -> Result<(), PlaylistPlanError> {
@@ -475,7 +458,7 @@ struct PlaylistOrderRequestWire {
     session_users: Vec<String>,
     current_requester: Option<String>,
     #[serde(default)]
-    away_users: Vec<String>,
+    away_items: Vec<String>,
     items: Vec<PlaylistOrderItemWire>,
     candidate: Option<PlaylistOrderItemWire>,
 }
@@ -513,7 +496,7 @@ pub(crate) fn plan_playlist_order_json(request_json: &str) -> Option<String> {
         },
         session_users: wire.session_users,
         current_requester: wire.current_requester,
-        away_users: wire.away_users,
+        away_items: wire.away_items,
         items: wire.items.into_iter().map(Into::into).collect(),
         candidate: wire.candidate.map(Into::into),
     };
@@ -691,44 +674,48 @@ mod tests {
             operation: PlaylistOrderOperation::Rebuild,
             session_users: vec!["A".into(), "B".into(), "C".into()],
             current_requester: Some("A".into()),
-            away_users: vec![],
+            away_items: vec![],
             items,
             candidate: None,
         }
     }
 
     #[test]
-    fn away_users_sink_all_slots_and_restore_cycle_on_return() {
+    fn songs_of_away_singers_wait_behind_all_others() {
         let mut req = rebuild(vec![
             item(0, "a_pri", "A", PlaylistSlotType::Priority),
-            item(1, "b_cyc", "B", PlaylistSlotType::Cycle),
+            item(1, "b1", "B", PlaylistSlotType::Cycle),
             item(2, "a_man", "A", PlaylistSlotType::Manual),
-            item(3, "c_cyc", "C", PlaylistSlotType::Cycle),
-            item(4, "a_cyc", "A", PlaylistSlotType::Cycle),
+            item(3, "c1", "C", PlaylistSlotType::Cycle),
+            item(4, "a1", "A", PlaylistSlotType::Cycle),
+            item(5, "b2", "B", PlaylistSlotType::Cycle),
         ]);
-        req.away_users = vec!["A".into()];
-        assert_eq!(
-            plan_playlist_order(req.clone()).unwrap().ordered_ids,
-            vec!["b_cyc", "c_cyc", "a_pri", "a_man", "a_cyc"]
-        );
+        let order = |req: &PlaylistOrderRequest| plan_playlist_order(req.clone()).unwrap();
+        req.away_items = ["a_pri", "a_man", "a1"].map(String::from).into();
+        let waiting = ["b1", "c1", "b2", "a_pri", "a_man", "a1"];
+        assert_eq!(order(&req).ordered_ids, waiting);
 
-        let mut insert_req = rebuild(vec![
-            item(0, "b_cyc", "B", PlaylistSlotType::Cycle),
-            item(1, "c_cyc", "C", PlaylistSlotType::Cycle),
+        // A new song takes its turn among the others: what waits behind them,
+        // also with a place of its own, does not push it back.
+        let mut insert = rebuild(vec![
+            item(0, "b1", "B", PlaylistSlotType::Cycle),
+            item(1, "b2", "B", PlaylistSlotType::Cycle),
+            item(2, "a_pri", "A", PlaylistSlotType::Priority),
+            item(3, "a1", "A", PlaylistSlotType::Cycle),
         ]);
-        insert_req.operation = PlaylistOrderOperation::InsertCycle;
-        insert_req.away_users = vec!["A".into()];
-        insert_req.candidate = Some(item(2, "a_new", "A", PlaylistSlotType::Cycle));
+        insert.operation = PlaylistOrderOperation::InsertCycle;
+        insert.away_items = vec!["a_pri".into(), "a1".into()];
+        insert.candidate = Some(item(4, "c1", "C", PlaylistSlotType::Cycle));
         assert_eq!(
-            plan_playlist_order(insert_req).unwrap().ordered_ids,
-            vec!["b_cyc", "c_cyc", "a_new"]
+            order(&insert).ordered_ids,
+            ["b1", "c1", "b2", "a_pri", "a1"]
         );
-
-        let mut all_away = req;
-        all_away.away_users = vec!["A".into(), "B".into(), "C".into()];
+        // One of somebody away waits at once.
+        insert.candidate = Some(item(4, "a2", "A", PlaylistSlotType::Cycle));
+        insert.away_items.push("a2".into());
         assert_eq!(
-            plan_playlist_order(all_away).unwrap().ordered_ids,
-            vec!["a_pri", "b_cyc", "a_man", "c_cyc", "a_cyc"]
+            order(&insert).ordered_ids,
+            ["b1", "b2", "a_pri", "a1", "a2"]
         );
     }
 

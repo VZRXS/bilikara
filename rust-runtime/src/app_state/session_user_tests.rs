@@ -563,79 +563,86 @@ fn public_pending_add_keeps_admission_label_and_rejects_a_retired_identity() {
 }
 
 #[test]
-fn set_away_sinks_all_slots_auto_pauses_when_all_away_and_stays_paused_on_return() {
+fn songs_wait_while_their_singer_is_away_and_go_back_to_their_places() {
     let mut app = fixture();
-    let alice = id(&app, "Alice");
-    let bob = id(&app, "Bob");
-    let carol = id(&app, "Carol");
-    let dana = id(&app, "Dana");
-    add(&mut app, "cur", "Alice", Some(&alice));
+    let [alice, bob, carol, dana] = ["Alice", "Bob", "Carol", "Dana"].map(|name| id(&app, name));
+    let order = |app: &AppState| {
+        let songs = &app.data.as_ref().unwrap().playlist;
+        let ids: Vec<_> = songs.iter().map(|item| item.id.as_str()).collect();
+        ids.join(" ")
+    };
+    let to_front = |app: &mut AppState, song: &str| {
+        command(
+            app,
+            json!({"schema_version":1,"command":"move_to_next","item_id":song,"now":4.0}),
+        );
+    };
+    let away = |app: &mut AppState, user: &str, away: bool| {
+        edit(app, json!({"action":"set_away","user_id":user,"away":away}))
+    };
+    add(&mut app, "cur", "Dana", Some(&dana));
+    add(&mut app, "a1", "Alice", Some(&alice));
+    add(&mut app, "b1", "Bob", Some(&bob));
+    add(&mut app, "c1", "Carol", Some(&carol));
+    add(&mut app, "a2", "Alice", Some(&alice));
+    add(&mut app, "a3", "Alice", Some(&alice));
+    to_front(&mut app, "a3");
     command(
         &mut app,
-        json!({"schema_version":1,"command":"add_item","item":video("a1"),
-        "position":"next","requester_name":"Alice","requester_user_id":alice,"allow_repeat":true,"now":2.0}),
+        json!({"schema_version":1,"command":"move_item_to_index","item_id":"a2",
+        "target_index":2,"now":4.0}),
     );
-    add(&mut app, "b1", "Bob", Some(&bob));
-    add(&mut app, "a2", "Alice", Some(&alice));
-    app.data
-        .as_mut()
-        .unwrap()
-        .playlist
-        .iter_mut()
-        .find(|item| item.id == "a2")
-        .unwrap()
-        .queue_slot_type = "manual".to_owned();
-    let snapshot = edit(
+    assert_eq!(order(&app), "a3 a1 a2 b1 c1");
+
+    // All songs wait, also those that somebody had put in a place.
+    let snapshot = away(&mut app, &alice, true);
+    let marked = snapshot
+        .session_user_entries
+        .iter()
+        .filter(|user| user.away);
+    assert_eq!(marked.map(|user| &user.id).collect::<Vec<_>>(), [&alice]);
+    assert_eq!(order(&app), "b1 c1 a3 a1 a2");
+    add(&mut app, "b2", "Bob", Some(&bob));
+    add(&mut app, "d1", "Dana", Some(&dana));
+    add(&mut app, "a4", "Alice", Some(&alice));
+    assert_eq!(order(&app), "b1 c1 d1 b2 a3 a1 a2 a4");
+
+    // Whoever puts one first after that wants to hear it.
+    to_front(&mut app, "a1");
+    add(&mut app, "c2", "Carol", Some(&carol));
+    assert_eq!(order(&app), "a1 b1 c1 d1 b2 c2 a3 a2 a4");
+
+    // On the return the placed songs go back behind those that were before them.
+    away(&mut app, &alice, false);
+    assert_eq!(order(&app), "a3 a1 a2 a4 b1 c1 d1 b2 c2");
+
+    // Two can be away. The places do not count the songs that wait themselves.
+    to_front(&mut app, "b2");
+    assert_eq!(order(&app), "b2 a3 a1 a2 a4 b1 c1 d1 c2");
+    away(&mut app, &alice, true);
+    away(&mut app, &bob, true);
+    assert_eq!(order(&app), "c1 d1 c2 b2 a4 b1 a3 a1 a2");
+    away(&mut app, &alice, false);
+    assert_eq!(order(&app), "a3 a1 a2 a4 c1 d1 c2 b1 b2");
+    away(&mut app, &bob, false);
+    assert_eq!(order(&app), "b2 a3 a1 a2 a4 b1 c1 d1 c2");
+
+    // Re-sort gives up all places. Who is removed is not away any more.
+    away(&mut app, &alice, true);
+    command(
         &mut app,
-        json!({"action":"set_away","user_id":alice,"away":true}),
+        json!({"schema_version":1,"command":"resort_playlist_by_cycle","now":5.0}),
     );
+    away(&mut app, &alice, false);
     assert!(
-        snapshot
-            .session_user_entries
-            .iter()
-            .find(|entry| entry.id == alice)
+        app.data
+            .as_ref()
             .unwrap()
-            .away
-    );
-    assert_eq!(
-        snapshot
             .playlist
             .iter()
-            .map(|item| item.id.as_str())
-            .collect::<Vec<_>>(),
-        vec!["b1", "a1", "a2"]
+            .all(|i| i.queue_slot_type == "cycle")
     );
-    assert!(app.player_control_head().is_none());
-
-    for user_id in [&bob, &carol] {
-        edit(
-            &mut app,
-            json!({"action":"set_away","user_id":user_id,"away":true}),
-        );
-        assert!(app.player_control_head().is_none());
-    }
-    edit(
-        &mut app,
-        json!({"action":"set_away","user_id":dana,"away":true}),
-    );
-    let pause_cmd = app
-        .player_control_head()
-        .expect("expected auto-pause command");
-    assert_eq!(pause_cmd["action"], "pause");
-    assert_eq!(pause_cmd["item_id"], "cur");
-
-    // Returning keeps the queued pause command (does not auto-resume playback).
-    let back = edit(
-        &mut app,
-        json!({"action":"set_away","user_id":alice,"away":false}),
-    );
-    assert!(
-        !back
-            .session_user_entries
-            .iter()
-            .find(|entry| entry.id == alice)
-            .unwrap()
-            .away
-    );
-    assert_eq!(app.player_control_head().unwrap()["action"], "pause");
+    away(&mut app, &alice, true);
+    edit(&mut app, json!({"action":"remove","user_ids":[alice]}));
+    assert!(app.data.as_ref().unwrap().away.is_empty());
 }

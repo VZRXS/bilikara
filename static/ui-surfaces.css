@@ -2915,6 +2915,10 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   clip-path: inset(50%);
 }
 .requester-name { color: var(--requester-ink); }
+/* A waiting song whose singer is away. */
+:root .requester-meta.is-away:not(.hidden) { display: inline-flex; }
+.requester-meta.is-away .requester-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.requester-away { flex: none; white-space: pre; }
 :root[data-requester-style="text"] .requester-meta:not(.hidden) {
   padding: 0;
   background: transparent;

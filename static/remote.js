@@ -224,6 +224,7 @@ const state = {
   },
   remoteIdentityChecking: true,
   remoteIdentitySaving: false,
+  remoteAwaySaving: false,
   remoteSessionReentering: false,
   remoteIdentityModalMode: "register",
   remoteIdentityError: "",
@@ -685,10 +686,10 @@ function requesterBadgeText(requesterName) {
   return normalized ? t("request.requesterBadge", { name: normalized }) : "";
 }
 
-function renderListRequester(node, name, userId) {
+function renderListRequester(node, name, userId, away) {
   if (!node) return;
   if (window.BilikaraMediaList) {
-    window.BilikaraMediaList.renderRequester(node, name, t, userId);
+    window.BilikaraMediaList.renderRequester(node, name, t, userId, away);
   } else {
     const label = requesterBadgeText(name);
     node.textContent = label;
@@ -1991,6 +1992,30 @@ function syncPastNames(snapshot) {
     });
 }
 
+function ownSessionEntry() {
+  const { registered, userId } = state.remoteIdentity;
+  const entries = registered && state.data?.session_user_entries;
+  return Array.isArray(entries) ? entries.find((entry) => entry.id === userId) : undefined;
+}
+
+async function toggleRemoteAway() {
+  const entry = ownSessionEntry();
+  if (typeof entry?.away !== "boolean" || state.remoteAwaySaving) return;
+  const away = !entry.away;
+  state.remoteAwaySaving = true;
+  renderRemoteIdentity();
+  try {
+    await apiPostExactStateCommand("/api/session-users/away", { away });
+    setAppMessage(t(!away ? "remoteIdentity.markedBack"
+      : state.data.session_user_entries.every((user) => user.away) ? "session.allAway" : "remoteIdentity.markedAway"));
+  } catch (error) {
+    setAppMessage(error?.message || t("error.requestFailed"), true);
+  } finally {
+    state.remoteAwaySaving = false;
+    renderRemoteIdentity();
+  }
+}
+
 function renderRemoteIdentity() {
   const identity = state.remoteIdentity;
   const registered = Boolean(identity.registered && identity.name);
@@ -2005,22 +2030,15 @@ function renderRemoteIdentity() {
     elements.remoteIdentityRename.disabled = !registered || state.remoteIdentitySaving || unavailable;
     elements.remoteIdentityRename.title = unavailable ? t("remoteIdentity.upgradeRequired") : t("remoteIdentity.rename");
   }
-  if (elements.remoteIdentityAway) {
-    const internetMode = window.BilikaraRemoteTransport?.mode === "internet";
-    const entries = Array.isArray(state.data?.session_user_entries) ? state.data.session_user_entries : [];
-    const ownEntry = entries.find((entry) => entry.id === identity.userId)
-      || entries.find((entry) => entry.name === identity.name);
-    const isAway = Boolean(ownEntry?.away);
-    elements.remoteIdentityAway.hidden = internetMode;
-    elements.remoteIdentityAway.disabled = !registered || state.remoteIdentitySaving || internetMode;
-    elements.remoteIdentityAway.setAttribute("aria-pressed", String(isAway));
-    if (state.remoteIdentitySaving) elements.remoteIdentityAway.setAttribute("aria-busy", "true");
-    else elements.remoteIdentityAway.removeAttribute("aria-busy");
-    const awayLabel = t(state.remoteIdentitySaving ? "remoteIdentity.saving" : isAway ? "remoteIdentity.back" : "remoteIdentity.away");
-    if (elements.remoteIdentityAway.textContent !== awayLabel) {
-      elements.remoteIdentityAway.textContent = awayLabel;
-    }
-    elements.remoteIdentityAway.classList.toggle("is-away", isAway);
+  const away = elements.remoteIdentityAway;
+  if (away) {
+    const entry = ownSessionEntry();
+    // Neither an older Host nor a public room says whether somebody is away.
+    away.hidden = typeof entry?.away !== "boolean";
+    away.disabled = state.remoteIdentitySaving || state.remoteAwaySaving;
+    if (state.remoteAwaySaving) away.setAttribute("aria-busy", "true");
+    else away.removeAttribute("aria-busy");
+    write(away, t(entry?.away ? "remoteIdentity.back" : "remoteIdentity.away"));
   }
   if (pastNamesSelect) {
     const anchor = modalOpen ? elements.remoteIdentityInput : document.getElementById("remote-requester-row");
@@ -9057,36 +9075,14 @@ function syncListView() {
   elements.historyList.classList.toggle("hidden", !isHistoryView);
 }
 
-function isRequesterAway(requesterName, requesterUserId) {
-  const entries = Array.isArray(state.data?.session_user_entries) ? state.data.session_user_entries : [];
-  if (!entries.length) {
-    return false;
-  }
-  if (typeof requesterUserId === "string" && requesterUserId) {
-    return entries.some((entry) => entry.id === requesterUserId && entry.away);
-  }
-  const name = String(requesterName || "").trim();
-  return Boolean(name && entries.some((entry) => entry.name === name && entry.away));
-}
-
 function queueRenderSignatureForItem(item, index) {
-  const requester = String(item?.requester_name || "");
-  const entries = Array.isArray(state.data?.session_user_entries) ? state.data.session_user_entries : [];
-  const requesterId = typeof item?.requester_user_id === "string" ? item.requester_user_id : "";
-  const away = Boolean(
-    requesterId
-      ? entries.some((entry) => entry.id === requesterId && entry.away)
-      : item?.requester_user_id === undefined
-        && requester.trim()
-        && entries.some((entry) => entry.name === requester.trim() && entry.away)
-  );
   return {
     index,
     id: String(item?.id || ""),
     incarnation: String(item?.item_incarnation_id || ""),
     title: String(item?.display_title || ""),
-    requester,
-    away,
+    requester: String(item?.requester_name || ""),
+    away: Boolean(window.BilikaraMediaList?.isAway(item?.requester_user_id)),
     cacheStatus: String(item?.cache_status || ""),
   };
 }
@@ -9131,17 +9127,8 @@ function renderQueue(playlist) {
     node.querySelector(".queue-badge-label").textContent = String(index + 1);
     node.querySelector(".queue-title").textContent = item.display_title;
     const requesterNode = node.querySelector(".queue-requester");
-    const requesterAway = isRequesterAway(item.requester_name, item.requester_user_id);
-    renderListRequester(requesterNode, item.requester_name, item.requester_user_id);
-    if (requesterNode) {
-      const baseText = requesterBadgeText(item.requester_name);
-      const nextText = baseText && requesterAway ? `${baseText} · ${t("session.away")}` : baseText;
-      if (requesterNode.textContent !== nextText) {
-        requesterNode.textContent = nextText;
-      }
-      requesterNode.classList.toggle("hidden", !nextText);
-    }
-    node.classList.toggle("is-requester-away", requesterAway);
+    const away = Boolean(window.BilikaraMediaList?.isAway(item.requester_user_id));
+    renderListRequester(requesterNode, item.requester_name, item.requester_user_id, away);
     syncQueueItemCacheStatus(node, item);
     elements.queueList.appendChild(node);
   });
@@ -11303,30 +11290,7 @@ elements.remoteKeyShiftInput?.addEventListener("keydown", async (event) => {
   await setRemoteKeyShift(event.target.value);
 });
 
-async function toggleRemoteIdentityAway() {
-  if (!state.remoteIdentity.registered || state.remoteIdentitySaving) {
-    return;
-  }
-  const entries = Array.isArray(state.data?.session_user_entries) ? state.data.session_user_entries : [];
-  const ownEntry = entries.find((entry) => entry.id === state.remoteIdentity.userId)
-    || entries.find((entry) => entry.name === state.remoteIdentity.name);
-  const nextAway = !Boolean(ownEntry?.away);
-  state.remoteIdentitySaving = true;
-  renderRemoteIdentity();
-  try {
-    const payload = await apiPostExactStateCommand("/api/session-users/away", { away: nextAway });
-    if (payload?.state) {
-      applySnapshot(payload.state);
-    }
-  } catch (error) {
-    setAppMessage?.(error?.message || "暂离状态更新失败", true);
-  } finally {
-    state.remoteIdentitySaving = false;
-    renderRemoteIdentity();
-  }
-}
-
-elements.remoteIdentityAway?.addEventListener("click", toggleRemoteIdentityAway);
+elements.remoteIdentityAway?.addEventListener("click", toggleRemoteAway);
 elements.remoteIdentityRename?.addEventListener("click", openRemoteIdentityRename);
 elements.remoteIdentityCancel?.addEventListener("click", closeRemoteIdentityRename);
 elements.remoteIdentityClose?.addEventListener("click", closeRemoteIdentityRename);

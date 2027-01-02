@@ -15,6 +15,11 @@ pub struct SessionUserEntry {
     pub away: bool,
 }
 
+/// Who is away, by user ID, each with the songs that had a place of their own
+/// when they left and, for each of those, the songs before it. In memory only:
+/// after a start everybody counts as present.
+pub(super) type Away = HashMap<String, Vec<(String, Vec<String>)>>;
+
 // Keep the high-water mark even when the newest (or last) member leaves.
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -40,8 +45,6 @@ pub enum SessionUserEdit {
     SetAway {
         user_id: String,
         away: bool,
-        #[serde(default)]
-        expected_queue_version: Option<String>,
     },
 }
 
@@ -81,18 +84,55 @@ impl AppStateData {
         }
         let active_ids: HashSet<&str> =
             self.session_user_ids.values().map(String::as_str).collect();
-        self.away_user_ids
-            .retain(|id| active_ids.contains(id.as_str()));
+        self.away.retain(|id, _| active_ids.contains(id.as_str()));
         Ok(())
     }
 
-    pub(super) fn all_users_away(&self) -> bool {
-        !self.session_users.is_empty()
-            && self.session_users.iter().all(|name| {
-                self.session_user_ids
-                    .get(name)
-                    .is_some_and(|id| self.away_user_ids.contains(id))
+    fn leave(&mut self, user_id: &str) {
+        let placed = self
+            .playlist
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                item.queue_slot_type != "cycle"
+                    && self.requester_user_ids.get(&item.id).map(String::as_str) == Some(user_id)
             })
+            .map(|(index, item)| {
+                let before = &self.playlist[..index];
+                (
+                    item.id.clone(),
+                    before.iter().map(|item| item.id.clone()).collect(),
+                )
+            })
+            .collect();
+        self.away.insert(user_id.to_owned(), placed);
+    }
+
+    /// Whether the song waits until its singer is back: all that stood in the
+    /// queue and every later ordinary request, but not what somebody has given
+    /// a place since.
+    pub(super) fn waits_for_singer(&self, item: &PlaylistItem) -> bool {
+        self.requester_user_ids
+            .get(&item.id)
+            .and_then(|user| self.away.get(user))
+            .is_some_and(|placed| {
+                item.queue_slot_type == "cycle" || placed.iter().any(|(id, _)| *id == item.id)
+            })
+    }
+
+    pub(super) fn placed_by_hand(&mut self, item_id: &str) {
+        for placed in self.away.values_mut() {
+            placed.retain(|(id, _)| id != item_id);
+        }
+    }
+
+    /// Whether nobody is left once this user goes.
+    pub(super) fn last_to_leave(&self, user_id: &str) -> bool {
+        !self.away.contains_key(user_id)
+            && self
+                .user_entries()
+                .iter()
+                .all(|user| user.away || user.id == user_id)
     }
 
     pub(super) fn user_name_for_id(&self, id: &str) -> Option<&str> {
@@ -111,7 +151,7 @@ impl AppStateData {
             .iter()
             .filter_map(|name| {
                 let id = self.session_user_ids.get(name)?;
-                let away = self.away_user_ids.contains(id);
+                let away = self.away.contains_key(id);
                 Some(SessionUserEntry {
                     id: id.clone(),
                     name: name.clone(),
@@ -210,6 +250,29 @@ pub(super) fn validate_user_ids(seed: &AppStateSeed) -> Result<(), ExecuteError>
     Ok(())
 }
 
+/// Rotating songs take their turns again. One with a place of its own goes
+/// back behind those that were before it and still wait.
+fn come_back(data: &mut AppStateData, user_id: &str) -> Result<(), ExecuteError> {
+    let mut placed = data.away.remove(user_id).unwrap_or_default();
+    placed.retain(|(id, _)| data.playlist.iter().any(|item| item.id == *id));
+    let (mut returning, others) = std::mem::take(&mut data.playlist)
+        .into_iter()
+        .partition::<Vec<_>, _>(|item| placed.iter().any(|(id, _)| *id == item.id));
+    data.playlist = others;
+    rebuild_playlist_order(data, None)?;
+    for (id, before) in placed {
+        let index = data
+            .playlist
+            .iter()
+            .rposition(|item| before.contains(&item.id) && !data.waits_for_singer(item))
+            .map_or(0, |index| index + 1);
+        let item = returning.iter().position(|item| item.id == id);
+        let item = returning.swap_remove(item.expect("partitioned above"));
+        data.playlist.insert(index, item);
+    }
+    Ok(())
+}
+
 pub(super) fn apply_edit(
     data: &mut AppStateData,
     expected_version: &str,
@@ -238,48 +301,31 @@ pub(super) fn apply_edit(
                 .retain(|name| !user_ids.contains(&data.session_user_ids[name]));
             data.session_user_ids
                 .retain(|name, _| data.session_users.contains(name));
-            data.away_user_ids.retain(|id| !user_ids.contains(id));
+            data.away.retain(|id, _| !user_ids.contains(id));
             rebuild_playlist_order(data, None)?;
             Ok(MutationResult::changed(
                 json!({"changed":true,"removed_names":removed_names}),
                 true,
             ))
         }
-        SessionUserEdit::SetAway {
-            user_id,
-            away,
-            expected_queue_version,
-        } => {
-            if expected_queue_version
-                .as_deref()
-                .is_some_and(|expected| expected != data.queue_version())
-            {
-                return Err(rejected("queue_changed", "队列已更新，请重试"));
-            }
+        SessionUserEdit::SetAway { user_id, away } => {
             if data.user_name_for_id(&user_id).is_none() {
                 return Err(rejected("session_user_not_found", "用户已移除"));
             }
-            let changed = if away {
-                data.away_user_ids.insert(user_id.clone())
-            } else {
-                data.away_user_ids.remove(&user_id)
-            };
-            if !changed {
+            if data.away.contains_key(&user_id) == away {
                 return Ok(MutationResult::unchanged(
                     json!({"changed": false, "user_id": user_id, "away": away}),
                 ));
             }
-            let before_order: Vec<String> =
-                data.playlist.iter().map(|item| item.id.clone()).collect();
-            rebuild_playlist_order(data, None)?;
-            let order_changed = data
-                .playlist
-                .iter()
-                .map(|item| item.id.as_str())
-                .ne(before_order.iter().map(String::as_str));
+            if away {
+                data.leave(&user_id);
+                rebuild_playlist_order(data, None)?;
+            } else {
+                come_back(data, &user_id)?;
+            }
             Ok(MutationResult::changed(
                 json!({"changed": true, "user_id": user_id, "away": away}),
-                order_changed,
+                true,
             ))
         }
         SessionUserEdit::Reorder {

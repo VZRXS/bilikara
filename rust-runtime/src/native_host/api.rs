@@ -678,7 +678,6 @@ pub(super) fn dispatch(
                     "action": "set_away",
                     "user_id": target_user_id,
                     "away": away,
-                    "expected_queue_version": snapshot.queue_version,
                 });
             }
             "/api/session-users/reorder" => {
@@ -859,6 +858,14 @@ pub(super) fn dispatch(
                 | "/api/player/next"
         ) {
             command["expected_queue_version"] = body["expected_queue_version"].clone();
+        }
+        let edit = &command["edit"];
+        if edit["action"] == "set_away"
+            && edit["away"] == true
+            && let Some(user) = edit["user_id"].as_str()
+            && command["expected_version"] == app.native_core_snapshot()?.session_users_version
+        {
+            app.native_pause_for_last(identity, user, now)?;
         }
         let request: AppStateRequest = serde_json::from_value(command)
             .map_err(|_| ApiError::invalid("操作参数不完整或格式无效"))?;

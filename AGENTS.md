@@ -356,6 +356,9 @@ The [table of queue actions](docs/native-desktop.md#queue-ordering-rules) is the
 - Removing the current song promotes the waiting head atomically. Every transition keeps identity,
   cache ownership, generation and history rules. Cursor and markers survive restart and backup; a
   migration never reorders saved songs.
+- While a singer is away, all their songs wait behind the others, except one that somebody gave a place since; on
+  the return they go back (`AppStateData::waits_for_singer`). When nobody is left the song is paused through
+  `native_control`, which also reaches a cast, and it stays paused.
 - Order-changing requests carry `expected_queue_version`, checked under the commit lock; Next also
   checks the playback generation.
 - The departure audit stays private and bounded, without song data or credentials.
@@ -460,6 +463,7 @@ right component. [Design decisions](docs/ui/design-decisions.md) gives the reaso
 | Volume, Remote playback sheet, restart | `volume-control.css`, `playback-sheet-gestures.js`, `playback-restart.js` | `remote_volume_steps_browser`, `playback_sheet_columns_browser`, `playback_restart_browser`† |
 | Playback after a late reply, a lost connection or the next song | `app.js`, `remote.js`, `playback-restart.js` | `playback_recovery_browser` |
 | Buttons that are held while the page repaints | `writeLabel` in `export-guard.js` | `held_buttons_browser` |
+| Singers who are away, and the name on the Remote | `session-user-editor.js`, `media-list.js`, `remote.js` | `away_users_browser` |
 | Requests, queue, confirmations and ratings while a reply is on its way | `app.js`, `remote.js`, `export-guard.js` | `request_flow_browser` |
 | The page before its first snapshot | `first-paint.js`, `loadTranslations` | `first_paint_browser` |
 | Keyboard, screen reader, contrast themes | `app.js`, `remote.js`, `ui-surfaces.css` | `keyboard_focus_browser`, `mobile_focus_browser` |
@@ -1128,6 +1132,12 @@ Choose a component by its role and reuse the shared definition. How to choose em
   selected, by a press or by a drop. Without a selection the trash is gray and a press on it says how it is
   used; it never starts the selection itself. Red means that a press deletes now. Sources ask first, session
   users are deleted at once.
+- Session users have a third tool between both: while it is on, a press on a name marks that person as away or
+  back. Only whoever is away says so, in the tag and beside the name in the queue; a present one shows nothing. A
+  phone marks only its own singer, with one button that says what a press does; public rooms and older Hosts do not
+  tell who is away and show no button.
+- On the Remote only the pencil in the field with the name is a button. The name comes before its label: without
+  room for both the label goes.
 - The trash slot keeps its place while its icon grows, and snapshots do not interrupt a drag.
 - Drag previews keep size and style of their tag; outlines and insertion marks have room inside the list,
   also at the first item.

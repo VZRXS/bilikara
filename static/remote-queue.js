@@ -114,7 +114,8 @@
         const rows = new Map([...elements.queueList.children].map((node) => [node.dataset.id, node]));
         for (const item of playlist) {
           const requesterNode = rows.get(item.id)?.querySelector(".queue-requester");
-          if (requesterNode) renderListRequester(requesterNode, item.requester_name, item.requester_user_id);
+          if (requesterNode) renderListRequester(requesterNode, item.requester_name, item.requester_user_id,
+            Boolean(globalThis.BilikaraMediaList?.isAway?.(item.requester_user_id)));
         }
       }
       renderQueueCacheStatus(playlist);
@@ -158,20 +159,16 @@
       if (label) label.textContent = String(index + 1);
       node.querySelector(".queue-title").textContent = item.display_title;
       const requesterNode = node.querySelector(".queue-requester");
-      const requesterAway = typeof isRequesterAway === "function" && isRequesterAway(item.requester_name, item.requester_user_id);
-      node.classList.toggle("is-requester-away", requesterAway);
       if (requesterNode) {
         // Pass the member ID as given: null (owner left) and an omitted field
         // (older Host) resolve differently.
-        if (typeof renderListRequester === "function") renderListRequester(requesterNode, item.requester_name, item.requester_user_id);
-        const baseText = typeof requesterBadgeText === "function"
-          ? requesterBadgeText(item.requester_name)
-          : String(item.requester_name || "").trim();
-        const nextText = baseText && requesterAway
-          ? `${baseText} · ${typeof t === "function" ? t("session.away") : "暂离"}`
-          : baseText;
-        if (requesterNode.textContent !== nextText) requesterNode.textContent = nextText;
-        requesterNode.classList.toggle("hidden", !nextText);
+        const away = Boolean(globalThis.BilikaraMediaList?.isAway?.(item.requester_user_id));
+        if (typeof renderListRequester === "function") renderListRequester(requesterNode, item.requester_name, item.requester_user_id, away);
+        else {
+          const name = String(item.requester_name || "").trim();
+          requesterNode.textContent = name;
+          requesterNode.classList.toggle("hidden", !name);
+        }
       }
       const noteNode = node.querySelector(".queue-note");
       const noteText = typeof queueNoteText === "function"

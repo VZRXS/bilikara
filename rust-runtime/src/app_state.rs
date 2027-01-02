@@ -1270,7 +1270,7 @@ struct AppStateData {
     session_users: Vec<String>,
     session_user_ids: HashMap<String, String>,
     session_join_order: session_users::SessionJoinOrder,
-    away_user_ids: HashSet<String>,
+    away: session_users::Away,
     requester_user_ids: HashMap<String, String>,
     session_user_epoch: String,
     remote_identities: HashMap<String, String>,
@@ -2262,7 +2262,7 @@ impl AppStateData {
             session_users: seed.session_users,
             session_user_ids: seed.session_user_ids,
             session_join_order: seed.session_join_order.unwrap_or_default(),
-            away_user_ids: HashSet::new(),
+            away: Default::default(),
             requester_user_ids: seed.requester_user_ids,
             session_user_epoch: namespace.iter().map(|byte| format!("{byte:02x}")).collect(),
             remote_identities: seed.remote_identities,
@@ -2672,6 +2672,13 @@ fn rebuild_playlist_order(
             })
         })
         .transpose()?;
+    let away_items = data
+        .playlist
+        .iter()
+        .chain(&candidate)
+        .filter(|item| data.waits_for_singer(item))
+        .map(|item| item.id.clone())
+        .collect();
     let plan = plan_playlist_order(PlaylistOrderRequest {
         operation,
         session_users: data
@@ -2685,7 +2692,7 @@ fn rebuild_playlist_order(
             .stable_cycle_cursor
             .as_ref()
             .and_then(|cursor| cursor.last_user_id.clone()),
-        away_users: data.away_user_ids.iter().cloned().collect(),
+        away_items,
         items,
         candidate: candidate_descriptor,
     })
@@ -3590,9 +3597,6 @@ fn apply_mutation(
                 data.current_item_started = false;
             } else if position == "next" {
                 data.playlist.insert(0, item);
-                if !data.away_user_ids.is_empty() {
-                    rebuild_playlist_order(data, None)?;
-                }
             } else {
                 rebuild_playlist_order(data, Some(item))?;
             }
@@ -3765,6 +3769,7 @@ fn apply_mutation(
                 reset_local_av_delay(data);
             }
             deferred.queue_slot_type = "manual".to_owned();
+            data.placed_by_hand(&deferred.id);
             data.playlist.insert(target_index, deferred);
             // Keep the user's explicit order, including all other manual slots.
             // Later Next consumes the head without rebuilding any waiting slots.
@@ -3795,6 +3800,7 @@ fn apply_mutation(
                 return Ok(MutationResult::unchanged(mutation_value(false)));
             };
             data.playlist[index].queue_slot_type = "manual".to_owned();
+            data.placed_by_hand(&item_id);
             data.playlist.swap(index, target);
             Ok(MutationResult::changed(mutation_value(true), true))
         }
@@ -3805,11 +3811,15 @@ fn apply_mutation(
                     "歌曲已离开等待队列，请刷新后重试",
                 ));
             };
-            if index == 0 && data.playlist[index].queue_slot_type == "priority" {
+            if index == 0
+                && data.playlist[index].queue_slot_type == "priority"
+                && !data.waits_for_singer(&data.playlist[index])
+            {
                 return Ok(MutationResult::unchanged(mutation_value(false)));
             }
             let mut item = data.playlist.remove(index);
             item.queue_slot_type = "priority".to_owned();
+            data.placed_by_hand(&item_id);
             data.playlist.insert(0, item);
             Ok(MutationResult::changed(mutation_value(true), true))
         }
@@ -3836,6 +3846,7 @@ fn apply_mutation(
             }
             let mut item = data.playlist.remove(index);
             item.queue_slot_type = "manual".to_owned();
+            data.placed_by_hand(&item_id);
             data.playlist.insert(target, item);
             Ok(MutationResult::changed(mutation_value(true), true))
         }
@@ -3851,6 +3862,7 @@ fn apply_mutation(
             for item in &mut data.playlist {
                 item.queue_slot_type = "cycle".to_owned();
             }
+            data.away.values_mut().for_each(Vec::clear);
             rebuild_playlist_order(data, None)?;
             Ok(MutationResult::changed(mutation_value(true), true))
         }
@@ -6519,7 +6531,7 @@ impl AppState {
                     }
                     if current.session_generation != next.session_generation {
                         next.remote_identities.clear();
-                        next.away_user_ids.clear();
+                        next.away.clear();
                     } else {
                         next.remote_identities
                             .retain(|_, name| next.session_users.contains(name));
@@ -6623,21 +6635,6 @@ impl AppState {
                     let cancel_analysis = clears_controls;
                     let previous_user_ids = current.session_user_ids.clone();
                     let session_changed = current.session_generation != next.session_generation;
-                    let should_auto_pause = next.all_users_away() && !current.all_users_away();
-                    let pause_target = should_auto_pause
-                        .then(|| {
-                            next.current_item
-                                .as_ref()
-                                .map(|item| (next.playback_generation, item.id.clone()))
-                        })
-                        .flatten();
-                    if pause_target.is_some() && !clears_controls && self.player_controls.is_full()
-                    {
-                        return execute_error_response(rejected(
-                            "player_busy",
-                            "播放器仍在处理操作，请稍后再试",
-                        ));
-                    }
                     if let Err(error) = self.persist_native(&next) {
                         return storage_error_response(error);
                     }
@@ -6690,20 +6687,6 @@ impl AppState {
                         }
                     }
                     self.data = Some(next);
-                    if let Some((generation, item_id)) = pause_target {
-                        let _ = self.enqueue_player_control(
-                            PlayerControlInput {
-                                expected_queue_version: None,
-                                action: "pause".to_owned(),
-                                playback_generation: generation,
-                                item_id,
-                                delta_seconds: 0.0,
-                                target_seconds: None,
-                                play_intent: None,
-                            },
-                            now.unwrap_or(0.0),
-                        );
-                    }
                     #[cfg(feature = "native-host")]
                     self.notify_analysis(cancel_analysis);
                     self.next_item_incarnation_id = next_item_incarnation_id;
